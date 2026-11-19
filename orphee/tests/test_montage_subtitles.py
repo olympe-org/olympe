@@ -57,7 +57,8 @@ async def test_words_from_transcript_keeps_only_the_clip_range():
 # ── ASS ─────────────────────────────────────────────────────────────────────
 
 def _scene(clips, **kw):
-  return parse_scene(scene(subtitles=[subtitle_track()], clips=clips, **kw), SceneLimits())
+  track = {**subtitle_track(), **kw.pop("track", {})}
+  return parse_scene(scene(subtitles=[track], clips=clips, **kw), SceneLimits())
 
 
 async def test_ass_color_and_time_formats():
@@ -67,18 +68,18 @@ async def test_ass_color_and_time_formats():
 
 async def test_karaoke_tags_and_highlight_color():
   parsed = _scene([clip(0, 5, source_type="moment", subtitles_enabled=True)])
-  ass = build_ass(parsed, parsed.subtitles[0], [ClipCaptions(0, (_w("Salut", 1.0, 1.4), _w("toi", 1.5, 2.0)), karaoke=True)])
+  ass = build_ass(parsed, parsed.subtitles[0], [ClipCaptions(0, (_w("Salut", 1.0, 1.4), _w("toi", 1.5, 2.0)))])
   assert "PlayResX: 1080" in ass and "PlayResY: 1920" in ass
   assert "Style: Karaoke,Montserrat,77,&H0000D7FF,&H00FFFFFF,&H00000000" in ass
   event = [l for l in ass.splitlines() if l.startswith("Dialogue")][0]
-  assert event.startswith("Dialogue: 0,0:00:01.00,0:00:02.30,Karaoke,")
+  assert event.startswith("Dialogue: 2,0:00:01.00,0:00:02.30,Karaoke,")
   assert "{\\an5\\pos(540,1459)}{\\k50}Salut {\\k80}toi" in event
 
 
 async def test_plain_mode_has_no_karaoke_tags():
-  parsed = _scene([clip(0, 5, source_type="moment", subtitles_enabled=True)])
-  ass = build_ass(parsed, parsed.subtitles[0], [ClipCaptions(0, (_w("Salut", 1.0, 1.4),), karaoke=False)])
-  assert ",Plain,,0,0,0,,{\\an5\\pos(540,1459)}Salut" in ass and "\\k" not in ass.split("[Events]")[1]
+  parsed = _scene([clip(0, 5, source_type="moment", subtitles_enabled=True)], track={"mode": "plain"})
+  ass = build_ass(parsed, parsed.subtitles[0], [ClipCaptions(0, (_w("Salut", 1.0, 1.4),))])
+  assert ",Text,,0,0,0,,{\\an5\\pos(540,1459)}Salut" in ass and "\\k" not in ass.split("[Events]")[1]
 
 
 async def test_multi_clip_offsets_include_fade_transitions_and_skip_disabled_clips():
@@ -87,7 +88,7 @@ async def test_multi_clip_offsets_include_fade_transitions_and_skip_disabled_cli
     clip(0, 4, source_type="moment", subtitles_enabled=False),
     clip(0, 4, source_type="moment", subtitles_enabled=True, transition_in={"type": "fade", "duration": 1.0}),
   ])
-  captions = [ClipCaptions(i, (_w(f"mot{i}", 0.5, 1.0),), karaoke=False) for i in range(3)]
+  captions = [ClipCaptions(i, (_w(f"mot{i}", 0.5, 1.0),)) for i in range(3)]
   events = [l for l in build_ass(parsed, parsed.subtitles[0], captions).splitlines() if l.startswith("Dialogue")]
   # clip 2 commence à 4 + 4 - 1 (fondu) = 7 s ; sa fenêtre d'affichage débute à 7.5 s.
   assert [e.split(",")[1:3] for e in events] == [["0:00:00.50", "0:00:01.30"], ["0:00:07.50", "0:00:08.30"]]
@@ -96,7 +97,7 @@ async def test_multi_clip_offsets_include_fade_transitions_and_skip_disabled_cli
 
 async def test_ass_text_is_escaped():
   parsed = _scene([clip(0, 5, source_type="moment", subtitles_enabled=True)])
-  ass = build_ass(parsed, parsed.subtitles[0], [ClipCaptions(0, (_w("{piège}\\N", 0, 1),), karaoke=False)])
+  ass = build_ass(parsed, parsed.subtitles[0], [ClipCaptions(0, (_w("{piège}\\N", 0, 1),))])
   assert "(piège)N" in ass
 
 
@@ -217,14 +218,14 @@ async def test_moment_texts_are_translated_once_and_stored(translation_env, monk
 
 # ── Orchestration d'un rendu ────────────────────────────────────────────────
 
-@pytest.mark.parametrize("language,mode,translated_karaoke,expect_karaoke,expect_text", [
-  ("fr", "karaoke", "phrase", True, "{\\k"),
-  ("en", "karaoke", "phrase", False, "BONJOUR LE MONDE"),
-  ("en", "karaoke", "approx_words", True, "BONJOUR"),
-  ("fr", "plain", "phrase", False, "Bonjour le monde"),
+@pytest.mark.parametrize("language,mode,expect_karaoke,expect_text", [
+  ("fr", "karaoke_fill", True, "{\\k"),
+  ("en", "karaoke_fill", True, "BONJOUR"),          # piste traduite : mots aux temps approximés
+  ("en", "plain", False, "BONJOUR LE MONDE"),
+  ("fr", "plain", False, "Bonjour le monde"),
 ])
-async def test_build_subtitles_file(tmp_path, monkeypatch, language, mode, translated_karaoke, expect_karaoke, expect_text):
-  track = {**subtitle_track(language), "mode": mode, "translated_karaoke": translated_karaoke}
+async def test_build_subtitles_file(tmp_path, monkeypatch, language, mode, expect_karaoke, expect_text):
+  track = {**subtitle_track(language), "mode": mode}
   parsed = parse_scene(scene(subtitles=[track], clips=[clip(100, 104, source_type="moment", subtitles_enabled=True)]), SceneLimits())
   transcript = {"id": "et-1", "words": [
     {"word": "Bonjour", "start": 100.5, "end": 101.0}, {"word": "le", "start": 101.0, "end": 101.2},
@@ -247,7 +248,7 @@ async def test_build_subtitles_file(tmp_path, monkeypatch, language, mode, trans
   assert transcribed == [("11111111-1111-1111-1111-111111111111", 100.0, 104.0)]
   assert ("\\k" in content.split("[Events]")[1]) == expect_karaoke
   assert expect_text in content
-  assert "Dialogue: 0,0:00:00.50" in content  # 100.5 s source -> 0.5 s dans la vidéo
+  assert "Dialogue: 2,0:00:00.50" in content  # 100.5 s source -> 0.5 s dans la vidéo
 
 
 async def test_no_subtitle_file_without_enabled_clip(tmp_path):

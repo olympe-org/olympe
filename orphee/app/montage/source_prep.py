@@ -27,6 +27,7 @@ from .plan import ClipMedia
 from .moments import load_owned_moment
 from .scene import MomentSource, Scene
 from .segments import SegmentRequest, plan_segments
+from .captions import BOUND_TOLERANCE_SECONDS
 from .translations import moment_texts_in
 from .variables import ClipVariables
 
@@ -58,9 +59,12 @@ async def _local_raw(moment: dict, source: MomentSource) -> Optional[tuple[str, 
   path = moment.get("raw_path")
   offset = float(moment.get("requested_start_seconds") or 0.0)
   end = moment.get("requested_end_seconds")
-  covered = source.start >= offset and (end is None or source.end <= float(end))
+  # Les bornes de l'analyse sont des NUMERIC(10,3) (arrondies à la milliseconde) :
+  # un extrait à 849.0168 contre un début stocké 849.017 est bien couvert.
+  tolerance = BOUND_TOLERANCE_SECONDS
+  covered = source.start >= offset - tolerance and (end is None or source.end <= float(end) + tolerance)
   if moment.get("purged_at") is None and path and covered and await _is_valid(path):
-    return path, source.start - offset
+    return path, max(0.0, source.start - offset)
   return None
 
 

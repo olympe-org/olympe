@@ -92,12 +92,117 @@ Tout objet refuse les champs inconnus (`"Champ inconnu."`).
   "language": "en",                      // langue d'AFFICHAGE ; si ≠ langue audio -> traduction
   "zone": { "x": 0.05, "y": 0.68, "w": 0.9, "h": 0.12 },   // lignes centrées dans la zone
   "style": { "font": "montserrat", "size": 0.04, "color": "0xFFFFFF", "border": 0.003, "border_color": "0x000000" },
-  "mode": "karaoke",                     // karaoke (mot à mot) | plain
-  "highlight_color": "0xFFD700",         // couleur du mot prononcé (karaoké)
+  "mode": "karaoke_fill",                // karaoke_fill | word_reveal | active_word | plain
+  "highlight_color": "0xFFD700",         // couleur du mot mis en avant (karaoke_fill, active_word en mode color)
+  "highlight_style": { "type": "color" },// color | box (pastille, active_word seulement) + box_*
   "max_words_per_line": 4,               // 1..12 ; coupure aussi aux pauses (> 0,5 s) et fins de phrase
-  "translated_karaoke": "phrase"         // piste traduite : phrase (texte simple par phrase)
-                                         //                 | approx_words (karaoké, durée de la phrase
-                                         //                   répartie sur les mots au prorata de leur longueur)
+  "uppercase": false,                    // tout en majuscules
+  "words_per_group": 1,                  // 1..5, word_reveal seulement
+  "animation": "none",                   // none | pop (léger grossissement) | fade
+  "shadow": null,                        // { "color", "opacity", "offset" } ou null
+  "line_box": null                       // { "color", "opacity", "radius", "padding" } ou null
+}
+```
+
+**Modes** (`mode`) :
+
+| Mode | Comportement |
+|---|---|
+| `karaoke_fill` | La ligne est affichée ; chaque mot se colore (`highlight_color`) quand il est prononcé et **reste coloré**. |
+| `word_reveal` | Les mots **apparaissent** quand ils sont prononcés, par groupes de `words_per_group` (1 = un seul mot à l'écran, qui remplace le précédent). Dans un groupe, chaque mot prend sa place définitive (les précédents ne bougent pas) ; le groupe suivant remplace le groupe en cours. |
+| `active_word` | La **ligne entière** est affichée (selon `max_words_per_line`) ; seul le mot en cours est mis en avant, il revient au style normal dès que le mot suivant commence. |
+| `plain` | Phrase simple, sans effet mot à mot. |
+
+**Réglages** (`SubtitleTrack`) — rayons, marges et décalages sont des fractions de la **hauteur** du canevas, comme `size` :
+
+| Champ | Type / bornes | Défaut | Rôle |
+|---|---|---|---|
+| `language` | texte 2–16 car. | — | langue d'affichage (traduction si ≠ langue audio) |
+| `zone` | `Rect` dans le canevas | — | zone ; la ligne est centrée dessus |
+| `style.font` | clé du registre | `dejavu` | police (`GET /montage/config` → `fonts`) |
+| `style.size` | `]0, 1]` | — | taille du texte |
+| `style.color` | `0xRRGGBB` | `0xFFFFFF` | couleur du texte |
+| `style.border` / `style.border_color` | `[0, 1]` / couleur | `0` / `0x000000` | contour |
+| `mode` | `karaoke_fill` \| `word_reveal` \| `active_word` \| `plain` | `karaoke_fill` | voir ci-dessus |
+| `highlight_color` | couleur | `0xFFD700` | couleur du mot mis en avant en mode `color` |
+| `highlight_style.type` | `color` \| `box` | `color` | `color` : le mot change de couleur ; `box` : pastille derrière le mot (**`active_word` uniquement**) |
+| `highlight_style.box_color` | couleur | `0xFFD700` | couleur de la pastille |
+| `highlight_style.box_opacity` | `[0, 1]` | `1` | opacité de la pastille |
+| `highlight_style.box_radius` | `[0, 0.05]` | `0.01` | arrondi des angles |
+| `highlight_style.box_padding` | `[0, 0.05]` | `0.006` | marge autour du mot (le contour est ajouté) |
+| `max_words_per_line` | entier `1..12` | `4` | mots par ligne |
+| `uppercase` | booléen | `false` | majuscules (tous les modes, avant la mesure) |
+| `words_per_group` | entier `1..5` | `1` | `word_reveal` uniquement (refusé ailleurs s'il ≠ 1) |
+| `animation` | `none` \| `pop` \| `fade` | `none` | apparition : de chaque **mot** en `word_reveal`, de chaque **ligne** sinon (une fois par ligne, pas à chaque mot) |
+| `shadow` | `null` ou objet | `null` | ombre portée du texte |
+| `shadow.color` / `.opacity` / `.offset` | couleur / `[0, 1]` / `[0, 0.02]` | `0x000000` / `0.6` / `0.003` | |
+| `line_box` | `null` ou objet | `null` | fond derrière toute la ligne (lisibilité sur vidéo claire), tous les modes |
+| `line_box.color` / `.opacity` / `.radius` / `.padding` | couleur / `[0, 1]` / `[0, 0.05]` / `[0, 0.05]` | `0x000000` / `0.55` / `0.012` / `0.01` | |
+
+Une valeur hors bornes, un réglage incompatible avec le mode (`box` hors
+`active_word`, `words_per_group` ≠ 1 hors `word_reveal`) ou un champ inconnu
+donne `422 SCENE_INVALID` avec le chemin du champ
+(`subtitles[0].highlight_style.type`…) et un message en français. Les anciens
+`mode: "karaoke"` et `translated_karaoke` n'existent plus.
+
+**Piste traduite** : quand `language` diffère de la langue audio, la phrase
+traduite perd les temps de ses mots ; **tous les modes** utilisent alors des
+temps **approximatifs** (la durée de chaque phrase répartie sur ses mots au
+prorata de leur longueur).
+
+**Pastille derrière un mot (`box`) — comment la position est calculée.**
+libass ne dit pas où il place un mot dans une ligne. La position vient d'une
+**mesure** avec les fichiers de police du registre (Pillow, comme les textes
+PNG), corrigée de la façon dont libass dimensionne le texte : `Fontsize` est la
+hauteur de cellule (`winAscent + winDescent`, table OS/2), donc la taille d'em
+réelle vaut `Fontsize × unitsPerEm / (winAscent + winDescent)`. Le mot *i*
+commence à la largeur de « mot₀ … mot_{i-1} » + un espace, la ligne étant
+centrée sur la zone ; la pastille est un rectangle arrondi vectoriel (couche
+derrière le texte). Cette mesure est vérifiée contre de vrais rendus libass
+(Montserrat, DejaVu, Bebas ; portrait et paysage) : la pastille encadre
+l'encre du mot, à quelques pixels près (pas de crénage GPOS dans la mesure,
+absorbé par la marge). Les emojis ne sont pas mesurés. **L'aperçu du front** ne
+rend pas les sous-titres (comme avant) : pour reproduire une pastille, appliquer
+la même formule.
+
+**Un exemple par mode** (pistes seules, à placer dans `subtitles`) :
+
+<!-- subtitle-example -->
+```json
+{
+  "language": "en", "zone": { "x": 0.05, "y": 0.68, "w": 0.9, "h": 0.12 },
+  "style": { "font": "montserrat", "size": 0.04, "border": 0.003 },
+  "mode": "karaoke_fill", "highlight_color": "0xFFD700"
+}
+```
+
+<!-- subtitle-example -->
+```json
+{
+  "language": "en", "zone": { "x": 0.05, "y": 0.4, "w": 0.9, "h": 0.2 },
+  "style": { "font": "bebas", "size": 0.09, "border": 0.004 },
+  "mode": "word_reveal", "words_per_group": 2, "uppercase": true, "animation": "pop",
+  "shadow": { "color": "0x000000", "opacity": 0.7, "offset": 0.004 }
+}
+```
+
+<!-- subtitle-example -->
+```json
+{
+  "language": "en", "zone": { "x": 0.05, "y": 0.68, "w": 0.9, "h": 0.12 },
+  "style": { "font": "montserrat", "size": 0.045, "border": 0.003 },
+  "mode": "active_word", "max_words_per_line": 3, "animation": "fade",
+  "highlight_style": { "type": "box", "box_color": "0xFF3B30", "box_opacity": 0.9, "box_radius": 0.012, "box_padding": 0.008 }
+}
+```
+
+<!-- subtitle-example -->
+```json
+{
+  "language": "en", "zone": { "x": 0.05, "y": 0.68, "w": 0.9, "h": 0.12 },
+  "style": { "font": "inter-semibold", "size": 0.035 },
+  "mode": "plain",
+  "line_box": { "color": "0x000000", "opacity": 0.6, "radius": 0.015, "padding": 0.012 }
 }
 ```
 
@@ -241,7 +346,7 @@ dernier clip).
 | `classic` | portrait | preset Classic : en-tête, titre du clip (`{{title}}`, fondu) au-dessus de la vidéo (16:9, 1080×608 à y=780) |
 | `minimal` | portrait | preset Minimal : vidéo 16:9 (1080×608 à y=610), titre du clip juste au-dessus |
 | `expanded` | portrait | preset Expanded : vidéo agrandie en 4:5 (1080×1350 à y=250), titre centré dans la bande du haut |
-| `clipper_video` | portrait | short clipper : vidéo seule plein cadre (9:16 par défaut, forme modifiable par clip), accroche `{{title}}` 3 s, sous-titres karaoké |
+| `clipper_video` | portrait | short clipper : vidéo seule plein cadre (9:16 par défaut, forme modifiable par clip), accroche `{{title}}` 3 s, sous-titres `karaoke_fill` |
 | `clipper_cam_game` | portrait | cam (16:9, 1080×608) en haut, jeu (4:5, 1050×1312) en dessous dans la hauteur restante, sous-titres à la jonction, fond noir |
 | `clipper_split` | portrait | deux carrés 1:1 de 960 px (haut/bas), sous-titres au centre |
 | `landscape_simple` | paysage | vidéo 16:9 plein cadre + titre du clip 4 s en haut à gauche (slide-left) |
@@ -278,7 +383,8 @@ correspond au rendu final.
    agrandie au canevas, luminosité × 0,3.
 7. **Sous-titres** (ASS/libass, absents de l'aperçu serveur) : lignes centrées
    au centre de la zone, police de la piste ; libass dimensionne la police
-   d'après sa hauteur de ligne : prévoir un léger écart de taille.
+   d'après sa hauteur de cellule (`winAscent + winDescent`), voir la formule
+   dans « SubtitleTrack » : la taille d'em réelle est plus petite que `size`.
 8. En cas de doute, `POST /montage/preview` renvoie l'image exacte d'un instant.
 
 ## Exemples complets
@@ -286,7 +392,7 @@ correspond au rendu final.
 Tous les exemples ci-dessous sont validés par les tests
 (`tests/test_montage_docs_examples.py`).
 
-### 1. Short Gemini avec sous-titres karaoké traduits (FR → EN)
+### 1. Short Gemini avec sous-titres traduits (FR → EN)
 
 Contenu clipper en français, sous-titres anglais : transcription en français,
 traduction phrase par phrase, karaoké sur mots approximés.
@@ -320,10 +426,9 @@ traduction phrase par phrase, karaoké sur mots approximés.
         "border": 0.003,
         "border_color": "0x000000"
       },
-      "mode": "karaoke",
+      "mode": "karaoke_fill",
       "highlight_color": "0xFFD700",
-      "max_words_per_line": 4,
-      "translated_karaoke": "approx_words"
+      "max_words_per_line": 4
     }
   ],
   "components": [],
@@ -424,10 +529,9 @@ La cam est recadrée en haut à droite de la source (16:9), le jeu au centre (4:
         "border": 0.003,
         "border_color": "0x000000"
       },
-      "mode": "karaoke",
+      "mode": "active_word",
       "highlight_color": "0xFFD700",
-      "max_words_per_line": 4,
-      "translated_karaoke": "phrase"
+      "max_words_per_line": 4
     }
   ],
   "components": [],

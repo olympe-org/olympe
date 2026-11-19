@@ -110,7 +110,7 @@ def test_render_with_burned_ass_subtitles(source_video, tmp_path):
   parsed = parse_scene(scene(subtitles=[subtitle_track()], clips=[clip(0, 2, source_type="moment", subtitles_enabled=True)]),
                        SceneLimits())
   ass_path = tmp_path / "subs.ass"
-  ass_path.write_text(build_ass(parsed, parsed.subtitles[0], [ClipCaptions(0, (TimedWord("Bonjour", 0.2, 1.5),), True)]))
+  ass_path.write_text(build_ass(parsed, parsed.subtitles[0], [ClipCaptions(0, (TimedWord("Bonjour", 0.2, 1.5),))]))
 
   async def run():
     media = await clip_media(source_video)

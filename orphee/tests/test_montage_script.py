@@ -88,3 +88,33 @@ def test_top_and_landscape_scenes_pass_validation(script):
   urls = [UrlSource(url=f"https://e.x/{i}", start=0, end=5) for i in range(3)]
   parse_scene(_scene(script, "top", urls), SceneLimits())
   parse_scene(_scene(script, "landscape_simple", urls[:1]), SceneLimits())
+
+
+# ── Options de sous-titres ──────────────────────────────────────────────────
+
+def test_subtitle_options_end_up_in_the_scene_and_pass_validation(script):
+  args = _args(subtitles=True, sub_lang="en", sub_mode="active_word", sub_style="box", uppercase=True,
+               words_per_group=None, sub_animation="pop")
+  scene = _scene(script, "clipper_video", [MomentSource(moment_id="m", start=0, end=5)], **vars(args))
+  track = scene["subtitles"][0]
+  assert (track["language"], track["mode"], track["uppercase"], track["animation"]) == ("en", "active_word", True, "pop")
+  assert track["highlight_style"]["type"] == "box"
+  parse_scene(scene, SceneLimits())
+
+
+def test_word_reveal_options_pass_validation(script):
+  scene = _scene(script, "clipper_video", [MomentSource(moment_id="m", start=0, end=5)], subtitles=True, sub_mode="word_reveal",
+                 words_per_group=3, sub_lang=None, sub_style=None, uppercase=False, sub_animation=None)
+  assert scene["subtitles"][0]["words_per_group"] == 3
+  parse_scene(scene, SceneLimits())
+
+
+def test_incompatible_subtitle_options_are_refused_by_the_command_line(script, monkeypatch):
+  for argv in (["--latest", "--sub-mode", "plain"],                                         # sans --subtitles
+               ["--latest", "--subtitles", "--sub-style", "box"],                           # box hors active_word
+               ["--latest", "--subtitles", "--sub-mode", "active_word", "--words-per-group", "2"],
+               ["--latest", "--subtitles", "--words-per-group", "9"]):
+    monkeypatch.setattr(sys, "argv", ["montage_test.py", *argv])
+    with pytest.raises(SystemExit) as error:
+      script.main()
+    assert error.value.code == 2, argv

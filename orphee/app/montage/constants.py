@@ -40,10 +40,21 @@ DEFAULT_BORDER_COLOR = "0x000000"
 COLOR_PATTERN = r"^0x[0-9A-Fa-f]{6}$"
 
 # ── Sous-titres ──────────────────────────────────────────────────────────────
-SubtitleMode = Literal["karaoke", "plain"]
-TranslatedKaraoke = Literal["phrase", "approx_words"]
+# karaoke_fill : les mots se colorent progressivement et restent colorés ;
+# word_reveal : les mots apparaissent quand ils sont prononcés (par groupes) ;
+# active_word : ligne entière, seul le mot en cours est mis en avant ;
+# plain : phrase simple.
+SubtitleMode = Literal["karaoke_fill", "word_reveal", "active_word", "plain"]
+SUBTITLE_MODES: tuple[str, ...] = ("karaoke_fill", "word_reveal", "active_word", "plain")
+HighlightType = Literal["color", "box"]
+SubtitleAnimation = Literal["none", "pop", "fade"]
 DEFAULT_MAX_WORDS_PER_LINE = 4
 MAX_WORDS_PER_LINE_LIMIT = 12
+MAX_WORDS_PER_GROUP = 5
+# Bornes (fraction de la HAUTEUR du canevas) des pastilles, fonds de ligne et ombres.
+MAX_BOX_RADIUS = 0.05
+MAX_BOX_PADDING = 0.05
+MAX_SHADOW_OFFSET = 0.02
 
 # ── Transitions ──────────────────────────────────────────────────────────────
 TransitionType = Literal["cut", "fade"]

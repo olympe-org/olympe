@@ -30,10 +30,9 @@
           "border": 0.003,
           "border_color": "0x000000"
         },
-        "mode": "karaoke",
+        "mode": "karaoke_fill",
         "highlight_color": "0xFFD700",
-        "max_words_per_line": 4,
-        "translated_karaoke": "phrase"
+        "max_words_per_line": 4
       }
     ],
     "components": [],

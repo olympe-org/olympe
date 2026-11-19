@@ -14,6 +14,8 @@ Contenus d'une analyse clipper déjà faite :
   docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 1,3,5 --preset clipper_cam_game
   docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 1 --shape 16:9
   docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 1 --subtitles --sub-lang en
+  docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 4 --subtitles --sub-lang en --sub-mode active_word --sub-style box --uppercase
+  docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 4 --subtitles --sub-mode word_reveal --words-per-group 2 --sub-animation pop
 Top (preset top) — URLs dans l'ordre de LECTURE : la première est le rang N, la dernière le rang 1 :
   docker exec -it olympe-orphee python3 scripts/montage_test.py --top <url1> <url2> <url3> --starts 10 40 5 --durations 8 8 8
 Paysage (preset landscape_simple) :
@@ -41,7 +43,7 @@ from app.auth import create_token  # noqa: E402
 from app.config import (  # noqa: E402
   DATABASE_URL, GEMINI_TRANSLATE_MODEL, STORAGE_ROOT, TRANSCRIBE_MODEL, WHISPER_PRICE_PER_MINUTE,
 )
-from app.montage.constants import SHAPE_RATIOS  # noqa: E402
+from app.montage.constants import MAX_WORDS_PER_GROUP, SHAPE_RATIOS, SUBTITLE_MODES  # noqa: E402
 from app.montage.presets import ScenePreset, scene_from_preset  # noqa: E402
 from app.montage.scene import MomentSource, UrlSource  # noqa: E402
 from app.montage.translations import needs_translation  # noqa: E402
@@ -201,8 +203,19 @@ async def fetch_preset(client: httpx.AsyncClient, preset_id: str, args: argparse
   if args.subtitles:
     if not template["subtitles"]:
       sys.exit(f"✗ Le preset '{preset_id}' n'a pas de piste de sous-titres (presets clipper seulement).")
+    track = template["subtitles"][0]
     if args.sub_lang:
-      template["subtitles"][0]["language"] = args.sub_lang
+      track["language"] = args.sub_lang
+    if args.sub_mode:
+      track["mode"] = args.sub_mode
+    if args.sub_style:
+      track["highlight_style"] = {**(track.get("highlight_style") or {}), "type": args.sub_style}
+    if args.uppercase:
+      track["uppercase"] = True
+    if args.words_per_group is not None:
+      track["words_per_group"] = args.words_per_group
+    if args.sub_animation:
+      track["animation"] = args.sub_animation
   else:
     template["subtitles"] = []
     clip_template["subtitles_enabled"] = False
@@ -493,6 +506,16 @@ def main() -> None:
   parser.add_argument("--shape", default=None, choices=list(SHAPE_RATIOS), help="Forme de la vidéo seule (clipper_video uniquement) : recadrage centré, zone au ratio de la forme centrée sur le canevas (fond flou autour)")
   parser.add_argument("--subtitles", action="store_true", help="Active les sous-titres (Whisper + traduction : payant, estimation et confirmation avant)")
   parser.add_argument("--sub-lang", dest="sub_lang", default=None, help="Langue des sous-titres (défaut : fr)")
+  parser.add_argument("--sub-mode", dest="sub_mode", default=None, choices=list(SUBTITLE_MODES),
+                      help="Mode des sous-titres (défaut du preset : karaoke_fill) : karaoke_fill = les mots se colorent et restent colorés ; "
+                           "word_reveal = les mots apparaissent quand ils sont prononcés ; active_word = ligne entière, mot en cours mis en avant ; plain")
+  parser.add_argument("--sub-style", dest="sub_style", default=None, choices=["color", "box"],
+                      help="Mise en avant du mot : color (couleur) ou box (pastille derrière le mot ; --sub-mode active_word seulement)")
+  parser.add_argument("--uppercase", action="store_true", help="Sous-titres en majuscules")
+  parser.add_argument("--words-per-group", dest="words_per_group", type=int, default=None, choices=range(1, MAX_WORDS_PER_GROUP + 1),
+                      metavar="N", help="word_reveal : mots affichés par groupe, 1..5 (défaut 1 : un mot à la fois)")
+  parser.add_argument("--sub-animation", dest="sub_animation", default=None, choices=["none", "pop", "fade"],
+                      help="Apparition des mots (word_reveal) ou des lignes (autres modes)")
   parser.add_argument("--yes", action="store_true", help="Pas de demande de confirmation")
   parser.add_argument("--top", nargs="+", metavar="URL", default=None, help="Top (preset top) : URLs dans l'ordre de lecture (la première = rang N)")
   parser.add_argument("--starts", nargs="+", type=float, default=None, help="--top : début de chaque clip en secondes (une valeur par URL, ou une pour toutes)")
@@ -519,8 +542,14 @@ def main() -> None:
       parser.error("--durations : valeurs > 0 attendues.")
   if args.shape and (args.top or args.landscape or args.preset != "clipper_video"):
     parser.error("--shape ne s'applique qu'au preset clipper_video.")
-  if args.sub_lang and not args.subtitles:
-    parser.error("--sub-lang demande --subtitles.")
+  subtitle_options = (args.sub_lang, args.sub_mode, args.sub_style, args.uppercase, args.words_per_group, args.sub_animation)
+  if any(option not in (None, False) for option in subtitle_options) and not args.subtitles:
+    parser.error("--sub-lang, --sub-mode, --sub-style, --uppercase, --words-per-group et --sub-animation demandent --subtitles.")
+  mode = args.sub_mode or "karaoke_fill"
+  if args.sub_style == "box" and mode != "active_word":
+    parser.error("--sub-style box (pastille) n'existe qu'avec --sub-mode active_word.")
+  if args.words_per_group not in (None, 1) and mode != "word_reveal":
+    parser.error("--words-per-group n'a d'effet qu'avec --sub-mode word_reveal.")
   if args.subtitles and (args.top or args.landscape):
     parser.error("--subtitles : contenus clipper uniquement (--source/--latest).")
   if (args.preset != "clipper_video") and (args.top or args.landscape):

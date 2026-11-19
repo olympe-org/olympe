@@ -17,14 +17,6 @@ from .translations import needs_translation, translated_phrases
 SUBTITLES_FILENAME = "subtitles.ass"
 
 
-def caption_style(track: SubtitleTrack, translated: bool) -> bool:
-  """True = karaoké mot à mot. Une piste traduite n'est en karaoké qu'en
-  mode approx_words (mots aux temps approximés) ; en `phrase`, texte simple."""
-  if track.mode != "karaoke":
-    return False
-  return not translated or track.translated_karaoke == "approx_words"
-
-
 async def _clip_words(source: MomentSource, audio_language: Optional[str], track: SubtitleTrack,
                       lease) -> tuple[list[TimedWord], bool]:
   record = await transcribe_extract(source.moment_id, source.start, source.end, lease=lease)
@@ -57,7 +49,7 @@ async def build_subtitles_file(scene: Scene, audio_languages: dict[int, Optional
       raise ClipperError(
         SUBTITLES_FAILED, "La préparation des sous-titres a échoué.", action=SUBTITLES_FAILED_ACTION,
       ) from e
-    captions.append(ClipCaptions(index, tuple(shift(words, -clip.source.start)), caption_style(track, translated)))
+    captions.append(ClipCaptions(index, tuple(shift(words, -clip.source.start))))
   if not captions:
     return None
   path = os.path.join(work_dir, SUBTITLES_FILENAME)

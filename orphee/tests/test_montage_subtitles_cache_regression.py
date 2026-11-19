@@ -10,6 +10,7 @@ Tout est simulé (Whisper, traduction, base) : aucun appel payant. Le faux
 magasin reproduit l'arrondi NUMERIC(.., 3) et l'égalité exacte de la base."""
 import asyncio
 import os
+import re
 import subprocess
 import uuid
 from decimal import ROUND_HALF_UP, Decimal
@@ -155,7 +156,8 @@ async def test_the_stored_row_is_found_again_with_unrounded_scene_bounds(db):
 async def test_ass_has_the_french_translation_at_absolute_scene_times(db, tmp_path):
   path = await subtitles_module.build_subtitles_file(_scene(), {0: "en"}, str(tmp_path), LEASE)
   content = open(path, encoding="utf-8").read()
-  assert "Bonjour le monde." in content and "Comment ça va" in content
+  text = re.sub(r"\{[^}]*\}", "", content)  # sans balises \k : les mots d'une piste traduite ont des temps approximés
+  assert "Bonjour le monde." in text and "Comment ça va" in text
   assert "0:00:00.00" in content and "0:00:01.20" in content  # le 1er mot (à la borne exacte) n'est pas filtré
   assert "Dialogue:" in content
 

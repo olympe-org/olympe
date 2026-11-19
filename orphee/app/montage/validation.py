@@ -13,7 +13,7 @@ from .errors import SceneIssue, SceneValidationError
 from .fonts import FONTS
 from .limits import SceneLimits
 from .pydantic_errors import issues_from_validation_error
-from .scene import Canvas, Clip, RankedList, Rect, Scene, TextDest, TextElement, UrlSource
+from .scene import Canvas, Clip, RankedList, Rect, Scene, SubtitleTrack, TextDest, TextElement, UrlSource
 from .timing import clip_duration, total_duration, transition_seconds
 from .variables import literal_length, unknown_variables
 
@@ -187,8 +187,26 @@ def _check_unique(values: list[str], path: str, label: str) -> list[SceneIssue]:
 def _check_subtitles(scene: Scene) -> list[SceneIssue]:
   issues = []
   for index, track in enumerate(scene.subtitles):
-    issues += _check_rect(f"subtitles[{index}].zone", track.zone)
-    issues += _check_font(f"subtitles[{index}].style.font", track.style.font)
+    path = f"subtitles[{index}]"
+    issues += _check_rect(f"{path}.zone", track.zone)
+    issues += _check_font(f"{path}.style.font", track.style.font)
+    issues += _check_subtitle_mode_options(path, track)
+  return issues
+
+
+def _check_subtitle_mode_options(path: str, track: SubtitleTrack) -> list[SceneIssue]:
+  """Réglages incompatibles avec le mode : refusés plutôt qu'ignorés en silence."""
+  issues = []
+  if track.words_per_group != 1 and track.mode != "word_reveal":
+    issues.append(SceneIssue(
+      f"{path}.words_per_group", f"Ne s'applique qu'au mode word_reveal (mode actuel : {track.mode}).",
+    ))
+  if track.highlight_style.type == "box" and track.mode != "active_word":
+    issues.append(SceneIssue(
+      f"{path}.highlight_style.type",
+      f"La pastille (box) n'existe qu'en mode active_word (mode actuel : {track.mode}) ; "
+      "pour un fond derrière la ligne entière, utilise line_box.",
+    ))
   return issues
 
 

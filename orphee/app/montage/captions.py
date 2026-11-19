@@ -27,12 +27,21 @@ class Phrase:
   end: float
 
 
+BOUND_TOLERANCE_SECONDS = 0.001  # précision des colonnes NUMERIC(.., 3)
+
+
 def words_from_transcript(raw_words: list[dict], start: float, end: float) -> list[TimedWord]:
   """Mots de [start, end] (timeline source), tels que stockés par la
-  transcription (`word`, `start`, `end`)."""
+  transcription (`word`, `start`, `end`).
+
+  Bornes comparées à la milliseconde près : le cache des transcriptions est
+  indexé à la milliseconde (NUMERIC(.., 3)), une ligne écrite pour des bornes
+  à 0,3 ms près des nôtres est réutilisée — son premier mot ne doit pas être
+  filtré pour un écart de précision."""
   return [
     TimedWord(text=str(w["word"]).strip(), start=float(w["start"]), end=float(w["end"]))
-    for w in raw_words if start <= float(w["start"]) < end and str(w["word"]).strip()
+    for w in raw_words if start - BOUND_TOLERANCE_SECONDS <= float(w["start"]) < end - BOUND_TOLERANCE_SECONDS
+    and str(w["word"]).strip()
   ]
 
 

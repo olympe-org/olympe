@@ -17,7 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from .constants import (
   DEFAULT_BORDER_COLOR, DEFAULT_INACTIVE_COLOR, DEFAULT_MAX_WORDS_PER_LINE, DEFAULT_TEXT_COLOR,
   COLOR_PATTERN, MAX_AUDIO_VOLUME, MAX_SLOTS_PER_CLIP, MAX_SUBTITLE_TRACKS, MAX_TRANSITION_SECONDS,
-  MAX_WORDS_PER_LINE_LIMIT, Align, AnimationType, Shape, SubtitleMode, TranslatedKaraoke,
+  MAX_BOX_PADDING, MAX_BOX_RADIUS, MAX_SHADOW_OFFSET, MAX_WORDS_PER_GROUP, MAX_WORDS_PER_LINE_LIMIT,
+  Align, AnimationType, HighlightType, Shape, SubtitleAnimation, SubtitleMode,
 )
 from .fonts import DEFAULT_FONT_KEY
 
@@ -120,14 +121,49 @@ class SubtitleStyle(_Model):
   border_color: Color = DEFAULT_BORDER_COLOR
 
 
+# Rayon, marge et décalage : fraction de la HAUTEUR du canevas (comme `size`).
+BoxRadius = Annotated[float, Field(ge=0.0, le=MAX_BOX_RADIUS)]
+BoxPadding = Annotated[float, Field(ge=0.0, le=MAX_BOX_PADDING)]
+
+
+class HighlightStyle(_Model):
+  """Mise en avant du mot (modes karaoke_fill et active_word). `color` : le mot
+  prend `highlight_color`. `box` (active_word) : pastille derrière le mot, le
+  texte garde sa couleur."""
+  type: HighlightType = "color"
+  box_color: Color = "0xFFD700"
+  box_opacity: Unit = 1.0
+  box_radius: BoxRadius = 0.01
+  box_padding: BoxPadding = 0.006
+
+
+class SubtitleShadow(_Model):
+  color: Color = "0x000000"
+  opacity: Unit = 0.6
+  offset: Annotated[float, Field(ge=0.0, le=MAX_SHADOW_OFFSET)] = 0.003
+
+
+class LineBox(_Model):
+  """Fond derrière toute la ligne (lisibilité sur vidéo claire)."""
+  color: Color = "0x000000"
+  opacity: Unit = 0.55
+  radius: BoxRadius = 0.012
+  padding: BoxPadding = 0.01
+
+
 class SubtitleTrack(_Model):
   language: Annotated[str, Field(min_length=2, max_length=16)]
   zone: Rect
   style: SubtitleStyle
-  mode: SubtitleMode = "karaoke"
+  mode: SubtitleMode = "karaoke_fill"
   highlight_color: Color = "0xFFD700"
+  highlight_style: HighlightStyle = HighlightStyle()
   max_words_per_line: Annotated[int, Field(ge=1, le=MAX_WORDS_PER_LINE_LIMIT)] = DEFAULT_MAX_WORDS_PER_LINE
-  translated_karaoke: TranslatedKaraoke = "phrase"
+  uppercase: bool = False
+  words_per_group: Annotated[int, Field(ge=1, le=MAX_WORDS_PER_GROUP)] = 1
+  animation: SubtitleAnimation = "none"
+  shadow: Optional[SubtitleShadow] = None
+  line_box: Optional[LineBox] = None
 
 
 # ── Composants ───────────────────────────────────────────────────────────────
