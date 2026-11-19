@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel
 
+from .. import admin_settings
 from ..auth import hash_password, require_auth
 from ..config import STORAGE_ROOT
 from ..db import get_db
@@ -32,6 +33,11 @@ class CreateUserRequest(BaseModel):
   is_admin: bool = False
   features: list[str] = []
   max_jobs: int = 1
+  # None = pas précisé par l'appelant -> repli sur le quota par défaut
+  # réglable en admin (brief phase B, tâche 4, 2026-11-18, clé
+  # "clipper_default_monthly_quota") ; 0 reste un choix explicite valide
+  # (compte sans aucun crédit clipper), distinct de "non précisé".
+  clipper_monthly_quota: int | None = None
 
 
 class UpdateUserRequest(BaseModel):
@@ -41,6 +47,7 @@ class UpdateUserRequest(BaseModel):
   is_admin:  bool | None = None
   features:  list[str] | None = None
   max_jobs:  int | None = None
+  clipper_monthly_quota: int | None = None
 
 
 class UpdateMetricsRequest(BaseModel):
@@ -60,7 +67,12 @@ async def list_users(
       SELECT
         u.id, u.username, u.email, u.is_admin, u.features, u.max_jobs,
         u.total_videos_created, u.total_duration_seconds, u.total_clips_used,
+        u.clipper_monthly_quota,
         u.created_at,
+        COALESCE(cu.analyses_count, 0)   AS clipper_analyses_this_month,
+        COALESCE(cu.minutes_analyzed, 0) AS clipper_minutes_this_month,
+        COALESCE(cu.gemini_tokens, 0)    AS clipper_gemini_tokens_this_month,
+        COALESCE(cu.cost_estimate, 0)    AS clipper_cost_this_month,
         COALESCE(
           json_agg(
             json_build_object(
@@ -76,7 +88,8 @@ async def list_users(
         ) AS jobs
       FROM orphee_users u
       LEFT JOIN orphee_jobs j ON j.user_id = u.id AND j.status = 'done'
-      GROUP BY u.id
+      LEFT JOIN orphee_clipper_usage cu ON cu.user_id = u.id AND cu.year_month = to_char(now(), 'YYYY-MM')
+      GROUP BY u.id, cu.analyses_count, cu.minutes_analyzed, cu.gemini_tokens, cu.cost_estimate
       ORDER BY u.created_at
     """)
     rows = await cur.fetchall()
@@ -90,15 +103,19 @@ async def create_user(
   _: dict = Depends(require_admin),
   conn: psycopg.AsyncConnection = Depends(get_db),
 ):
+  quota = body.clipper_monthly_quota
+  if quota is None:
+    quota = await admin_settings.get_effective("clipper_default_monthly_quota", 0)
   try:
     async with conn.cursor() as cur:
       await cur.execute(
         """
-        INSERT INTO orphee_users (username, password_hash, email, is_admin, features, max_jobs)
-        VALUES (%s, %s, %s, %s, %s, %s)
-        RETURNING id, username, email, is_admin, features, max_jobs, created_at
+        INSERT INTO orphee_users (username, password_hash, email, is_admin, features, max_jobs, clipper_monthly_quota)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        RETURNING id, username, email, is_admin, features, max_jobs, clipper_monthly_quota, created_at
         """,
-        (body.username, hash_password(body.password), body.email, body.is_admin, body.features, body.max_jobs),
+        (body.username, hash_password(body.password), body.email, body.is_admin, body.features, body.max_jobs,
+         quota),
       )
       row = await cur.fetchone()
     await conn.commit()
@@ -106,7 +123,7 @@ async def create_user(
     raise HTTPException(status_code=409, detail=f"Le nom d'utilisateur '{body.username}' est déjà pris.")
   return {"id": str(row["id"]), "username": row["username"], "email": row["email"],
           "is_admin": row["is_admin"], "features": row["features"], "max_jobs": row["max_jobs"],
-          "created_at": row["created_at"]}
+          "clipper_monthly_quota": row["clipper_monthly_quota"], "created_at": row["created_at"]}
 
 
 @router.patch("/users/{user_id}")
@@ -124,6 +141,8 @@ async def update_user(
   if body.is_admin  is not None: fields.append("is_admin = %s");      values.append(body.is_admin)
   if body.features  is not None: fields.append("features = %s");      values.append(body.features)
   if body.max_jobs  is not None: fields.append("max_jobs = %s");      values.append(body.max_jobs)
+  if body.clipper_monthly_quota is not None:
+    fields.append("clipper_monthly_quota = %s"); values.append(body.clipper_monthly_quota)
 
   if not fields:
     raise HTTPException(status_code=400, detail="Aucun champ à mettre à jour.")
@@ -225,6 +244,13 @@ def _format_user_row(r: dict) -> dict:
     "total_duration_seconds": r["total_duration_seconds"],
     "total_clips_used":       r["total_clips_used"],
     "created_at":             r["created_at"],
+    "clipper": {
+      "monthly_quota":        r["clipper_monthly_quota"],
+      "analyses_this_month":  r["clipper_analyses_this_month"],
+      "minutes_this_month":   float(r["clipper_minutes_this_month"]),
+      "gemini_tokens_this_month": r["clipper_gemini_tokens_this_month"],
+      "cost_this_month":      float(r["clipper_cost_this_month"]),
+    },
     "active_jobs": [
       {"job_id": j["job_id"], "title": j["title"], "status": j["status"],
        "message": j.get("message"), "created_at": j["created_at"]}

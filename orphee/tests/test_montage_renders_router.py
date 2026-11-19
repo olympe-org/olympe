@@ -1,0 +1,289 @@
+"""routers/montage_renders.py — lancer, suivre, annuler, relancer, lots,
+scènes versionnées, presets personnels, recadrages, Mes vidéos. Store en
+mémoire, file simulée : aucune base, aucun rendu réel ici. Chaque endpoint
+a un test de visibilité (jamais de coût ni de token)."""
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import admin_settings, clipper_store, task_queue
+from app.auth import require_auth
+from app.main import app
+from app.montage.limits import SceneLimits
+from app.services import budget
+
+import montage_store_fake
+from montage_fixtures import clip, scene, subtitle_track
+
+USER = {"id": "u1", "is_admin": False, "username": "u"}
+OTHER = {"id": "u2", "is_admin": False, "username": "o"}
+ADMIN = {"id": "a1", "is_admin": True, "username": "a"}
+MOMENT_ID = "11111111-1111-1111-1111-111111111111"
+SOURCE_ID = "s1"
+
+
+def _async(value):
+  async def f(*a, **kw):
+    return value
+  return f
+
+
+def _assert_no_cost(payload) -> None:
+  dumped = json.dumps(payload).lower()
+  assert "cost" not in dumped and "token" not in dumped and "price" not in dumped
+
+
+@pytest.fixture
+def env(monkeypatch):
+  store = montage_store_fake.install(monkeypatch)
+  state = {"user": USER, "kill_switch": False, "enqueued": [], "cancelled": [], "task": None}
+
+  async def get_effective(key, fallback, as_of=None):
+    return state["kill_switch"] if key == "kill_switch_renders" else fallback
+
+  async def enqueue(**kw):
+    state["enqueued"].append(kw)
+    return f"task-{len(state['enqueued'])}"
+
+  async def moment(moment_id):
+    return {"id": moment_id, "user_id": "u1", "source_id": SOURCE_ID, "platform": "youtube", "channel_id": "UC1",
+            "channel_name": "Chaîne", "audio_language_used": "fr", "url": "https://youtu.be/x", "publish_title": "T"}
+
+  monkeypatch.setattr(admin_settings, "get_effective", get_effective)
+  monkeypatch.setattr("app.routers.montage_renders.load_limits", _async(SceneLimits()))
+  monkeypatch.setattr(task_queue, "enqueue_task", enqueue)
+  monkeypatch.setattr(task_queue, "cancel_task", lambda tid: state["cancelled"].append(tid) or _async(True)())
+  monkeypatch.setattr(task_queue, "get_latest_task_for_entity", lambda *a: _async(state["task"])())
+  monkeypatch.setattr(clipper_store, "db_get_moment_for_montage", moment)
+  monkeypatch.setattr(budget, "assert_ai_spend_allowed", _async(None))
+  app.dependency_overrides[require_auth] = lambda: state["user"]
+  yield store, state, TestClient(app)
+  app.dependency_overrides.clear()
+
+
+def _moment_scene(**kw):
+  return scene(clips=[clip(10, 20, source_type="moment")], **kw)
+
+
+# ── Lancer ──────────────────────────────────────────────────────────────────
+
+def test_create_render_enqueues_one_task_and_versions_the_scene(env):
+  store, state, client = env
+  response = client.post("/montage/renders", json={"scene": _moment_scene(), "title": "Mon short"})
+  assert response.status_code == 201
+  body = response.json()
+  assert body["status"] == "queued" and body["video"] is None
+  _assert_no_cost(body)
+  assert state["enqueued"][0]["task_type"] == "montage_render"
+  assert state["enqueued"][0]["payload"] == {"render_id": body["id"]}
+  assert store.scenes[body["scene_id"]]["version"] == 1
+  assert store.crops and store.crops[0]["channel_id"] == "UC1"  # recadrage mémorisé par chaîne
+
+
+def test_render_launch_does_not_touch_credits(env, monkeypatch):
+  _, _, client = env
+  monkeypatch.setattr(clipper_store, "db_record_launch", lambda *a: pytest.fail("crédit consommé"))
+  assert client.post("/montage/renders", json={"scene": _moment_scene()}).status_code == 201
+
+
+def test_kill_switch_refuses_new_renders(env):
+  _, state, client = env
+  state["kill_switch"] = True
+  response = client.post("/montage/renders", json={"scene": _moment_scene()})
+  assert response.status_code == 503 and response.json()["detail"]["code"] == "RENDERS_DISABLED"
+  assert state["enqueued"] == []
+
+
+def test_invalid_scene_is_rejected_before_any_write(env):
+  store, state, client = env
+  response = client.post("/montage/renders", json={"scene": scene(clips=[clip(5, 1)])})
+  assert response.status_code == 422 and response.json()["detail"]["code"] == "SCENE_INVALID"
+  assert store.renders == {} and state["enqueued"] == []
+
+
+def test_someone_elses_moment_is_refused(env):
+  _, state, client = env
+  state["user"] = OTHER
+  response = client.post("/montage/renders", json={"scene": _moment_scene()})
+  assert response.status_code == 422
+  assert response.json()["detail"]["errors"][0]["path"] == "timeline[0].source.moment_id"
+
+
+def test_translation_budget_is_checked_at_launch(env, monkeypatch):
+  _, state, client = env
+  async def capped():
+    from app.services.clipper_errors import ClipperError
+    raise ClipperError("BUDGET_CAP_REACHED", "Plafond atteint")
+  monkeypatch.setattr(budget, "assert_ai_spend_allowed", capped)
+  payload = scene(subtitles=[subtitle_track("en")], clips=[clip(10, 20, source_type="moment", subtitles_enabled=True)])
+  response = client.post("/montage/renders", json={"scene": payload})
+  assert response.status_code == 503 and response.json()["detail"]["code"] == "BUDGET_CAP_REACHED"
+
+
+# ── Suivre, annuler, relancer ───────────────────────────────────────────────
+
+def test_get_render_visibility(env):
+  _, state, client = env
+  render_id = client.post("/montage/renders", json={"scene": _moment_scene()}).json()["id"]
+  state["task"] = {"id": "t1", "status": "running", "attempt": 1, "max_attempts": 3, "error": "détail"}
+  user_view = client.get(f"/montage/renders/{render_id}").json()
+  assert "task" not in user_view and "user_id" not in user_view
+  _assert_no_cost(user_view)
+  state["user"] = ADMIN
+  admin_view = client.get(f"/montage/renders/{render_id}").json()
+  assert admin_view["task"]["attempt"] == 1 and admin_view["user_id"] == "u1"
+  _assert_no_cost(admin_view)
+  state["user"] = OTHER
+  assert client.get(f"/montage/renders/{render_id}").status_code == 404
+
+
+def test_cancel_running_render(env):
+  _, state, client = env
+  render_id = client.post("/montage/renders", json={"scene": _moment_scene()}).json()["id"]
+  state["task"] = {"id": "t9", "status": "running"}
+  response = client.post(f"/montage/renders/{render_id}/cancel")
+  assert response.status_code == 200 and state["cancelled"] == ["t9"]
+  _assert_no_cost(response.json())
+
+
+def test_cancel_finished_render_is_a_conflict(env):
+  store, state, client = env
+  render_id = client.post("/montage/renders", json={"scene": _moment_scene()}).json()["id"]
+  store.renders[render_id]["status"] = "done"
+  state["task"] = {"id": "t9", "status": "done"}
+  assert client.post(f"/montage/renders/{render_id}/cancel").status_code == 409
+
+
+def test_retry_with_a_modified_scene_creates_a_new_version_and_keeps_the_old_render(env):
+  store, state, client = env
+  first = client.post("/montage/renders", json={"scene": _moment_scene()}).json()
+  store.renders[first["id"]]["status"] = "failed"
+  modified = _moment_scene(background={"type": "color", "color": "0x000000"})
+  retried = client.post(f"/montage/renders/{first['id']}/retry", json={"scene": modified}).json()
+  assert retried["previous_render_id"] == first["id"] and retried["id"] != first["id"]
+  old_scene, new_scene = store.scenes[first["scene_id"]], store.scenes[retried["scene_id"]]
+  assert (old_scene["lineage_id"], old_scene["version"], new_scene["version"]) == (new_scene["lineage_id"], 1, 2)
+  assert store.renders[first["id"]]["status"] == "failed"  # ancien rendu conservé tel quel
+  _assert_no_cost(retried)
+
+
+def test_retry_without_scene_reuses_the_same_version(env):
+  store, _, client = env
+  first = client.post("/montage/renders", json={"scene": _moment_scene()}).json()
+  store.renders[first["id"]]["status"] = "cancelled"
+  retried = client.post(f"/montage/renders/{first['id']}/retry", json={}).json()
+  assert retried["scene_id"] == first["scene_id"]
+
+
+def test_retry_of_a_running_render_is_a_conflict(env):
+  _, _, client = env
+  first = client.post("/montage/renders", json={"scene": _moment_scene()}).json()
+  assert client.post(f"/montage/renders/{first['id']}/retry", json={}).status_code == 409
+
+
+# ── Lots ────────────────────────────────────────────────────────────────────
+
+def test_batch_of_three_extracts_creates_three_independent_renders(env):
+  store, state, client = env
+  items = [{"moment_id": MOMENT_ID, "scene": _moment_scene()} for _ in range(3)]
+  response = client.post("/montage/batches", json={"source_id": SOURCE_ID, "title": "Lot", "items": items})
+  assert response.status_code == 201
+  body = response.json()
+  assert body["status"] == "running" and len(body["renders"]) == 3 and len(state["enqueued"]) == 3
+  _assert_no_cost(body)
+  assert client.get(f"/montage/batches/{body['id']}").json()["counts"]["queued"] == 3
+
+
+def test_batch_is_validated_entirely_before_launching_anything(env):
+  store, state, client = env
+  items = [
+    {"moment_id": MOMENT_ID, "scene": _moment_scene()},
+    {"moment_id": MOMENT_ID, "scene": scene(clips=[clip(5, 1, source_type="moment")])},
+    {"moment_id": MOMENT_ID, "scene": _moment_scene(texts=[{"bad": True}])},
+  ]
+  response = client.post("/montage/batches", json={"source_id": SOURCE_ID, "items": items})
+  assert response.status_code == 422
+  detail = response.json()["detail"]
+  assert [i["index"] for i in detail["items"]] == [1, 2]
+  assert store.renders == {} and state["enqueued"] == []
+
+
+def test_batch_rejects_extracts_from_another_analysis(env):
+  _, _, client = env
+  response = client.post("/montage/batches", json={"source_id": "other-source", "items": [
+    {"moment_id": MOMENT_ID, "scene": _moment_scene()},
+  ]})
+  assert response.status_code == 422
+
+
+# ── Scènes, presets, recadrages ─────────────────────────────────────────────
+
+def test_scene_versions_endpoint(env):
+  _, state, client = env
+  render = client.post("/montage/renders", json={"scene": _moment_scene()}).json()
+  body = client.get(f"/montage/scenes/{render['scene_id']}").json()
+  assert body["version"] == 1 and len(body["versions"]) == 1
+  _assert_no_cost(body)
+  state["user"] = OTHER
+  assert client.get(f"/montage/scenes/{render['scene_id']}").status_code == 404
+
+
+def test_user_preset_is_saved_without_sources(env):
+  _, _, client = env
+  created = client.post("/montage/user-presets", json={"name": "Mon style", "scene": _moment_scene()}).json()
+  assert "source" not in json.dumps(created["template"])
+  assert created["template"]["clip_template"]["slots"]
+  assert [p["id"] for p in client.get("/montage/user-presets").json()] == [created["id"]]
+  _assert_no_cost(client.get(f"/montage/user-presets/{created['id']}").json())
+
+
+def test_channel_crops_are_proposed_for_the_next_render(env):
+  _, _, client = env
+  client.post("/montage/renders", json={"scene": _moment_scene()})
+  body = client.get(f"/montage/channel-crops?moment_id={MOMENT_ID}").json()
+  assert body["channel_id"] == "UC1" and body["slots"][0]["shape"] == "16:9"
+  _assert_no_cost(body)
+
+
+# ── Mes vidéos ──────────────────────────────────────────────────────────────
+
+def _done(store, render_id, tmp_path):
+  video = tmp_path / "final.mp4"
+  video.write_bytes(b"0123456789")
+  store.renders[render_id].update(status="done", output_path=str(video), duration_seconds=12.5, width=1080,
+                                  height=1920, title="Titre", description="Desc", credits=[{"channel": "C", "url": "u"}])
+
+
+def test_videos_list_and_detail(env, tmp_path):
+  store, state, client = env
+  render_id = client.post("/montage/renders", json={"scene": _moment_scene()}).json()["id"]
+  client.post("/montage/renders", json={"scene": _moment_scene()})  # encore en file : pas listée
+  _done(store, render_id, tmp_path)
+  listing = client.get("/montage/videos").json()
+  assert listing["total"] == 1 and listing["items"][0]["title"] == "Titre"
+  assert listing["items"][0]["credits"] == [{"channel": "C", "url": "u"}]
+  _assert_no_cost(listing)
+  detail = client.get(f"/montage/videos/{render_id}").json()
+  assert detail["width"] == 1080 and detail["file_url"] == f"/montage/videos/{render_id}/file"
+  _assert_no_cost(detail)
+  state["user"] = OTHER
+  assert client.get(f"/montage/videos/{render_id}").status_code == 404
+  assert client.get("/montage/videos?user_id=u1").status_code == 403
+  state["user"] = ADMIN
+  admin_listing = client.get("/montage/videos").json()
+  assert admin_listing["items"][0]["user_id"] == "u1"
+  _assert_no_cost(admin_listing)
+
+
+def test_video_file_by_share_token_supports_range(env, tmp_path):
+  store, _, client = env
+  render_id = client.post("/montage/renders", json={"scene": _moment_scene()}).json()["id"]
+  _done(store, render_id, tmp_path)
+  link = client.get(f"/montage/videos/{render_id}/share-link").json()
+  _assert_no_cost({"keys": list(link)})
+  token = link["url"].split("token=")[1]
+  app.dependency_overrides.clear()
+  response = TestClient(app).get(f"/montage/videos/{render_id}/file?token={token}", headers={"Range": "bytes=2-5"})
+  assert response.status_code == 206 and response.content == b"2345"
+  assert TestClient(app).get(f"/montage/videos/{render_id}/file?token=faux").status_code == 403

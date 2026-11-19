@@ -1,0 +1,131 @@
+"""Transcription Whisper PAR EXTRAIT sélectionné (phase C, tâche 5,
+2026-11-18) — distincte de la transcription PLEINE VIDÉO faite pendant
+l'analyse principale (clipper_pipeline._detect_and_transcribe, qui alimente
+le recalage des bornes). Ici : un extrait précis (un `moment`), audio
+extrait localement depuis un fichier DÉJÀ sur disque (jamais de
+retéléchargement), timestamps recalés sur la timeline SOURCE, persistés
+immédiatement, jamais rejoués si déjà faits avec la même config (brief
+phase A, résistance — même esprit que les tranches Gemini).
+
+Tout passe par services/transcribe.py (modèle isolé derrière
+TRANSCRIBE_MODEL) — aucun appel OpenAI direct ici."""
+import os
+import shutil
+import tempfile
+
+from .. import clipper_store, task_queue
+from ..config import RESOURCE_CONTENTION_RETRY_SECONDS, TRANSCRIBE_MODEL, WHISPER_PRICE_PER_MINUTE
+from . import budget, ffmpeg
+from . import transcribe as transcribe_service
+from .clipper_errors import ClipperError
+from .clipper_timeline import offset_words
+from .languages import to_whisper_language
+
+
+# Colonne subtitle_language de la clé de cache : toujours NULL (= langue
+# d'origine) depuis que la traduction est un service séparé.
+_ORIGINAL_LANGUAGE = None
+
+
+def _pick_local_source_file(moment: dict) -> str | None:
+  """Priorité au fichier le plus léger déjà valide (brief : "aucun
+  retéléchargement si valide") — audio.mp3 (déjà juste l'audio, le plus
+  rapide à couper) puis lowres.mp4, puis raw.mp4 en dernier recours.
+  L'existence du FICHIER est vérifiée ici ; son intégrité réelle (via
+  ffmpeg.ensure_valid_media) est à la charge de l'appelant au moment de
+  l'extraction — cohérent avec le reste du pipeline (brief phase A,
+  résistance), pas revalidé deux fois."""
+  for path in (moment.get("audio_path"), moment.get("lowres_path"), moment.get("raw_path")):
+    if path and os.path.exists(path):
+      return path
+  return None
+
+
+async def transcribe_extract(
+  moment_id: str, start: float | None = None, end: float | None = None,
+  lease: "task_queue.TaskLease | None" = None,
+) -> dict:
+  """Transcrit (ou relit depuis le cache) un extrait d'un moment, TOUJOURS
+  dans la langue audio d'origine — une langue de sous-titres différente est
+  obtenue ensuite par traduction (montage/translations.py), jamais par
+  Whisper. [start, end] (timeline source) : bornes du clip monté ; par
+  défaut celles du moment. Retourne la ligne orphee_clipper_extract_transcripts
+  (status='done' si déjà en cache ou si cet appel vient de réussir)."""
+  moment = await clipper_store.db_get_moment_for_transcription(moment_id)
+  if moment is None:
+    raise ClipperError("INTERNAL", "Moment introuvable.")
+  if moment.get("purged_at"):
+    raise ClipperError(
+      "SOURCE_FILE_CORRUPT",
+      "Les fichiers de cette analyse ont été purgés — relance l'analyse avant de transcrire un extrait.",
+      action="Relance l'analyse (/retry).",
+    )
+
+  original_language = moment.get("audio_language_used")
+  start_abs = float(start if start is not None else moment["start_seconds"])
+  end_abs = float(end if end is not None else moment["end_seconds"])
+  requested_start = float(moment["requested_start_seconds"] or 0.0)
+  file_start = start_abs - requested_start
+  file_end = end_abs - requested_start
+
+  existing = await clipper_store.db_get_extract_transcript(moment_id, start_abs, end_abs, _ORIGINAL_LANGUAGE, TRANSCRIBE_MODEL)
+  if existing is not None and existing["status"] == "done":
+    return existing  # brief : jamais retranscrit avec la même config
+
+  record_id = existing["id"] if existing is not None else await clipper_store.db_create_extract_transcript_pending(
+    moment_id, start_abs, end_abs, _ORIGINAL_LANGUAGE, TRANSCRIBE_MODEL,
+  )
+
+  source_file = _pick_local_source_file(moment)
+  if source_file is None:
+    err = ClipperError(
+      "SOURCE_FILE_CORRUPT",
+      "Aucun fichier local pour cette source — relance l'analyse avant de transcrire un extrait.",
+      action="Relance l'analyse (/retry).",
+    )
+    await clipper_store.db_fail_extract_transcript(record_id, err.message, err.code)
+    raise err
+
+  work_dir = tempfile.mkdtemp(prefix="clipper_extract_audio_")
+  try:
+    try:
+      await ffmpeg.ensure_valid_media(source_file)
+    except ClipperError as e:
+      await clipper_store.db_fail_extract_transcript(record_id, e.message, e.code)
+      raise
+
+    audio_segment = os.path.join(work_dir, "segment.mp3")
+    try:
+      await ffmpeg.extract_audio_segment_mono(moment_id, source_file, file_start, file_end, audio_segment)
+      # Créneau global "transcription" (brief phase B, tâche 2) — attend un
+      # créneau libre plutôt que de lancer Whisper sans borne de concurrence
+      # réelle, tous workers confondus. Sans objet hors contexte de file
+      # (lease=None, tests/usage direct) : comportement inchangé.
+      if lease is not None:
+        async with task_queue.resource_slot(task_queue.RESOURCE_TRANSCRIPTION, lease, RESOURCE_CONTENTION_RETRY_SECONDS):
+          words_relative = await transcribe_service.transcribe_words(
+            audio_segment, language=to_whisper_language(original_language),
+          )
+      else:
+        words_relative = await transcribe_service.transcribe_words(
+          audio_segment, language=to_whisper_language(original_language),
+        )
+    except Exception as e:
+      err = e if isinstance(e, ClipperError) else ClipperError("INTERNAL", str(e) or "Erreur interne inattendue.")
+      await clipper_store.db_fail_extract_transcript(record_id, err.message, err.code)
+      if isinstance(err, ClipperError) and err.is_payment_exhausted:
+        await budget.handle_billing_exhausted(err.message)
+      raise err
+  finally:
+    shutil.rmtree(work_dir, ignore_errors=True)
+
+  words_absolute = offset_words(words_relative, start_abs)
+  minutes_transcribed = (end_abs - start_abs) / 60
+  cost_estimate = minutes_transcribed * WHISPER_PRICE_PER_MINUTE
+
+  await clipper_store.db_finish_extract_transcript(record_id, words_absolute, minutes_transcribed, cost_estimate)
+  # Journal global (brief phase B, tâche 3) — cette dépense compte pour les
+  # plafonds budgétaires au même titre que la détection/le verify.
+  await clipper_store.db_log_global_cost("whisper_extract", cost_estimate)
+
+  return await clipper_store.db_get_extract_transcript(moment_id, start_abs, end_abs, _ORIGINAL_LANGUAGE, TRANSCRIBE_MODEL)

@@ -1,0 +1,65 @@
+{
+  "id": "expanded",
+  "name": "Expanded",
+  "description": "Vidéo agrandie, titre de chaque clip centré dans la bande du haut (thème historique Expanded).",
+  "category": "classic",
+  "template": {
+    "version": 1,
+    "canvas": {
+      "width": 1080,
+      "height": 1920,
+      "fps": 30
+    },
+    "background": {
+      "type": "blur"
+    },
+    "texts": [],
+    "subtitles": [],
+    "components": [],
+    "clip_template": {
+      "slots": [
+        {
+          "shape": "16:9",
+          "dest": {
+            "x": 0.0,
+            "y": 0.130208,
+            "w": 1.0,
+            "h": 0.739583
+          },
+          "crop": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 1.0,
+            "h": 1.0
+          }
+        }
+      ],
+      "texts": [
+        {
+          "id": "clip_title",
+          "text": "{{title}}",
+          "dest": {
+            "x": 0.0,
+            "y": 0.053646,
+            "w": 1.0,
+            "align": "center"
+          },
+          "style": {
+            "font": "dejavu",
+            "size": 0.022917,
+            "color": "0xFFFFFF",
+            "border": 0.002604,
+            "border_color": "0x000000",
+            "opacity": 1.0
+          },
+          "animation": {
+            "type": "fade"
+          },
+          "timing": {
+            "type": "always"
+          }
+        }
+      ]
+    }
+  }
+}

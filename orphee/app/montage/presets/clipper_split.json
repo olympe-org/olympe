@@ -1,0 +1,78 @@
+{
+  "id": "clipper_split",
+  "name": "Split 50/50",
+  "description": "Short clipper : deux couches carrées, une en haut et une en bas, sous-titres au centre.",
+  "category": "clipper",
+  "template": {
+    "version": 1,
+    "canvas": {
+      "width": 1080,
+      "height": 1920,
+      "fps": 30
+    },
+    "background": {
+      "type": "color",
+      "color": "0x000000"
+    },
+    "texts": [],
+    "subtitles": [
+      {
+        "language": "fr",
+        "zone": {
+          "x": 0.05,
+          "y": 0.44,
+          "w": 0.9,
+          "h": 0.12
+        },
+        "style": {
+          "font": "montserrat",
+          "size": 0.04,
+          "color": "0xFFFFFF",
+          "border": 0.003,
+          "border_color": "0x000000"
+        },
+        "mode": "karaoke",
+        "highlight_color": "0xFFD700",
+        "max_words_per_line": 4,
+        "translated_karaoke": "phrase"
+      }
+    ],
+    "components": [],
+    "clip_template": {
+      "slots": [
+        {
+          "shape": "1:1",
+          "dest": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 1.0,
+            "h": 0.5
+          },
+          "crop": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 0.5625,
+            "h": 1.0
+          }
+        },
+        {
+          "shape": "1:1",
+          "dest": {
+            "x": 0.0,
+            "y": 0.5,
+            "w": 1.0,
+            "h": 0.5
+          },
+          "crop": {
+            "x": 0.4375,
+            "y": 0.0,
+            "w": 0.5625,
+            "h": 1.0
+          }
+        }
+      ],
+      "texts": [],
+      "subtitles_enabled": true
+    }
+  }
+}

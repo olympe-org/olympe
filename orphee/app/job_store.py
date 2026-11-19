@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import json
 import os
 import shutil
@@ -11,6 +12,20 @@ from psycopg.rows import dict_row
 
 from .config import DATABASE_URL, STORAGE_ROOT
 
+# Brief, suite tâche 6, 2026-11-18 : reflète la progression d'un job
+# exécuté par un WORKER vers orphee_tasks.progress (débit limité via
+# task_queue.ProgressReporter), SANS changer la signature d'aucun appelant
+# de update_job (yt_dlp.download, montage/renderer.py...) — posé une fois
+# par le handler de tâche avant d'appeler le pipeline existant. Un
+# ContextVar est correctement isolé PAR TÂCHE ASYNCIO (chaque
+# asyncio.create_task en worker.py reçoit sa propre copie du contexte) :
+# aucun risque de mélanger la progression de deux tâches concurrentes sur
+# le même worker. None hors contexte de file (API elle-même pour le rendu,
+# resté sur BackgroundTasks) -> comportement inchangé dans ce cas.
+_current_progress_reporter: "contextvars.ContextVar" = contextvars.ContextVar(
+  "_current_progress_reporter", default=None,
+)
+
 PENDING     = "pending"
 DOWNLOADING = "downloading"
 PROCESSING  = "processing"
@@ -21,8 +36,13 @@ CANCELLED   = "cancelled"
 # Stockage en mémoire : job_id -> dict du job
 _jobs: dict[str, dict] = {}
 
-# Processus actifs : job_id -> asyncio.subprocess.Process
-_processes: dict[str, asyncio.subprocess.Process] = {}
+# Processus actifs : job_id -> [asyncio.subprocess.Process, ...]. Une liste
+# et non un process unique : le clipper lance plusieurs téléchargements
+# yt-dlp en parallèle sous le même job_id (variantes raw/360p/720p natives,
+# brief point 2) et plusieurs ffmpeg concurrents (miniatures) — un simple
+# dict écraserait les process précédents et les rendrait impossibles à tuer
+# via cancel_job.
+_processes: dict[str, list[asyncio.subprocess.Process]] = {}
 
 # Jobs annulés volontairement (survit à purge_job, contrairement à _jobs) —
 # permet à la pipeline de fond de distinguer une annulation d'un vrai échec
@@ -90,42 +110,73 @@ def get_job(job_id: str) -> Optional[dict]:
   return _jobs.get(job_id)
 
 
+def set_progress_reporter(reporter) -> None:
+  """À poser par le handler de tâche (brief, suite tâche 6, 2026-11-18)
+  avant d'appeler le pipeline existant — `reporter` : un
+  task_queue.ProgressReporter, ou None pour désactiver explicitement."""
+  _current_progress_reporter.set(reporter)
+
+
 def update_job(job_id: str, **kwargs) -> Optional[dict]:
-  """Met à jour les champs d'un job et persiste sur disque."""
+  """Met à jour les champs d'un job et persiste sur disque.
+
+  Reflète aussi vers orphee_tasks.progress si un ProgressReporter est posé
+  (brief, suite tâche 6, 2026-11-18) — MÊME si ce job n'est pas dans la
+  mémoire de CE process (`job is None`, cas d'un job exécuté par un worker
+  séparé) : c'est justement le cas que ce reflet doit couvrir, donc on lit
+  `status`/`message` depuis les kwargs reçus plutôt que depuis `job`."""
   job = _jobs.get(job_id)
-  if not job:
-    return None
-  kwargs["updated_at"] = datetime.now(timezone.utc).isoformat()
-  job.update(kwargs)
-  _persist(job)
+  if job is not None:
+    kwargs["updated_at"] = datetime.now(timezone.utc).isoformat()
+    job.update(kwargs)
+    _persist(job)
+
+  reporter = _current_progress_reporter.get()
+  if reporter is not None:
+    reporter.report_soon({
+      "status": kwargs.get("status", job.get("status") if job else None),
+      "message": kwargs.get("message", job.get("message") if job else None),
+    })
+
   return job
 
 
 def register_process(job_id: str, process: asyncio.subprocess.Process) -> None:
-  _processes[job_id] = process
+  _processes.setdefault(job_id, []).append(process)
 
-def unregister_process(job_id: str) -> None:
-  _processes.pop(job_id, None)
+def unregister_process(job_id: str, process: Optional[asyncio.subprocess.Process] = None) -> None:
+  """Désinscrit UN process précis (plusieurs peuvent tourner en parallèle
+  sous le même job_id). Sans `process`, désinscrit tout (compat/nettoyage
+  global) — à éviter si d'autres process du même job_id tournent encore."""
+  if process is None:
+    _processes.pop(job_id, None)
+    return
+  remaining = [p for p in _processes.get(job_id, []) if p is not process]
+  if remaining:
+    _processes[job_id] = remaining
+  else:
+    _processes.pop(job_id, None)
 
-def get_process(job_id: str) -> Optional[asyncio.subprocess.Process]:
-  return _processes.get(job_id)
+def get_processes(job_id: str) -> list[asyncio.subprocess.Process]:
+  return list(_processes.get(job_id, []))
 
 
 def cancel_job(job_id: str) -> bool:
-  """Annule un job en cours : tue le process actif et met à jour le statut."""
+  """Annule un job en cours : tue TOUS les process actifs (brief point 2 —
+  plusieurs téléchargements/ffmpeg peuvent tourner en parallèle sous ce
+  job_id) et met à jour le statut."""
   job = _jobs.get(job_id)
   if not job or job["status"] in (DONE, FAILED, CANCELLED):
     return False
 
   _cancelled_ids.add(job_id)
 
-  process = _processes.get(job_id)
-  if process:
+  for process in _processes.get(job_id, []):
     try:
       process.terminate()
     except ProcessLookupError:
       pass
-    unregister_process(job_id)
+  _processes.pop(job_id, None)
 
   update_job(job_id, status=CANCELLED)
   return True
@@ -155,6 +206,25 @@ async def db_update_job_status(job_id: str, status: str, error: Optional[str] = 
       (status, error, file_size_bytes, duration_seconds, job_id),
     )
 
+async def db_get_active_job_for_user(user_id: str) -> Optional[dict]:
+  """Source de vérité DB pour "un job actif existe déjà" (brief, tâche 6,
+  2026-11-18) — contrairement à get_active_job_for_user (en mémoire,
+  PAR PROCESS), fonctionne quel que soit le process qui exécute réellement
+  le job (l'API pour un rendu, un worker séparé pour un téléchargement sur
+  la file) : sans ça, un job dont la progression est tenue par un AUTRE
+  process resterait vu comme "pending" indéfiniment par cette API, bloquant
+  tout nouveau job pour cet utilisateur pour toujours."""
+  async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
+    async with conn.cursor() as cur:
+      await cur.execute(
+        "SELECT id, status FROM orphee_jobs WHERE user_id = %s AND status IN ('pending', 'downloading', 'processing') "
+        "ORDER BY created_at DESC LIMIT 1",
+        (user_id,),
+      )
+      row = await cur.fetchone()
+  return {"job_id": str(row["id"]), "status": row["status"]} if row else None
+
+
 async def db_get_job(job_id: str) -> Optional[dict]:
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     async with conn.cursor() as cur:
@@ -165,6 +235,25 @@ async def db_get_job(job_id: str) -> Optional[dict]:
 async def db_delete_job(job_id: str) -> None:
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     await conn.execute("DELETE FROM orphee_jobs WHERE id = %s", (job_id,))
+
+
+async def db_recover_interrupted_jobs() -> int:
+  """Repasse en FAILED les jobs restés 'pending'/'downloading'/'processing' —
+  job_store étant en mémoire, un redémarrage tue leur tâche de fond sans que
+  la DB le sache. Appelé une fois au démarrage. Retourne le nombre de jobs concernés."""
+  async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
+    async with conn.cursor() as cur:
+      await cur.execute(
+        """
+        UPDATE orphee_jobs SET status = 'failed',
+          error = 'Le traitement a été interrompu, relance-le.'
+        WHERE status IN ('pending', 'downloading', 'processing')
+        RETURNING id
+        """,
+      )
+      rows = await cur.fetchall()
+    await conn.commit()
+  return len(rows)
 
 async def db_cleanup_max_jobs(user_id: str, max_jobs: int) -> None:
   """Supprime les jobs DONE les plus anciens si le quota est dépassé."""

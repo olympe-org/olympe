@@ -1,0 +1,67 @@
+{
+  "id": "landscape_simple",
+  "name": "Paysage simple",
+  "description": "Montage paysage 16:9 : vidéo plein cadre et titre de chaque clip en haut pendant les premières secondes.",
+  "category": "landscape",
+  "template": {
+    "version": 1,
+    "canvas": {
+      "width": 1920,
+      "height": 1080,
+      "fps": 30
+    },
+    "background": {
+      "type": "color",
+      "color": "0x000000"
+    },
+    "texts": [],
+    "subtitles": [],
+    "components": [],
+    "clip_template": {
+      "slots": [
+        {
+          "shape": "16:9",
+          "dest": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 1.0,
+            "h": 1.0
+          },
+          "crop": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 1.0,
+            "h": 1.0
+          }
+        }
+      ],
+      "texts": [
+        {
+          "id": "clip_title",
+          "text": "{{title}}",
+          "dest": {
+            "x": 0.05,
+            "y": 0.05,
+            "w": 0.9,
+            "align": "left"
+          },
+          "style": {
+            "font": "montserrat",
+            "size": 0.055,
+            "color": "0xFFFFFF",
+            "border": 0.004,
+            "border_color": "0x000000",
+            "opacity": 1.0
+          },
+          "animation": {
+            "type": "slide-left"
+          },
+          "timing": {
+            "type": "first_seconds",
+            "seconds": 4.0
+          }
+        }
+      ]
+    }
+  }
+}

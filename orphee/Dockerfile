@@ -26,6 +26,7 @@ RUN pip install --no-cache-dir --upgrade yt-dlp
 # Code applicatif
 COPY app/ /app/app/
 COPY fonts/ /app/fonts/
+COPY scripts/ /app/scripts/
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
