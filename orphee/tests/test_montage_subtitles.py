@@ -67,7 +67,7 @@ async def test_ass_color_and_time_formats():
 
 
 async def test_karaoke_tags_and_highlight_color():
-  parsed = _scene([clip(0, 5, source_type="moment", subtitles_enabled=True)])
+  parsed = _scene([clip(0, 5, source_type="moment", subtitles_enabled=True)], track={"animated": False})
   ass = build_ass(parsed, parsed.subtitles[0], [ClipCaptions(0, (_w("Salut", 1.0, 1.4), _w("toi", 1.5, 2.0)))])
   assert "PlayResX: 1080" in ass and "PlayResY: 1920" in ass
   assert "Style: Karaoke,Montserrat,77,&H0000D7FF,&H00FFFFFF,&H00000000" in ass
@@ -77,7 +77,7 @@ async def test_karaoke_tags_and_highlight_color():
 
 
 async def test_plain_mode_has_no_karaoke_tags():
-  parsed = _scene([clip(0, 5, source_type="moment", subtitles_enabled=True)], track={"mode": "plain"})
+  parsed = _scene([clip(0, 5, source_type="moment", subtitles_enabled=True)], track={"mode": "plain", "animated": False})
   ass = build_ass(parsed, parsed.subtitles[0], [ClipCaptions(0, (_w("Salut", 1.0, 1.4),))])
   assert ",Text,,0,0,0,,{\\an5\\pos(540,1459)}Salut" in ass and "\\k" not in ass.split("[Events]")[1]
 

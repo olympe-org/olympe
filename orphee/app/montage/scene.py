@@ -18,7 +18,8 @@ from .constants import (
   DEFAULT_BORDER_COLOR, DEFAULT_INACTIVE_COLOR, DEFAULT_MAX_WORDS_PER_LINE, DEFAULT_TEXT_COLOR,
   COLOR_PATTERN, MAX_AUDIO_VOLUME, MAX_SLOTS_PER_CLIP, MAX_SUBTITLE_TRACKS, MAX_TRANSITION_SECONDS,
   MAX_BOX_PADDING, MAX_BOX_RADIUS, MAX_SHADOW_OFFSET, MAX_WORDS_PER_GROUP, MAX_WORDS_PER_LINE_LIMIT,
-  Align, AnimationType, HighlightType, Shape, SubtitleAnimation, SubtitleMode,
+  ACTIVE_SCALE_MAX, ACTIVE_SCALE_MIN, DEFAULT_ACTIVE_SCALE,
+  Align, AnimationType, HighlightType, Shape, SubtitleMode,
 )
 from .fonts import DEFAULT_FONT_KEY
 
@@ -127,9 +128,9 @@ BoxPadding = Annotated[float, Field(ge=0.0, le=MAX_BOX_PADDING)]
 
 
 class HighlightStyle(_Model):
-  """Mise en avant du mot (modes karaoke_fill et active_word). `color` : le mot
-  prend `highlight_color`. `box` (active_word) : pastille derrière le mot, le
-  texte garde sa couleur."""
+  """Mise en avant du mot. `color` : le mot prend `highlight_color` (karaoke_fill,
+  active_word ; sans effet en word_reveal). `box` (active_word, word_reveal) :
+  pastille derrière le mot, le texte garde sa couleur."""
   type: HighlightType = "color"
   box_color: Color = "0xFFD700"
   box_opacity: Unit = 1.0
@@ -161,7 +162,11 @@ class SubtitleTrack(_Model):
   max_words_per_line: Annotated[int, Field(ge=1, le=MAX_WORDS_PER_LINE_LIMIT)] = DEFAULT_MAX_WORDS_PER_LINE
   uppercase: bool = False
   words_per_group: Annotated[int, Field(ge=1, le=MAX_WORDS_PER_GROUP)] = 1
-  animation: SubtitleAnimation = "none"
+  # Animation INTÉGRÉE à chaque mode (jamais de déplacement de la mise en page) ;
+  # False : rendu totalement statique.
+  animated: bool = True
+  # active_word : grossissement du mot actif autour de son centre (1 = aucun).
+  active_scale: Annotated[float, Field(ge=ACTIVE_SCALE_MIN, le=ACTIVE_SCALE_MAX)] = DEFAULT_ACTIVE_SCALE
   shadow: Optional[SubtitleShadow] = None
   line_box: Optional[LineBox] = None
 

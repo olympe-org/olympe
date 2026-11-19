@@ -56,7 +56,7 @@ def _plain(text):
 # ── Génération ASS par mode ─────────────────────────────────────────────────
 
 def test_karaoke_fill_is_the_historical_behaviour():
-  ass, rows = _events({"mode": "karaoke_fill"})
+  ass, rows = _events({"mode": "karaoke_fill", "animated": False})
   [row] = rows
   assert row["style"] == "Karaoke" and row["layer"] == 2
   assert row["text"] == "{\\an5\\pos(540,1459)}{\\k50}Alpha {\\k50}Beta {\\k70}Gamma"
@@ -64,7 +64,7 @@ def test_karaoke_fill_is_the_historical_behaviour():
 
 
 def test_plain_is_one_simple_phrase():
-  _, rows = _events({"mode": "plain"})
+  _, rows = _events({"mode": "plain", "animated": False})
   [row] = rows
   assert row["style"] == "Text" and row["text"] == "{\\an5\\pos(540,1459)}Alpha Beta Gamma" and "\\k" not in row["text"]
 
@@ -95,7 +95,8 @@ def test_word_reveal_groups_words_which_appear_one_after_the_other_without_movin
 
 
 def test_active_word_color_shows_the_whole_line_and_one_highlighted_word():
-  _, rows = _events({"mode": "active_word"})
+  # statique et sans grossissement : couleur inline sur le mot courant, aucune couche en plus
+  _, rows = _events({"mode": "active_word", "animated": False, "active_scale": 1.0})
   texts = _texts(rows)
   assert [(r["start"], r["end"]) for r in texts] == [("0:00:01.00", "0:00:01.50"), ("0:00:01.50", "0:00:02.00"),
                                                       ("0:00:02.00", "0:00:02.70")]
@@ -103,11 +104,12 @@ def test_active_word_color_shows_the_whole_line_and_one_highlighted_word():
     assert _plain(row["text"]) == "Alpha Beta Gamma"                       # la ligne entière à chaque instant
     colored = re.findall(r"\{\\1c&H00D7FF&\}(\w+)\{", row["text"])
     assert colored == [("Alpha", "Beta", "Gamma")[index]]                  # un seul mot en jaune (0xFFD700 -> BGR)
-  assert all(r["layer"] != 1 for r in rows)                                 # pas de pastille en mode color
+  assert all(r["layer"] == 2 for r in rows)                                 # ni pastille ni couche du mot actif
 
 
 def test_active_word_box_draws_a_pill_behind_the_current_word_only():
-  _, rows = _events({"mode": "active_word", "highlight_style": {"type": "box", "box_color": "0xFF3B30", "box_opacity": 0.8}})
+  _, rows = _events({"mode": "active_word", "animated": False, "active_scale": 1.0,
+                     "highlight_style": {"type": "box", "box_color": "0xFF3B30", "box_opacity": 0.8}})
   pills = [r for r in rows if r["layer"] == 1]
   texts = _texts(rows)
   assert [(r["start"], r["end"]) for r in pills] == [(r["start"], r["end"]) for r in texts]  # même découpage que le texte
@@ -151,21 +153,91 @@ def test_line_box_works_in_every_mode():
     assert any(r["layer"] == 0 for r in rows), mode
 
 
-@pytest.mark.parametrize("animation,tag", [("fade", "\\fad(150,0)"), ("pop", "\\fscx85\\fscy85\\t(0,150,\\fscx100\\fscy100)")])
-def test_animation_applies_to_each_revealed_word_in_word_reveal(animation, tag):
-  _, rows = _events({"mode": "word_reveal", "animation": animation})
-  assert all(tag in r["text"] for r in _texts(rows))
+POP = "\\fscx85\\fscy85\\t(0,120,\\fscx100\\fscy100)"
 
 
-@pytest.mark.parametrize("animation,tag", [("fade", "\\fad(150,0)"), ("pop", "\\fscx85\\fscy85")])
-def test_animation_applies_once_per_line_in_the_other_modes(animation, tag):
-  _, rows = _events({"mode": "active_word", "animation": animation})
-  texts = _texts(rows)
-  assert tag in texts[0]["text"] and all(tag not in r["text"] for r in texts[1:])  # pas de re-pop à chaque mot
-  _, rows = _events({"mode": "plain", "animation": animation})
-  assert tag in _texts(rows)[0]["text"]
-  _, rows = _events({"mode": "plain", "animation": "none"})
-  assert "\\fad" not in rows[0]["text"] and "\\fscx" not in rows[0]["text"]
+def test_every_mode_has_its_own_built_in_animation():
+  _, rows = _events({"mode": "karaoke_fill"})
+  assert "\\fad(100,0)" in rows[0]["text"]                                  # fondu rapide de la ligne
+  _, rows = _events({"mode": "plain"})
+  assert "\\fad(150,0)" in rows[0]["text"]                                  # fondu simple
+  _, rows = _events({"mode": "word_reveal"})
+  assert all(POP in r["text"] for r in _texts(rows)) and not any("\\fad" in r["text"] for r in rows)  # pop de chaque mot
+  _, rows = _events({"mode": "active_word"})
+  base = [r for r in rows if r["layer"] == 2]
+  assert "\\fad(120,0)" in base[0]["text"] and all("\\fad" not in r["text"] for r in base[1:])  # fondu de la ligne, une fois
+  assert all("\\fsc" not in r["text"] for r in base)                         # la ligne ne grossit JAMAIS
+  overlays = [r for r in rows if r["layer"] == 3]
+  assert len(overlays) == 3 and all("\\fscx85" not in r["text"] or "\\t(0,120" in r["text"] for r in overlays)
+
+
+def test_static_means_no_animation_at_all():
+  for mode in ("karaoke_fill", "word_reveal", "active_word", "plain"):
+    _, rows = _events({"mode": mode, "animated": False, "active_scale": 1.0})
+    text = "".join(r["text"] for r in rows)
+    assert "\\fad" not in text and "\\t(" not in text and "\\fsc" not in text, mode
+
+
+def test_static_active_scale_still_enlarges_the_active_word_without_animation():
+  _, rows = _events({"mode": "active_word", "animated": False, "active_scale": 1.2})
+  overlays = [r for r in rows if r["layer"] == 3]
+  assert len(overlays) == 3 and all("\\fscx120\\fscy120" in r["text"] and "\\t(" not in r["text"] for r in overlays)
+
+
+def test_animated_active_scale_pops_from_85_percent_of_the_final_size():
+  _, rows = _events({"mode": "active_word", "active_scale": 1.1})
+  overlays = [r for r in rows if r["layer"] == 3]
+  assert all("\\fscx94\\fscy94\\t(0,120,\\fscx110\\fscy110)" in r["text"] for r in overlays)  # 0.85 × 110 %
+
+
+def test_active_word_never_moves_the_line_whatever_the_scale():
+  """Positions calculées UNE fois : tous les textes de base ont la même ancre et
+  le même contenu ; le mot actif est seulement rendu transparent dessous."""
+  _, rows = _events({"mode": "active_word", "active_scale": 1.25})
+  base = [r for r in rows if r["layer"] == 2]
+  anchors = {re.search(r"\\pos\(\d+,\d+\)", r["text"]).group(0) for r in base}
+  assert anchors == {"\\pos(540,1459)"}
+  assert {re.sub(r"\{[^}]*\}", "", r["text"]) for r in base} == {"Alpha Beta Gamma"}
+  for index, row in enumerate(base):
+    hidden = re.findall(r"\{\\1a&HFF&[^}]*\}(\w+)\{", row["text"])
+    assert hidden == [("Alpha", "Beta", "Gamma")[index]]
+
+
+def test_overlay_word_and_pill_share_the_measured_center():
+  _, rows = _events({"mode": "active_word", "active_scale": 1.1, "highlight_style": {"type": "box"}})
+  _, boxes = metrics.line_layout("montserrat", 77, ["Alpha", "Beta", "Gamma"])
+  for index in range(3):
+    overlay = [r for r in rows if r["layer"] == 3][index]
+    pill = [r for r in rows if r["layer"] == 1][index]
+    x_overlay = int(re.search(r"pos\((\d+),", overlay["text"]).group(1))
+    x_pill = int(re.search(r"pos\((\d+),", pill["text"]).group(1))
+    assert x_overlay == x_pill == round(CENTER[0] + boxes[index].left + boxes[index].width / 2)
+    assert (overlay["start"], overlay["end"]) == (pill["start"], pill["end"])
+    assert "\\fscx85\\fscy85\\t(0,120,\\fscx100\\fscy100)" in pill["text"]   # la pastille pop depuis son centre
+
+
+def test_pill_grows_with_the_enlarged_word():
+  def width(scale):
+    _, rows = _events({"mode": "active_word", "active_scale": scale, "highlight_style": {"type": "box", "box_padding": 0.0}})
+    return max(int(n) for n in re.findall(r" l (\d+) ", [r for r in rows if r["layer"] == 1][0]["text"]))
+  assert width(1.25) > width(1.0)
+
+
+def test_word_reveal_pill_pops_from_the_same_center_as_its_word():
+  _, rows = _events({"mode": "word_reveal", "highlight_style": {"type": "box"}})
+  words = _texts(rows)
+  pills = [r for r in rows if r["layer"] == 1]
+  assert len(pills) == len(words) == 3
+  for word, pill in zip(words, pills):
+    assert re.search(r"pos\((\d+),", word["text"]).group(1) == re.search(r"pos\((\d+),", pill["text"]).group(1)
+    assert POP in word["text"] and POP in pill["text"]
+  assert [(p["start"], p["end"]) for p in pills] == [("0:00:01.00", "0:00:01.50"), ("0:00:01.50", "0:00:02.00"),
+                                                      ("0:00:02.00", "0:00:02.70")]
+
+
+def test_word_reveal_color_highlight_has_no_effect_but_never_moves_words():
+  _, rows = _events({"mode": "word_reveal", "words_per_group": 2, "highlight_style": {"type": "color"}})
+  assert not any(r["layer"] == 1 for r in rows) and not any("\\1c" in r["text"] for r in rows)
 
 
 def test_a_pause_splits_lines_and_each_line_gets_its_own_events():
@@ -251,7 +323,7 @@ def test_pill_encloses_the_word_it_highlights_in_a_real_libass_render(tmp_path, 
   words = (TimedWord("Hello", 1.0, 1.7), TimedWord("brave", 1.7, 2.4), TimedWord("world", 2.4, 3.0))
   style = {"font": font, "size": 0.05, "color": "0xFFFFFF", "border": 0.0}
   zone = {"x": 0.05, "y": 0.45, "w": 0.9, "h": 0.1}
-  base = {"mode": "active_word", "style": style, "zone": zone}
+  base = {"mode": "active_word", "style": style, "zone": zone, "animated": False, "active_scale": 1.0}
 
   def frame(name, extra):
     parsed = _parsed({**base, **extra}, canvas)
@@ -308,10 +380,15 @@ def test_words_per_group_other_than_1_needs_word_reveal():
   _parsed({"mode": "active_word", "words_per_group": 1})
 
 
-@pytest.mark.parametrize("mode", ["karaoke_fill", "word_reveal", "plain"])
-def test_pill_only_exists_in_active_word_mode(mode):
+@pytest.mark.parametrize("mode", ["karaoke_fill", "plain"])
+def test_pill_is_refused_in_modes_without_a_highlighted_word(mode):
   message = _issues({"mode": mode, "highlight_style": {"type": "box"}})["subtitles[0].highlight_style.type"]
-  assert "active_word" in message and "line_box" in message
+  assert "active_word" in message and "word_reveal" in message and "line_box" in message
+
+
+def test_pill_is_accepted_in_active_word_and_word_reveal():
+  for mode in ("active_word", "word_reveal"):
+    assert _parsed({"mode": mode, "highlight_style": {"type": "box"}}).subtitles[0].highlight_style.type == "box"
 
 
 @pytest.mark.parametrize("track,path", [
@@ -321,7 +398,10 @@ def test_pill_only_exists_in_active_word_mode(mode):
   ({"highlight_style": {"box_radius": 0.5}}, "subtitles[0].highlight_style.box_radius"),
   ({"highlight_style": {"box_padding": -0.1}}, "subtitles[0].highlight_style.box_padding"),
   ({"highlight_style": {"couleur": "x"}}, "subtitles[0].highlight_style.couleur"),
-  ({"animation": "zoom"}, "subtitles[0].animation"),
+  ({"animation": "zoom"}, "subtitles[0].animation"),                    # le champ n'existe plus
+  ({"animated": "oui"}, "subtitles[0].animated"),
+  ({"active_scale": 0.9}, "subtitles[0].active_scale"),
+  ({"active_scale": 1.3}, "subtitles[0].active_scale"),
   ({"uppercase": "oui"}, "subtitles[0].uppercase"),
   ({"shadow": {"offset": 0.5}}, "subtitles[0].shadow.offset"),
   ({"shadow": {"opacity": 2}}, "subtitles[0].shadow.opacity"),
@@ -339,20 +419,27 @@ def test_invalid_settings_are_reported_with_their_field_path(track, path):
 
 def test_a_complete_valid_track_is_accepted():
   track = _parsed({
-    "mode": "active_word", "uppercase": True, "animation": "pop", "highlight_color": "0x00FF00",
+    "mode": "active_word", "uppercase": True, "animated": True, "active_scale": 1.2, "highlight_color": "0x00FF00",
     "highlight_style": {"type": "box", "box_color": "0x222222", "box_opacity": 0.9, "box_radius": 0.02, "box_padding": 0.01},
     "shadow": {"color": "0x000000", "opacity": 0.5, "offset": 0.005}, "line_box": {"color": "0x101010", "opacity": 0.4, "radius": 0.02, "padding": 0.012},
   }).subtitles[0]
   assert track.highlight_style.type == "box" and track.line_box.padding == 0.012 and track.shadow.offset == 0.005
+  assert track.active_scale == 1.2 and track.animated is True
+
+
+def test_animated_defaults_to_true_and_active_scale_to_1_1():
+  track = _parsed({}).subtitles[0]
+  assert track.animated is True and track.active_scale == 1.1
+  assert _issues({"animation": "pop"}) == {"subtitles[0].animation": "Champ inconnu."}
 
 
 # ── Rendus réels courts (ffmpeg + libass) : un par mode, portrait et paysage ─
 
 MODE_TRACKS = {
   "karaoke_fill": {"mode": "karaoke_fill"},
-  "word_reveal": {"mode": "word_reveal", "words_per_group": 2, "animation": "pop"},
+  "word_reveal": {"mode": "word_reveal", "words_per_group": 2, "highlight_style": {"type": "box"}},
   "active_word": {"mode": "active_word", "highlight_style": {"type": "box", "box_color": "0xFF3B30"}, "uppercase": True},
-  "plain": {"mode": "plain", "line_box": {}, "shadow": {}, "animation": "fade"},
+  "plain": {"mode": "plain", "line_box": {}, "shadow": {}},
 }
 
 

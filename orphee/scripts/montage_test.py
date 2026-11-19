@@ -14,8 +14,8 @@ Contenus d'une analyse clipper déjà faite :
   docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 1,3,5 --preset clipper_cam_game
   docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 1 --shape 16:9
   docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 1 --subtitles --sub-lang en
-  docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 4 --subtitles --sub-lang en --sub-mode active_word --sub-style box --uppercase
-  docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 4 --subtitles --sub-mode word_reveal --words-per-group 2 --sub-animation pop
+  docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 4 --subtitles --sub-lang en --sub-mode active_word --sub-style box --active-scale 1.15 --uppercase
+  docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 4 --subtitles --sub-mode word_reveal --words-per-group 2 --static
 Top (preset top) — URLs dans l'ordre de LECTURE : la première est le rang N, la dernière le rang 1 :
   docker exec -it olympe-orphee python3 scripts/montage_test.py --top <url1> <url2> <url3> --starts 10 40 5 --durations 8 8 8
 Paysage (preset landscape_simple) :
@@ -214,8 +214,10 @@ async def fetch_preset(client: httpx.AsyncClient, preset_id: str, args: argparse
       track["uppercase"] = True
     if args.words_per_group is not None:
       track["words_per_group"] = args.words_per_group
-    if args.sub_animation:
-      track["animation"] = args.sub_animation
+    if args.static:
+      track["animated"] = False
+    if args.active_scale is not None:
+      track["active_scale"] = args.active_scale
   else:
     template["subtitles"] = []
     clip_template["subtitles_enabled"] = False
@@ -514,8 +516,10 @@ def main() -> None:
   parser.add_argument("--uppercase", action="store_true", help="Sous-titres en majuscules")
   parser.add_argument("--words-per-group", dest="words_per_group", type=int, default=None, choices=range(1, MAX_WORDS_PER_GROUP + 1),
                       metavar="N", help="word_reveal : mots affichés par groupe, 1..5 (défaut 1 : un mot à la fois)")
-  parser.add_argument("--sub-animation", dest="sub_animation", default=None, choices=["none", "pop", "fade"],
-                      help="Apparition des mots (word_reveal) ou des lignes (autres modes)")
+  parser.add_argument("--static", action="store_true",
+                      help="Sous-titres totalement statiques (chaque mode a sinon son animation intégrée : fondu, pop centré)")
+  parser.add_argument("--active-scale", dest="active_scale", type=float, default=None, metavar="X",
+                      help="active_word : grossissement du mot actif autour de son centre, 1.0 à 1.25 (défaut du serveur : 1.1 ; 1 = aucun)")
   parser.add_argument("--yes", action="store_true", help="Pas de demande de confirmation")
   parser.add_argument("--top", nargs="+", metavar="URL", default=None, help="Top (preset top) : URLs dans l'ordre de lecture (la première = rang N)")
   parser.add_argument("--starts", nargs="+", type=float, default=None, help="--top : début de chaque clip en secondes (une valeur par URL, ou une pour toutes)")
@@ -542,12 +546,16 @@ def main() -> None:
       parser.error("--durations : valeurs > 0 attendues.")
   if args.shape and (args.top or args.landscape or args.preset != "clipper_video"):
     parser.error("--shape ne s'applique qu'au preset clipper_video.")
-  subtitle_options = (args.sub_lang, args.sub_mode, args.sub_style, args.uppercase, args.words_per_group, args.sub_animation)
+  subtitle_options = (args.sub_lang, args.sub_mode, args.sub_style, args.uppercase, args.words_per_group, args.static, args.active_scale)
   if any(option not in (None, False) for option in subtitle_options) and not args.subtitles:
-    parser.error("--sub-lang, --sub-mode, --sub-style, --uppercase, --words-per-group et --sub-animation demandent --subtitles.")
+    parser.error("--sub-lang, --sub-mode, --sub-style, --uppercase, --words-per-group, --static et --active-scale demandent --subtitles.")
   mode = args.sub_mode or "karaoke_fill"
-  if args.sub_style == "box" and mode != "active_word":
-    parser.error("--sub-style box (pastille) n'existe qu'avec --sub-mode active_word.")
+  if args.sub_style == "box" and mode not in ("active_word", "word_reveal"):
+    parser.error("--sub-style box (pastille) n'existe qu'avec --sub-mode active_word ou word_reveal.")
+  if args.active_scale is not None and not 1.0 <= args.active_scale <= 1.25:
+    parser.error("--active-scale : entre 1.0 et 1.25.")
+  if args.active_scale is not None and mode != "active_word":
+    parser.error("--active-scale n'a d'effet qu'avec --sub-mode active_word.")
   if args.words_per_group not in (None, 1) and mode != "word_reveal":
     parser.error("--words-per-group n'a d'effet qu'avec --sub-mode word_reveal.")
   if args.subtitles and (args.top or args.landscape):

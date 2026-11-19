@@ -4,16 +4,23 @@
 - Résolution du script = canevas (PlayResX/Y) : la zone et la taille de la
   piste se convertissent avec les mêmes règles que tout le reste (portrait
   comme paysage).
-- Quatre modes (`track.mode`) :
-  · plain         : une phrase (une ligne) à la fois ;
+- Quatre modes (`track.mode`), chacun avec SON animation intégrée (`track.animated`
+  = False : rendu totalement statique) :
+  · plain         : une phrase (une ligne) à la fois ; fondu simple ;
   · karaoke_fill  : balises \\k, le mot prononcé passe de la couleur normale
-                    (SecondaryColour) à `highlight_color` (PrimaryColour) et y reste ;
-  · active_word   : la ligne entière, seul le mot en cours est mis en avant
-                    (couleur, ou pastille derrière lui) ; la ligne est découpée en
-                    tranches, une par mot, qui changent exactement quand le mot
-                    suivant commence ;
+                    (SecondaryColour) à `highlight_color` et y reste ; fondu rapide ;
+  · active_word   : la ligne entière (fondu), seul le mot en cours est mis en avant
+                    (couleur, ou pastille derrière lui), avec un léger pop centré sur
+                    lui à chaque changement de mot ; `active_scale` le grossit ;
   · word_reveal   : les mots apparaissent quand ils sont prononcés, par groupes de
-                    `words_per_group` ; le groupe suivant remplace le précédent.
+                    `words_per_group` ; petit pop de chaque mot depuis son propre
+                    centre ; pastille éventuelle derrière le mot qui vient d'apparaître.
+- RÈGLE ABSOLUE : une animation ne déplace jamais la mise en page. Les positions des
+  mots sont calculées UNE fois (subtitle_metrics) ; on n'anime que l'opacité, ou la
+  taille de l'élément mis en avant autour de SON PROPRE centre (\\an5 + \\pos au
+  centre du mot : libass met à l'échelle autour de l'ancre). Le mot actif grossi est
+  une couche séparée au-dessus de la ligne ; son original, dessous, est masqué
+  (transparent, pas supprimé : la ligne ne bouge pas).
 - Pastilles et fonds de ligne : dessins vectoriels ASS (rectangles arrondis, couche
   0) derrière le texte (couche 1 ou 2). La position d'un mot dans sa ligne vient de
   subtitle_metrics.py (mesure avec les polices du registre).
@@ -33,11 +40,15 @@ LINE_HOLD_SECONDS = 0.3
 KARAOKE_STYLE = "Karaoke"
 TEXT_STYLE = "Text"
 CENTER_ALIGNMENT = 5  # \an5 : ancrage au centre
-APPEAR_MS = 150
-POP_START_SCALE = 85  # % : « léger grossissement »
+# Durées d'animation (ms) — courtes, jamais plus de ~150 ms.
+KARAOKE_FADE_MS = 100
+PLAIN_FADE_MS = 150
+ACTIVE_LINE_FADE_MS = 120
+POP_MS = 120
+POP_FROM_SCALE = 0.85  # le pop part de 85 % de la taille finale
 BEZIER_CIRCLE = 0.5523  # contrôle d'un quart de cercle en Bézier cubique
 
-LAYER_LINE_BOX, LAYER_WORD_BOX, LAYER_TEXT = 0, 1, 2
+LAYER_LINE_BOX, LAYER_WORD_BOX, LAYER_TEXT, LAYER_ACTIVE_WORD = 0, 1, 2, 3
 
 
 @dataclass(frozen=True)
@@ -132,12 +143,18 @@ def _geometry(scene: Scene, track: SubtitleTrack) -> _Geometry:
 
 # ── Briques d'événements ────────────────────────────────────────────────────
 
-def _appear_tags(track: SubtitleTrack) -> str:
-  if track.animation == "fade":
-    return f"\\fad({APPEAR_MS},0)"
-  if track.animation == "pop":
-    return f"\\fscx{POP_START_SCALE}\\fscy{POP_START_SCALE}\\t(0,{APPEAR_MS},\\fscx100\\fscy100)"
-  return ""
+def _fade(track: SubtitleTrack, milliseconds: int) -> str:
+  return f"\\fad({milliseconds},0)" if track.animated else ""
+
+
+def _scale_tags(final: float, animated: bool) -> str:
+  """Taille finale `final` (1.0 = normale) autour du centre de l'élément ; animé :
+  part de POP_FROM_SCALE × final et y arrive en POP_MS."""
+  end = int(round(final * 100))
+  if animated:
+    start = int(round(final * POP_FROM_SCALE * 100))
+    return f"\\fscx{start}\\fscy{start}\\t(0,{POP_MS},\\fscx{end}\\fscy{end})"
+  return f"\\fscx{end}\\fscy{end}" if end != 100 else ""
 
 
 def _rounded_rect(width: int, height: int, radius: int) -> str:
@@ -159,35 +176,37 @@ def _dialogue(layer: int, start: float, end: float, style: str, text: str) -> st
 
 
 def _box_event(layer: int, start: float, end: float, geometry: _Geometry, center_x: float, left: float, width: float,
-               color: str, opacity: float, radius: float, padding: float, appear: str) -> str:
-  """Pastille/fond de [left, left+width] (relatif à center_x), de la hauteur d'une
-  ligne de texte, agrandie de la marge et du contour."""
+               color: str, opacity: float, radius: float, padding: float, tags: str, scale: float = 1.0) -> str:
+  """Pastille/fond couvrant [left, left+width] (relatif à center_x), de la hauteur
+  d'une ligne de texte, agrandie de la marge et du contour. `scale` : la zone de
+  texte est celle d'un mot grossi (centrée sur lui : le centre vertical de la ligne
+  grossit aussi autour du centre de la cellule). `tags` : animation (pop/fondu) —
+  l'origine est le centre de la pastille, donc le centre du mot."""
   pad = geometry.px(padding) + geometry.outline
   top, bottom = vertical_extent(geometry.track.style.font, geometry.fontsize, geometry.center_y)
-  box_w, box_h = int(round(width + 2 * pad)), int(round(bottom - top + 2 * pad))
+  box_w, box_h = int(round(width * scale + 2 * pad)), int(round((bottom - top) * scale + 2 * pad))
   cx = int(round(center_x + left + width / 2))
-  cy = int(round((top + bottom) / 2))
+  cy = int(round(geometry.center_y + ((top + bottom) / 2 - geometry.center_y) * scale))
   path = _rounded_rect(box_w, box_h, geometry.px(radius))
-  tags = (
-    f"{{\\an{CENTER_ALIGNMENT}\\pos({cx},{cy}){appear}\\p1\\bord0\\shad0\\1c{_bgr(color)}&"
+  head = (
+    f"{{\\an{CENTER_ALIGNMENT}\\pos({cx},{cy}){tags}\\p1\\bord0\\shad0\\1c{_bgr(color)}&"
     f"\\1a&H{int(round((1.0 - opacity) * 255)):02X}&}}"
   )
-  return _dialogue(layer, start, end, TEXT_STYLE, f"{tags}{path}{{\\p0}}")
+  return _dialogue(layer, start, end, TEXT_STYLE, f"{head}{path}{{\\p0}}")
 
 
-def _position(geometry: _Geometry, appear: str) -> str:
-  return f"{{\\an{CENTER_ALIGNMENT}\\pos({geometry.center_x},{geometry.center_y}){appear}}}"
+def _position(geometry: _Geometry, tags: str = "") -> str:
+  return f"{{\\an{CENTER_ALIGNMENT}\\pos({geometry.center_x},{geometry.center_y}){tags}}}"
 
 
-def _line_box_event(start: float, end: float, geometry: _Geometry, widths: tuple[float, float], appear: str,
-                    center_x: float | None = None) -> list[str]:
+def _line_box_event(start: float, end: float, geometry: _Geometry, extent: tuple[float, float], tags: str) -> list[str]:
   box = geometry.track.line_box
   if box is None:
     return []
-  left, width = widths
+  left, width = extent
   return [_box_event(
-    LAYER_LINE_BOX, start, end, geometry, geometry.center_x if center_x is None else center_x, left, width,
-    box.color, box.opacity, box.radius, box.padding, appear,
+    LAYER_LINE_BOX, start, end, geometry, geometry.center_x, left, width,
+    box.color, box.opacity, box.radius, box.padding, tags,
   )]
 
 
@@ -199,65 +218,85 @@ def _karaoke_text(line: list[str], times: list[TimedWord], line_end: float) -> s
   return " ".join(parts)
 
 
+def _hidden(text: str, geometry: _Geometry) -> str:
+  """Mot rendu transparent SANS changer la mise en page (largeur conservée) ;
+  l'alpha de l'ombre (BackColour) est restauré tel que le style l'a défini."""
+  shadow = geometry.track.shadow
+  shadow_alpha = int(round((1.0 - shadow.opacity) * 255)) if shadow else 0
+  return f"{{\\1a&HFF&\\3a&HFF&\\4a&HFF&}}{text}{{\\1a&H00&\\3a&H00&\\4a&H{shadow_alpha:02X}&}}"
+
+
 # ── Modes ───────────────────────────────────────────────────────────────────
 
 def _plain_or_fill_events(line: list[TimedWord], start: float, end: float, offset: float,
                           geometry: _Geometry) -> list[str]:
   track = geometry.track
   shown = [geometry.shown(w) for w in line]
-  appear = _appear_tags(track)
   if track.mode == "karaoke_fill":
-    text, style = _karaoke_text(shown, line, end - offset), KARAOKE_STYLE
+    text, style, fade = _karaoke_text(shown, line, end - offset), KARAOKE_STYLE, _fade(track, KARAOKE_FADE_MS)
   else:
-    text, style = " ".join(shown), TEXT_STYLE
+    text, style, fade = " ".join(shown), TEXT_STYLE, _fade(track, PLAIN_FADE_MS)
   total, _ = line_layout(track.style.font, geometry.fontsize, shown)
-  events = _line_box_event(start, end, geometry, (-total / 2, total), appear)
-  events.append(_dialogue(LAYER_TEXT, start, end, style, f"{_position(geometry, appear)}{text}"))
+  events = _line_box_event(start, end, geometry, (-total / 2, total), fade)
+  events.append(_dialogue(LAYER_TEXT, start, end, style, f"{_position(geometry, fade)}{text}"))
   return events
 
 
 def _active_word_events(line: list[TimedWord], start: float, end: float, offset: float,
                         geometry: _Geometry) -> list[str]:
-  """Une tranche par mot : la ligne entière, le mot courant mis en avant, jusqu'au
-  début du mot suivant (le dernier : jusqu'à la fin de la ligne)."""
+  """Une tranche par mot : la ligne entière (positions immuables), le mot courant
+  mis en avant jusqu'au début du mot suivant (le dernier : jusqu'à la fin de la
+  ligne). Mise en avant animée ou grossie : le mot est redessiné dans une couche
+  au-dessus, à sa position mesurée, autour de son propre centre ; son original,
+  dessous, est masqué. Sinon (statique, sans grossissement) : simple couleur inline."""
   track = geometry.track
   shown = [geometry.shown(w) for w in line]
   total, boxes = line_layout(track.style.font, geometry.fontsize, shown)
-  appear = _appear_tags(track)
   highlight = track.highlight_style
-  events = _line_box_event(start, end, geometry, (-total / 2, total), appear)
+  scale = track.active_scale
+  overlay = track.animated or scale > 1.0
+  line_fade = _fade(track, ACTIVE_LINE_FADE_MS)
+  events = _line_box_event(start, end, geometry, (-total / 2, total), line_fade)
+  normal, active = _bgr(track.style.color), _bgr(track.highlight_color)
   for index, word in enumerate(line):
     slice_start = start if index == 0 else max(offset + word.start, start)
     slice_end = end if index + 1 == len(line) else min(offset + line[index + 1].start, end)
     if slice_end <= slice_start:
       continue
+    fade = line_fade if index == 0 else ""
+    box = boxes[index]
     if highlight.type == "box":
       events.append(_box_event(
-        LAYER_WORD_BOX, slice_start, slice_end, geometry, geometry.center_x, boxes[index].left, boxes[index].width,
+        LAYER_WORD_BOX, slice_start, slice_end, geometry, geometry.center_x, box.left, box.width,
         highlight.box_color, highlight.box_opacity, highlight.box_radius, highlight.box_padding,
-        appear if index == 0 else "",
+        _scale_tags(1.0, track.animated), scale if overlay else 1.0,
       ))
-      text = " ".join(shown)
-    else:
-      normal, active = _bgr(track.style.color), _bgr(track.highlight_color)
-      text = " ".join(
-        f"{{\\1c{active}&}}{part}{{\\1c{normal}&}}" if i == index else part for i, part in enumerate(shown)
-      )
-    events.append(_dialogue(
-      LAYER_TEXT, slice_start, slice_end, TEXT_STYLE, f"{_position(geometry, appear if index == 0 else '')}{text}",
-    ))
+    parts = list(shown)
+    if overlay:
+      parts[index] = _hidden(shown[index], geometry)
+    elif highlight.type == "color":
+      parts[index] = f"{{\\1c{active}&}}{shown[index]}{{\\1c{normal}&}}"
+    events.append(_dialogue(LAYER_TEXT, slice_start, slice_end, TEXT_STYLE, f"{_position(geometry, fade)}{' '.join(parts)}"))
+    if overlay:
+      center = int(round(geometry.center_x + box.left + box.width / 2))
+      color = f"\\1c{active}&" if highlight.type == "color" else ""
+      tags = f"{{\\an{CENTER_ALIGNMENT}\\pos({center},{geometry.center_y}){_scale_tags(scale, track.animated)}{color}}}"
+      events.append(_dialogue(LAYER_ACTIVE_WORD, slice_start, slice_end, TEXT_STYLE, f"{tags}{shown[index]}"))
   return events
 
 
 def _word_reveal_events(line: list[TimedWord], start: float, end: float, offset: float,
                         geometry: _Geometry) -> list[str]:
-  """Groupes de `words_per_group` mots : chaque mot apparaît quand il est prononcé
-  (à sa place définitive dans le groupe, sans déplacer les précédents) et le groupe
-  est remplacé par le suivant."""
+  """Groupes de `words_per_group` mots : chaque mot apparaît (petit pop depuis son
+  propre centre) quand il est prononcé, à sa place définitive dans le groupe, sans
+  déplacer les précédents ; le groupe suivant remplace le groupe en cours. Pastille
+  (box) : derrière le mot qui vient d'apparaître, jusqu'au mot suivant ; elle
+  apparaît avec le même pop, depuis le même centre."""
   track = geometry.track
   size = track.words_per_group
+  highlight = track.highlight_style
   groups = [line[i:i + size] for i in range(0, len(line), size)]
-  appear = _appear_tags(track)
+  pop = _scale_tags(1.0, track.animated)
   events: list[str] = []
   for group_index, group in enumerate(groups):
     group_start = max(offset + group[0].start, start)
@@ -266,14 +305,22 @@ def _word_reveal_events(line: list[TimedWord], start: float, end: float, offset:
       continue
     shown = [geometry.shown(w) for w in group]
     total, boxes = line_layout(track.style.font, geometry.fontsize, shown)
-    events += _line_box_event(group_start, group_end, geometry, (-total / 2, total), appear)
+    events += _line_box_event(group_start, group_end, geometry, (-total / 2, total), "")
     for index, word in enumerate(group):
       word_start = max(offset + word.start, group_start)
       if group_end <= word_start:
         continue
-      center = geometry.center_x + boxes[index].left + boxes[index].width / 2
-      position = f"{{\\an{CENTER_ALIGNMENT}\\pos({int(round(center))},{geometry.center_y}){appear}}}"
+      box = boxes[index]
+      center = int(round(geometry.center_x + box.left + box.width / 2))
+      position = f"{{\\an{CENTER_ALIGNMENT}\\pos({center},{geometry.center_y}){pop}}}"
       events.append(_dialogue(LAYER_TEXT, word_start, group_end, TEXT_STYLE, f"{position}{shown[index]}"))
+      if highlight.type == "box":
+        next_start = group_end if index + 1 == len(group) else max(offset + group[index + 1].start, word_start)
+        if next_start > word_start:
+          events.append(_box_event(
+            LAYER_WORD_BOX, word_start, min(next_start, group_end), geometry, geometry.center_x, box.left, box.width,
+            highlight.box_color, highlight.box_opacity, highlight.box_radius, highlight.box_padding, pop,
+          ))
   return events
 
 

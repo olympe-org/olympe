@@ -94,11 +94,12 @@ Tout objet refuse les champs inconnus (`"Champ inconnu."`).
   "style": { "font": "montserrat", "size": 0.04, "color": "0xFFFFFF", "border": 0.003, "border_color": "0x000000" },
   "mode": "karaoke_fill",                // karaoke_fill | word_reveal | active_word | plain
   "highlight_color": "0xFFD700",         // couleur du mot mis en avant (karaoke_fill, active_word en mode color)
-  "highlight_style": { "type": "color" },// color | box (pastille, active_word seulement) + box_*
+  "highlight_style": { "type": "color" },// color | box (pastille, active_word et word_reveal) + box_*
   "max_words_per_line": 4,               // 1..12 ; coupure aussi aux pauses (> 0,5 s) et fins de phrase
   "uppercase": false,                    // tout en majuscules
   "words_per_group": 1,                  // 1..5, word_reveal seulement
-  "animation": "none",                   // none | pop (léger grossissement) | fade
+  "animated": true,                      // animation intégrée du mode ; false = totalement statique
+  "active_scale": 1.1,                   // active_word : mot actif grossi autour de son centre, 1.0..1.25
   "shadow": null,                        // { "color", "opacity", "offset" } ou null
   "line_box": null                       // { "color", "opacity", "radius", "padding" } ou null
 }
@@ -109,9 +110,42 @@ Tout objet refuse les champs inconnus (`"Champ inconnu."`).
 | Mode | Comportement |
 |---|---|
 | `karaoke_fill` | La ligne est affichée ; chaque mot se colore (`highlight_color`) quand il est prononcé et **reste coloré**. |
-| `word_reveal` | Les mots **apparaissent** quand ils sont prononcés, par groupes de `words_per_group` (1 = un seul mot à l'écran, qui remplace le précédent). Dans un groupe, chaque mot prend sa place définitive (les précédents ne bougent pas) ; le groupe suivant remplace le groupe en cours. |
-| `active_word` | La **ligne entière** est affichée (selon `max_words_per_line`) ; seul le mot en cours est mis en avant, il revient au style normal dès que le mot suivant commence. |
+| `word_reveal` | Les mots **apparaissent** quand ils sont prononcés, par groupes de `words_per_group` (1 = un seul mot à l'écran, qui remplace le précédent). Dans un groupe, chaque mot prend sa place définitive (les précédents ne bougent pas) ; le groupe suivant remplace le groupe en cours. Pastille (`box`) : derrière le mot qui vient d'apparaître, jusqu'au mot suivant. |
+| `active_word` | La **ligne entière** est affichée (selon `max_words_per_line`) ; seul le mot en cours est mis en avant (couleur ou pastille, grossi si `active_scale` > 1), il revient au style normal dès que le mot suivant commence. |
 | `plain` | Phrase simple, sans effet mot à mot. |
+
+**Animation intégrée de chaque mode** (`animated: true`, par défaut ; `false` =
+rendu totalement statique). Il n'y a plus de réglage d'animation : chaque mode a la
+sienne, courte (80 à 150 ms).
+
+| Mode | Animation |
+|---|---|
+| `karaoke_fill` | fondu rapide de la ligne (100 ms) |
+| `word_reveal` | petit pop de chaque mot depuis **son propre centre** (85 % → 100 %, 120 ms) ; la pastille éventuelle pope avec lui, même origine |
+| `active_word` | fondu de la ligne (120 ms), texte **immobile** ; seule la mise en avant s'anime : léger pop centré sur le mot actif à chaque changement de mot (la pastille éventuelle pope avec lui) |
+| `plain` | fondu simple (150 ms) |
+
+**Règle absolue : une animation ne déplace jamais la mise en page.** Les positions
+des mots sont calculées une seule fois ; on n'anime que l'opacité, ou la taille de
+l'élément mis en avant autour de **son propre centre**. Conséquence pour
+`active_word` : le mot actif (grossi par `active_scale`) est redessiné dans une
+couche séparée, au-dessus de la ligne, à sa position mesurée ; son original,
+dessous, est rendu transparent (sa place est conservée) : **aucun mot voisin ne
+bouge** et la pastille, dimensionnée et centrée sur le mot grossi, reste alignée
+pendant tout le pop. `active_scale: 1` + `animated: false` = couleur inline, sans
+couche supplémentaire. Vérifié sur de vrais rendus libass, frames extraites
+pendant les animations et les transitions (portrait et paysage) : voisins
+identiques au pixel près, pastille à ±3 px du centre du mot.
+
+**Nombres.** Les jetons Whisper qui forment un nombre sont **fusionnés en un seul
+mot** (début du premier jeton, fin du dernier) avant tout traitement — mise en
+avant, apparition, découpage en lignes, mesure de la pastille, et temps
+approximatifs des pistes traduites (la fusion se fait aussi sur le texte
+traduit). Fusionnés : groupes de chiffres séparés par une espace, une virgule ou
+un point (« 1 500 », « 2 000 000 », « 250,000 », « 3.5 ») ; symboles et suffixes
+(« $ 250,000 » → « $250,000 », « 50 % », « 10 K », « 1 v 1 » → « 1v1 »). Pas de
+fusion au-delà d'une pause de 0,6 s, ni quand ce n'est pas un groupe de milliers
+(« 10 20 30 » reste en trois mots ; « en 2020 500 personnes » aussi).
 
 **Réglages** (`SubtitleTrack`) — rayons, marges et décalages sont des fractions de la **hauteur** du canevas, comme `size` :
 
@@ -125,7 +159,7 @@ Tout objet refuse les champs inconnus (`"Champ inconnu."`).
 | `style.border` / `style.border_color` | `[0, 1]` / couleur | `0` / `0x000000` | contour |
 | `mode` | `karaoke_fill` \| `word_reveal` \| `active_word` \| `plain` | `karaoke_fill` | voir ci-dessus |
 | `highlight_color` | couleur | `0xFFD700` | couleur du mot mis en avant en mode `color` |
-| `highlight_style.type` | `color` \| `box` | `color` | `color` : le mot change de couleur ; `box` : pastille derrière le mot (**`active_word` uniquement**) |
+| `highlight_style.type` | `color` \| `box` | `color` | `color` : le mot change de couleur (sans effet en `word_reveal`) ; `box` : pastille derrière le mot (**`active_word` et `word_reveal`**) |
 | `highlight_style.box_color` | couleur | `0xFFD700` | couleur de la pastille |
 | `highlight_style.box_opacity` | `[0, 1]` | `1` | opacité de la pastille |
 | `highlight_style.box_radius` | `[0, 0.05]` | `0.01` | arrondi des angles |
@@ -133,17 +167,18 @@ Tout objet refuse les champs inconnus (`"Champ inconnu."`).
 | `max_words_per_line` | entier `1..12` | `4` | mots par ligne |
 | `uppercase` | booléen | `false` | majuscules (tous les modes, avant la mesure) |
 | `words_per_group` | entier `1..5` | `1` | `word_reveal` uniquement (refusé ailleurs s'il ≠ 1) |
-| `animation` | `none` \| `pop` \| `fade` | `none` | apparition : de chaque **mot** en `word_reveal`, de chaque **ligne** sinon (une fois par ligne, pas à chaque mot) |
+| `animated` | booléen | `true` | animation intégrée du mode (voir ci-dessus) ; `false` : statique |
+| `active_scale` | `[1.0, 1.25]` | `1.1` | `active_word` : grossissement du mot actif (1 = aucun) ; ignoré dans les autres modes |
 | `shadow` | `null` ou objet | `null` | ombre portée du texte |
 | `shadow.color` / `.opacity` / `.offset` | couleur / `[0, 1]` / `[0, 0.02]` | `0x000000` / `0.6` / `0.003` | |
 | `line_box` | `null` ou objet | `null` | fond derrière toute la ligne (lisibilité sur vidéo claire), tous les modes |
 | `line_box.color` / `.opacity` / `.radius` / `.padding` | couleur / `[0, 1]` / `[0, 0.05]` / `[0, 0.05]` | `0x000000` / `0.55` / `0.012` / `0.01` | |
 
 Une valeur hors bornes, un réglage incompatible avec le mode (`box` hors
-`active_word`, `words_per_group` ≠ 1 hors `word_reveal`) ou un champ inconnu
+`active_word`/`word_reveal`, `words_per_group` ≠ 1 hors `word_reveal`) ou un champ inconnu
 donne `422 SCENE_INVALID` avec le chemin du champ
 (`subtitles[0].highlight_style.type`…) et un message en français. Les anciens
-`mode: "karaoke"` et `translated_karaoke` n'existent plus.
+`mode: "karaoke"`, `translated_karaoke` et `animation` n'existent plus.
 
 **Piste traduite** : quand `language` diffère de la langue audio, la phrase
 traduite perd les temps de ses mots ; **tous les modes** utilisent alors des
@@ -163,7 +198,7 @@ derrière le texte). Cette mesure est vérifiée contre de vrais rendus libass
 l'encre du mot, à quelques pixels près (pas de crénage GPOS dans la mesure,
 absorbé par la marge). Les emojis ne sont pas mesurés. **L'aperçu du front** ne
 rend pas les sous-titres (comme avant) : pour reproduire une pastille, appliquer
-la même formule.
+la même formule (et appliquer les règles d'animation ci-dessus).
 
 **Un exemple par mode** (pistes seules, à placer dans `subtitles`) :
 
@@ -181,7 +216,8 @@ la même formule.
 {
   "language": "en", "zone": { "x": 0.05, "y": 0.4, "w": 0.9, "h": 0.2 },
   "style": { "font": "bebas", "size": 0.09, "border": 0.004 },
-  "mode": "word_reveal", "words_per_group": 2, "uppercase": true, "animation": "pop",
+  "mode": "word_reveal", "words_per_group": 2, "uppercase": true,
+  "highlight_style": { "type": "box", "box_color": "0xFF3B30", "box_radius": 0.012 },
   "shadow": { "color": "0x000000", "opacity": 0.7, "offset": 0.004 }
 }
 ```
@@ -191,7 +227,7 @@ la même formule.
 {
   "language": "en", "zone": { "x": 0.05, "y": 0.68, "w": 0.9, "h": 0.12 },
   "style": { "font": "montserrat", "size": 0.045, "border": 0.003 },
-  "mode": "active_word", "max_words_per_line": 3, "animation": "fade",
+  "mode": "active_word", "max_words_per_line": 3, "active_scale": 1.15,
   "highlight_style": { "type": "box", "box_color": "0xFF3B30", "box_opacity": 0.9, "box_radius": 0.012, "box_padding": 0.008 }
 }
 ```

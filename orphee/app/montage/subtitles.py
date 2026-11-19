@@ -10,7 +10,7 @@ from typing import Optional
 from ..services.clipper_errors import SUBTITLES_FAILED, SUBTITLES_FAILED_ACTION, ClipperError
 from ..services.clipper_extract_transcribe import transcribe_extract
 from .ass import ClipCaptions, build_ass
-from .captions import TimedWord, phrase_words, shift, words_from_transcript
+from .captions import TimedWord, merge_number_words, phrase_words, shift, words_from_transcript
 from .scene import MomentSource, Scene, SubtitleTrack
 from .translations import needs_translation, translated_phrases
 
@@ -20,7 +20,7 @@ SUBTITLES_FILENAME = "subtitles.ass"
 async def _clip_words(source: MomentSource, audio_language: Optional[str], track: SubtitleTrack,
                       lease) -> tuple[list[TimedWord], bool]:
   record = await transcribe_extract(source.moment_id, source.start, source.end, lease=lease)
-  words = words_from_transcript(record.get("words") or [], source.start, source.end)
+  words = merge_number_words(words_from_transcript(record.get("words") or [], source.start, source.end))
   if not needs_translation(audio_language, track.language):
     return words, False
   phrases = await translated_phrases(str(record["id"]), words, audio_language, track.language)

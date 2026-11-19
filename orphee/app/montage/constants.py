@@ -47,10 +47,13 @@ COLOR_PATTERN = r"^0x[0-9A-Fa-f]{6}$"
 SubtitleMode = Literal["karaoke_fill", "word_reveal", "active_word", "plain"]
 SUBTITLE_MODES: tuple[str, ...] = ("karaoke_fill", "word_reveal", "active_word", "plain")
 HighlightType = Literal["color", "box"]
-SubtitleAnimation = Literal["none", "pop", "fade"]
 DEFAULT_MAX_WORDS_PER_LINE = 4
 MAX_WORDS_PER_LINE_LIMIT = 12
 MAX_WORDS_PER_GROUP = 5
+# Grossissement du mot actif (active_word) : 1 = aucun.
+ACTIVE_SCALE_MIN = 1.0
+ACTIVE_SCALE_MAX = 1.25
+DEFAULT_ACTIVE_SCALE = 1.1
 # Bornes (fraction de la HAUTEUR du canevas) des pastilles, fonds de ligne et ombres.
 MAX_BOX_RADIUS = 0.05
 MAX_BOX_PADDING = 0.05

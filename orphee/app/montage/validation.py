@@ -201,10 +201,10 @@ def _check_subtitle_mode_options(path: str, track: SubtitleTrack) -> list[SceneI
     issues.append(SceneIssue(
       f"{path}.words_per_group", f"Ne s'applique qu'au mode word_reveal (mode actuel : {track.mode}).",
     ))
-  if track.highlight_style.type == "box" and track.mode != "active_word":
+  if track.highlight_style.type == "box" and track.mode not in ("active_word", "word_reveal"):
     issues.append(SceneIssue(
       f"{path}.highlight_style.type",
-      f"La pastille (box) n'existe qu'en mode active_word (mode actuel : {track.mode}) ; "
+      f"La pastille (box) n'existe qu'en modes active_word et word_reveal (mode actuel : {track.mode}) ; "
       "pour un fond derrière la ligne entière, utilise line_box.",
     ))
   return issues
