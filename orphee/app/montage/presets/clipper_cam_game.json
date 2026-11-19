@@ -1,0 +1,77 @@
+{
+  "id": "clipper_cam_game",
+  "name": "Cam + jeu",
+  "description": "Short clipper : la cam (16:9, pleine largeur) en haut, le jeu (4:5) en dessous dans la hauteur restante, sous-titres à la jonction.",
+  "category": "clipper",
+  "template": {
+    "version": 1,
+    "canvas": {
+      "width": 1080,
+      "height": 1920,
+      "fps": 30
+    },
+    "background": {
+      "type": "color",
+      "color": "0x000000"
+    },
+    "texts": [],
+    "subtitles": [
+      {
+        "language": "fr",
+        "zone": {
+          "x": 0.05,
+          "y": 0.256667,
+          "w": 0.9,
+          "h": 0.12
+        },
+        "style": {
+          "font": "montserrat",
+          "size": 0.04,
+          "color": "0xFFFFFF",
+          "border": 0.003,
+          "border_color": "0x000000"
+        },
+        "mode": "karaoke_fill",
+        "highlight_color": "0xFFD700",
+        "max_words_per_line": 4
+      }
+    ],
+    "components": [],
+    "clip_template": {
+      "slots": [
+        {
+          "shape": "16:9",
+          "dest": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 1.0,
+            "h": 0.316667
+          },
+          "crop": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 0.25,
+            "h": 0.25
+          }
+        },
+        {
+          "shape": "4:5",
+          "dest": {
+            "x": 0.013889,
+            "y": 0.316667,
+            "w": 0.972222,
+            "h": 0.683333
+          },
+          "crop": {
+            "x": 0.275,
+            "y": 0.0,
+            "w": 0.45,
+            "h": 1.0
+          }
+        }
+      ],
+      "texts": [],
+      "subtitles_enabled": true
+    }
+  }
+}

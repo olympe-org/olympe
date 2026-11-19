@@ -1,137 +1,113 @@
 import asyncio
-import json
 import os
 import re
-import urllib.parse
+import shutil
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from typing import AsyncGenerator, Optional
+from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
+from .. import task_queue
 from ..auth import require_auth
-import shutil
+from ..file_serving import serve_video
 
-from ..config import STORAGE_ROOT
+from ..storage import fsops, paths, quota, retention
 from ..db import get_db
 from ..job_store import (
   CANCELLED, DONE, FAILED,
-  cancel_job, create_job, db_cleanup_max_jobs, db_delete_job, db_get_job, db_insert_job,
+  cancel_job, cleanup_job_artifacts, create_job, db_cleanup_max_jobs, db_delete_job,
+  db_get_active_job_for_user, db_get_job, db_insert_job,
   db_increment_metrics, db_increment_user_metrics, db_update_job_status,
-  final_path, get_active_job_for_user, get_job, purge_job, update_job, was_cancelled,
+  final_path, get_job, purge_job, update_job, was_cancelled,
 )
-from ..services import ffmpeg
+from ..services import yt_dlp
 from ..services.email import (
   build_share_link, send_video_cancelled, send_video_failed, send_video_ready, verify_download_token,
 )
+
+QUEUE_NAME = "video"
+TASK_TYPE_DOWNLOAD = "video_download"
 
 router = APIRouter()
 
 
 # ── Schémas ──────────────────────────────────────────────────────────────────
 
-class TitleStyle(BaseModel):
-  border: Optional[int] = None
-  color: Optional[str] = None
-  font: Optional[str] = None
-  size: Optional[int] = None
-  opacity: Optional[float] = None
-
-
-class SubtitleStyle(BaseModel):
-  border: Optional[int] = None
-  color: Optional[str] = None
-  font: Optional[str] = None
-  size: Optional[int] = None
-  opacity: Optional[float] = None
-
-
-class ClipTitleStyle(BaseModel):
-  animation: str = "fade"
-  border: Optional[int] = None
-  color: Optional[str] = None
-  font: Optional[str] = None
-  position: str = "left"
-  size: Optional[int] = None
-  opacity: Optional[float] = None
-
-
-class VideoTitle(BaseModel):
-  first: str
-  second: Optional[str] = None
-  titleStyle: Optional[TitleStyle] = None
-  subtitle: Optional[str] = None
-  subtitleStyle: Optional[SubtitleStyle] = None
-
-
-class ClipIdStyle(BaseModel):
-  border: Optional[int] = None
-  color: Optional[str] = None
-  font: Optional[str] = None
-  size: Optional[int] = None
-  opacity: Optional[float] = None
-
-
-class ClipItem(BaseModel):
-  id: str
-  idStyle: Optional[ClipIdStyle] = None
+class DownloadRequest(BaseModel):
   url: str
-  title: str
-  subtitle: Optional[str] = None
-  subtitleStyle: Optional[ClipTitleStyle] = None
-  duration: int
-  claude: bool = False
   start_time: Optional[str] = None
-  titleStyle: Optional[ClipTitleStyle] = None
-
-
-class HighlightActive(BaseModel):
-  active: bool = False
-  inactiveColor: str = "0x888888"
-
-
-class RenderRequest(BaseModel):
-  title: VideoTitle
+  duration: Optional[int] = None
   job_name: Optional[str] = None
-  template: str = "top"
-  highlightActive: Optional[HighlightActive] = None
-  teaserTop: bool = False
-  smoothTransition: Optional[dict] = None
-  background: str = "video"
-  watermark: Optional[dict] = None
-  spacing: Optional[int] = None
-  videoMargin: Optional[int] = None
-  data: list[ClipItem]
+
+
+_MAX_FULL_DOWNLOAD_SECONDS = 3600
+
+
+def _make_job_title(job_name: Optional[str], fallback: str) -> str:
+  raw = (job_name or "").strip() or fallback
+  # Retire les caractères qui casseraient un nom de fichier / header HTTP
+  # (le titre finit dans le nom du fichier téléchargé et dans les emails).
+  # S'applique aussi au fallback : pour /download, il peut venir du titre
+  # de la vidéo source (contenu externe, donc pas de confiance a priori).
+  return re.sub(r'[\r\n"/\\]', "", raw)[:100]
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
-@router.post("/render", status_code=201)
-async def create_render_job(
-  body: RenderRequest,
-  background_tasks: BackgroundTasks,
-  user: dict = Depends(require_auth),
+@router.get("/preview")
+async def preview_download(
+  url: str = Query(..., min_length=1),
 ):
-  """Crée un job de rendu multi-clips (pipeline 9:16)."""
-  if not body.data:
-    raise HTTPException(status_code=400, detail="Le tableau data est vide.")
+  """Aperçu rapide (titre/durée/miniature) avant de lancer un vrai téléchargement.
 
-  if body.template not in ("top", "classic", "minimal", "expanded"):
-    raise HTTPException(status_code=400, detail=f"template invalide : '{body.template}'.")
+  Public, sans JWT : la page d'aperçu est visible sans connexion, celle-ci
+  n'est demandée qu'au moment de télécharger (POST /download).
+  """
+  try:
+    return await yt_dlp.get_video_info(url)
+  except RuntimeError as e:
+    raise HTTPException(status_code=502, detail=str(e))
 
-  for item in body.data:
-    if not (item.start_time and item.start_time.strip()) and not item.claude:
-      raise HTTPException(
-        status_code=400,
-        detail=f"Clip id={item.id} doit avoir soit un start_time, soit claude=true.",
-      )
+
+@router.post("/download", status_code=201)
+async def create_download_job(body: DownloadRequest, user: dict = Depends(require_auth)):
+  """Crée un job de téléchargement brut (pas de montage, juste la vidéo source)."""
+  return await _create_download(body, user, None)
+
+
+async def _create_download(body: DownloadRequest, user: dict, previous_job_id: Optional[str]) -> dict:
+  """Corps partagé avec POST /{id}/regenerate (qui pose `previous_job_id`)."""
+  has_start = bool(body.start_time and body.start_time.strip())
+  if has_start != (body.duration is not None):
+    raise HTTPException(
+      status_code=400,
+      detail="start_time et duration doivent être fournis ensemble, ou aucun des deux.",
+    )
 
   user_id = str(user["id"])
 
-  active = get_active_job_for_user(user_id)
+  # L'appel réseau (quelques secondes) se fait AVANT le check de job actif,
+  # pour garder la fenêtre entre check et create_job aussi courte que pour
+  # /render — sinon un double-clic peut créer deux jobs actifs à la fois.
+  try:
+    info = await yt_dlp.get_video_info(body.url)
+  except RuntimeError as e:
+    raise HTTPException(status_code=502, detail=str(e))
+
+  source_duration = info.get("duration")
+  # On exige un timestamp dès qu'on ne peut pas prouver que la vidéo fait
+  # moins d'1h (durée inconnue = live/extracteur sans durée => on bloque
+  # plutôt que de risquer un téléchargement illimité).
+  if not has_start and (not source_duration or source_duration > _MAX_FULL_DOWNLOAD_SECONDS):
+    raise HTTPException(
+      status_code=400,
+      detail="Cette vidéo dépasse 1h (ou sa durée est inconnue) : un timestamp de début et une durée sont requis.",
+    )
+
+  active = await db_get_active_job_for_user(user_id)
   if active:
     raise HTTPException(
       status_code=409,
@@ -142,20 +118,27 @@ async def create_render_job(
       },
     )
 
-  custom_name = (body.job_name or "").strip()
-  if custom_name:
-    # Retire les caractères qui casseraient un nom de fichier / header HTTP
-    # (le titre finit dans le nom du fichier téléchargé et dans les emails).
-    slug = re.sub(r'[\r\n"/\\]', "", custom_name)[:100]
-  else:
-    now = datetime.now(ZoneInfo("Europe/Paris"))
-    slug = f"{body.template}-{user['username']}-{now.strftime('%Y-%m-%d-%Hh%M')}"
+  now = datetime.now(ZoneInfo("Europe/Paris"))
+  fallback_slug = info.get("title") or f"download-{user['username']}-{now.strftime('%Y-%m-%d-%Hh%M')}"
+  slug = _make_job_title(body.job_name, fallback_slug)
 
   job = create_job(user_id=user_id, title=slug)
-  await db_insert_job(job["job_id"], user_id, slug)
+  await db_insert_job(job["job_id"], user_id, slug, body.url, body.start_time, body.duration, previous_job_id)
 
-  payload = body.model_dump()
-  background_tasks.add_task(_run_render_pipeline, job["job_id"], user_id, user["max_jobs"], payload)
+  # Brief, suite tâche 2 : sur la file (brief, tâche 6, 2026-11-18) — un
+  # worker séparé l'exécute, avec son propre créneau de ressource et le
+  # disjoncteur Pi déjà construit pour le clipper (même ressource physique).
+  # Forme de la réponse HTTP inchangée (voir rapport autonome, "changements
+  # d'API") : seule l'exécution change de process, pas ce qui est renvoyé ici.
+  await task_queue.enqueue_task(
+    task_type=TASK_TYPE_DOWNLOAD, queue_name=QUEUE_NAME, user_id=user_id,
+    payload={
+      "job_id": job["job_id"], "user_id": user_id, "max_jobs": user["max_jobs"],
+      "url": body.url, "start_time": body.start_time, "duration": body.duration,
+      "source_duration": source_duration,
+    },
+    related_entity_type="video_job", related_entity_id=job["job_id"],
+  )
 
   return {
     "job_id":     job["job_id"],
@@ -197,37 +180,6 @@ async def get_last_job(
   }
 
 
-@router.get("/{job_id}/stream")
-async def stream_job(job_id: str, user: dict = Depends(require_auth)):
-  """SSE — suit l'avancement d'un job en temps réel jusqu'à sa fin."""
-  job = get_job(job_id)
-  if not job:
-    raise HTTPException(status_code=404, detail="Job introuvable.")
-  if job["user_id"] != str(user["id"]) and not user["is_admin"]:
-    raise HTTPException(status_code=403, detail="Accès refusé.")
-
-  return StreamingResponse(
-    _sse_generator(job_id),
-    media_type="text/event-stream",
-    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-  )
-
-
-_RANGE_CHUNK = 1024 * 1024  # 1 Mo
-
-
-def _iter_file_range(path: str, start: int, end: int, chunk_size: int = _RANGE_CHUNK):
-  with open(path, "rb") as f:
-    f.seek(start)
-    remaining = end - start + 1
-    while remaining > 0:
-      chunk = f.read(min(chunk_size, remaining))
-      if not chunk:
-        break
-      remaining -= len(chunk)
-      yield chunk
-
-
 @router.get("/{job_id}/download")
 async def download_job(
   job_id: str,
@@ -241,12 +193,10 @@ async def download_job(
   Accès par token (aperçu in-app ou lien de partage) : lecture inline (streaming).
   Accès par JWT (bouton "Télécharger" explicite) : téléchargement forcé.
   """
-  disposition = "attachment"
   if token:
     verified_job_id = verify_download_token(token)
     if not verified_job_id or verified_job_id != job_id:
       raise HTTPException(status_code=403, detail="Token de téléchargement invalide ou expiré.")
-    disposition = "inline"
   elif credentials:
     user = await require_auth(credentials, conn)
     job = get_job(job_id) or await db_get_job(job_id)
@@ -263,52 +213,14 @@ async def download_job(
   if job["status"] != DONE:
     raise HTTPException(status_code=409, detail=f"La vidéo n'est pas encore prête (statut : {job['status']}).")
 
+  _assert_job_file_available(job)
   user_id = str(job["user_id"])
   path = final_path(user_id, job_id)
   if not os.path.exists(path):
     raise HTTPException(status_code=404, detail="Fichier final.mp4 introuvable sur le disque.")
+  await retention.touch_job_download(job_id)  # protège ce fichier de l'expiration pendant la lecture
 
-  filename = f"{job['title']}_{job_id[:8]}.mp4"
-  content_disposition = f"{disposition}; filename=\"{filename}\""
-  file_size = os.path.getsize(path)
-  # Titre encodé (accents/emojis invalides tels quels dans un header HTTP) —
-  # décoder avec decodeURIComponent() côté front.
-  job_title_header = urllib.parse.quote(job["title"])
-
-  range_header = request.headers.get("range")
-  if range_header:
-    match = re.match(r"bytes=(\d+)-(\d*)", range_header)
-    if not match:
-      raise HTTPException(status_code=416, detail="Range invalide.")
-    start = int(match.group(1))
-    end = int(match.group(2)) if match.group(2) else file_size - 1
-    end = min(end, file_size - 1)
-    if start > end or start >= file_size:
-      raise HTTPException(status_code=416, detail="Range invalide.")
-
-    return StreamingResponse(
-      _iter_file_range(path, start, end),
-      status_code=206,
-      media_type="video/mp4",
-      headers={
-        "Content-Range": f"bytes {start}-{end}/{file_size}",
-        "Accept-Ranges": "bytes",
-        "Content-Length": str(end - start + 1),
-        "Content-Disposition": content_disposition,
-        "X-Job-Title": job_title_header,
-      },
-    )
-
-  return FileResponse(
-    path,
-    media_type="video/mp4",
-    filename=filename,
-    headers={
-      "Content-Disposition": content_disposition,
-      "Accept-Ranges": "bytes",
-      "X-Job-Title": job_title_header,
-    },
-  )
+  return serve_video(request, path, f"{job['title']}_{job_id[:8]}.mp4", inline=bool(token), title=job["title"])
 
 
 @router.get("/{job_id}/share-link")
@@ -326,19 +238,71 @@ async def get_share_link(job_id: str, user: dict = Depends(require_auth)):
   if job["status"] != DONE:
     raise HTTPException(status_code=409, detail=f"La vidéo n'est pas encore prête (statut : {job['status']}).")
 
+  _assert_job_file_available(job)
   url, expires_at = build_share_link(job_id)
   return {"url": url, "expires_at": expires_at.isoformat()}
 
 
+JOB_FILE_EXPIRED = "VIDEO_FILE_EXPIRED"
+
+
+def _assert_job_file_available(job: dict) -> None:
+  """410 (avec l'action « régénérer ») si le FICHIER a expiré / été retiré : la
+  ligne (titre, URL, extrait) existe toujours — même contrat que les rendus."""
+  state = job.get("file_state") or "available"
+  if state != "available":
+    raise HTTPException(status_code=410, detail={
+      "code": JOB_FILE_EXPIRED, "file_status": state,
+      "message": "Cette vidéo n'est plus sur le serveur (expirée ou retirée pour faire de la place).",
+      "action": f"Régénère-la : POST /jobs/{job['id']}/regenerate.",
+    })
+
+
+@router.post("/{job_id}/regenerate", status_code=201)
+async def regenerate_job(job_id: str, user: dict = Depends(require_auth)):
+  """Relance un téléchargement dont le fichier a expiré, avec la même URL et le
+  même extrait. 409 si le fichier est toujours sur le serveur."""
+  job = await db_get_job(job_id)
+  if not job or str(job["user_id"]) != str(user["id"]):
+    raise HTTPException(status_code=404, detail="Job introuvable.")
+  if job["status"] != DONE:
+    raise HTTPException(status_code=409, detail="Seul un téléchargement terminé peut être régénéré.")
+  if (job.get("file_state") or "available") == "available":
+    raise HTTPException(status_code=409, detail="Cette vidéo est toujours sur le serveur : télécharge-la.")
+  if not job.get("source_url"):
+    raise HTTPException(status_code=409, detail="L'adresse d'origine de cette vidéo n'a pas été conservée : relance un téléchargement depuis son lien.")
+  body = DownloadRequest(url=job["source_url"], start_time=job.get("dl_start_time"), duration=job.get("dl_duration"),
+                         job_name=job.get("title"))
+  return await _create_download(body, user, job_id)
+
+
 @router.delete("/{job_id}")
 async def delete_job(job_id: str, user: dict = Depends(require_auth)):
-  """Supprime un job (actif ou terminé). User = ses jobs uniquement, admin = tous les jobs."""
+  """Supprime un job (actif ou terminé) — ou annule une tâche de la file
+  encore active (brief, suite tâche 6, 2026-11-18). User = ses jobs
+  uniquement, admin = tous les jobs."""
   mem_job = get_job(job_id)
   db_job  = mem_job or await db_get_job(job_id)
   if not db_job:
     raise HTTPException(status_code=404, detail="Job introuvable.")
   if str(db_job["user_id"]) != str(user["id"]) and not user["is_admin"]:
     raise HTTPException(status_code=403, detail="Accès refusé.")
+
+  # Brief, suite tâche 6, 2026-11-18 : un téléchargement mis sur la file est
+  # exécuté par un WORKER séparé — son sous-processus yt-dlp tourne dans CE
+  # process-là, jamais dans celui de l'API (contrairement à mem_job, qui
+  # EXISTE quand même puisque create_job() le pose ici à la création). Agir
+  # directement ici (cancel_job/rmtree) serait une course avec le worker qui
+  # écrit encore dans ces fichiers : on pose seulement cancel_requested et on
+  # laisse le worker faire le travail réel (tuer yt-dlp, nettoyer, passer en
+  # cancelled) via son heartbeat — jamais de suppression immédiate de la
+  # ligne DB, pour que le SSE (repli DB) voie l'état CANCELLED proprement.
+  active_task = await task_queue.get_latest_task_for_entity("video_job", job_id)
+  if active_task is not None and active_task["status"] in ("queued", "leased", "running"):
+    await task_queue.cancel_task(str(active_task["id"]))
+    if user["is_admin"] and str(db_job["user_id"]) != str(user["id"]):
+      await send_video_cancelled(str(db_job["user_id"]), job_id, db_job.get("title") or job_id)
+    return {"detail": "Annulation demandée."}
 
   if mem_job:
     was_active = mem_job["status"] not in (DONE, FAILED, CANCELLED)
@@ -349,17 +313,13 @@ async def delete_job(job_id: str, user: dict = Depends(require_auth)):
       # CANCELLED le temps qu'un flux SSE ouvert (l'utilisateur qui attend son
       # rendu) le voie passer par cet état terminal proprement, plutôt que de
       # tomber sur un job introuvable.
-      job_dir = os.path.join(STORAGE_ROOT, str(db_job["user_id"]), job_id)
-      if os.path.isdir(job_dir):
-        shutil.rmtree(job_dir, ignore_errors=True)
+      fsops.delete_quietly(paths.job_dir(db_job["user_id"], job_id), "job annulé")
     else:
       purge_job(job_id)
     if is_admin_action:
       await send_video_cancelled(str(db_job["user_id"]), job_id, db_job.get("title") or job_id)
   else:
-    job_dir = os.path.join(STORAGE_ROOT, str(db_job["user_id"]), job_id)
-    if os.path.isdir(job_dir):
-      shutil.rmtree(job_dir, ignore_errors=True)
+    fsops.delete_quietly(paths.job_dir(db_job["user_id"], job_id), "job supprimé par l'utilisateur")
 
   await db_delete_job(job_id)
   return {"detail": "Job supprimé."}
@@ -367,76 +327,97 @@ async def delete_job(job_id: str, user: dict = Depends(require_auth)):
 
 # ── Pipeline ──────────────────────────────────────────────────────────────────
 
-async def _run_render_pipeline(
+async def _handle_pipeline_failure(job_id: str, user_id: str, e: Exception, clip_count: int, template: str) -> None:
+  """Gère l'échec (ou l'annulation) d'un job en fond : statut, email, nettoyage disque.
+
+  Commun à toutes les pipelines (render, download) pour éviter que chacune
+  ré-implémente sa propre version de cette logique.
+  """
+  job_dir = paths.job_dir(user_id, job_id)
+
+  if was_cancelled(job_id):
+    # Le process a été tué volontairement (cancel_job) : ce n'est pas un vrai
+    # échec, ne pas écraser le statut CANCELLED ni notifier d'erreur.
+    fsops.delete_quietly(job_dir, "job annulé")
+    return
+
+  print(f"[pipeline] job={job_id} FAILED: {e}")
+  update_job(job_id, status=FAILED, error=str(e), message=f"Erreur : {e}")
+  await db_update_job_status(job_id, FAILED, error=str(e))
+  job = get_job(job_id) or await db_get_job(job_id)
+  await send_video_failed(
+    user_id, job_id, job["title"] if job else job_id, str(e),
+    clip_count=clip_count, template=template,
+  )
+  # Nettoie les fichiers disque mais garde le job en mémoire (status=FAILED)
+  # pour que le générateur SSE puisse remonter l'erreur avant la fin de la connexion.
+  fsops.delete_quietly(job_dir, "job échoué")
+
+
+async def _run_download_pipeline(
   job_id: str,
   user_id: str,
   max_jobs: int,
-  payload: dict,
+  url: str,
+  start_time: Optional[str],
+  duration: Optional[int],
+  source_duration: Optional[int],
 ) -> None:
+  """Téléchargement brut, sans montage : juste la vidéo source (entière ou extrait)."""
   try:
-    await ffmpeg.render_video(job_id, user_id, payload)
+    raw_dir = fsops.ensure_dir(paths.job_subdir(user_id, job_id, "raw"))
+
+    source_file, _sections_used = await yt_dlp.download(
+      job_id, url, raw_dir, start_time=start_time, duration=duration, faststart=True,
+    )
 
     path = final_path(user_id, job_id)
+    shutil.move(source_file, path)
+
     file_size = os.path.getsize(path) if os.path.exists(path) else None
-    clips = payload.get("data", [])
-    duration = sum(c.get("duration", 0) for c in clips)
+    clip_duration = duration if duration is not None else source_duration
 
     update_job(job_id, status=DONE, message="Vidéo prête !")
-    await db_update_job_status(job_id, DONE, file_size_bytes=file_size, duration_seconds=duration)
-    await db_increment_metrics(duration_seconds=duration, clips_used=len(clips))
-    await db_increment_user_metrics(user_id, duration_seconds=duration, clips_used=len(clips))
+    await db_update_job_status(job_id, DONE, file_size_bytes=file_size, duration_seconds=clip_duration)
+    await db_increment_metrics(duration_seconds=clip_duration or 0, clips_used=1)
+    await db_increment_user_metrics(user_id, duration_seconds=clip_duration or 0, clips_used=1)
     await db_cleanup_max_jobs(user_id, max_jobs)
+    cleanup_job_artifacts(user_id, job_id)
+    await quota.evict_after_batch(user_id, [job_id])   # quota dépassé : les plus anciennes vidéos (jamais celle-ci) perdent leur fichier
     job = get_job(job_id) or await db_get_job(job_id)
     await send_video_ready(
-      user_id, job_id, job["title"] if job else job_id, duration,
-      file_size=file_size, clip_count=len(clips), template=payload.get("template", ""),
+      user_id, job_id, job["title"] if job else job_id, clip_duration or 0,
+      file_size=file_size, clip_count=1, template="download",
     )
   except asyncio.CancelledError:
     pass
   except Exception as e:
-    if was_cancelled(job_id):
-      # Le process a été tué volontairement (cancel_job) : ce n'est pas un
-      # vrai échec, ne pas écraser le statut CANCELLED ni notifier d'erreur.
-      job_dir = os.path.join(STORAGE_ROOT, user_id, job_id)
-      if os.path.isdir(job_dir):
-        shutil.rmtree(job_dir, ignore_errors=True)
-      return
-    print(f"[pipeline] job={job_id} FAILED: {e}")
-    update_job(job_id, status=FAILED, error=str(e), message=f"Erreur : {e}")
-    await db_update_job_status(job_id, FAILED, error=str(e))
-    job = get_job(job_id) or await db_get_job(job_id)
-    clip_count = len(payload.get("data", []))
-    await send_video_failed(
-      user_id, job_id, job["title"] if job else job_id, str(e),
-      clip_count=clip_count, template=payload.get("template", ""),
-    )
-    # Nettoie les fichiers disque mais garde le job en mémoire (status=FAILED)
-    # pour que le générateur SSE puisse remonter l'erreur avant la fin de la connexion.
-    job_dir = os.path.join(STORAGE_ROOT, user_id, job_id)
-    if os.path.isdir(job_dir):
-      shutil.rmtree(job_dir, ignore_errors=True)
+    await _handle_pipeline_failure(job_id, user_id, e, clip_count=1, template="download")
 
 
-# ── Générateur SSE ────────────────────────────────────────────────────────────
+# ── État courant (suivi unifié, routers/tracking.py) ─────────────────────────
 
-async def _sse_generator(job_id: str) -> AsyncGenerator[str, None]:
-  terminal = {DONE, FAILED, CANCELLED}
+async def current_job(job_id: str) -> Optional[dict]:
+  """État d'un job de téléchargement — toujours exécuté par un worker
+  séparé : relu en base, avec statut/message en direct relus depuis
+  orphee_tasks.progress (écrit à débit limité par le ProgressReporter du
+  worker — orphee_jobs.status n'y passe jamais par 'downloading'). La copie
+  en mémoire de CE process (posée par create_job) n'est jamais mise à jour
+  par le worker : elle n'est pas consultée ici."""
+  db_row = await db_get_job(job_id)
+  if db_row is None:
+    return None
+  job = {**db_row, "job_id": str(db_row["id"]), "user_id": str(db_row["user_id"])}
+  task_row = await task_queue.get_latest_task_for_entity("video_job", job_id)
+  progress = (task_row or {}).get("progress") or {}
+  if progress.get("status"):
+    job["status"] = progress["status"]
+  if progress.get("message"):
+    job["message"] = progress["message"]
+  return job
 
-  while True:
-    job = get_job(job_id)
-    if not job:
-      yield _sse_event({"error": "Job introuvable."})
-      break
 
-    yield _sse_event(_job_view(job))
-
-    if job["status"] in terminal:
-      break
-
-    await asyncio.sleep(0.5)
-
-
-def _job_view(job: dict) -> dict:
+def job_view(job: dict) -> dict:
   view = {
     "job_id":     job["job_id"],
     "status":     job["status"],
@@ -445,12 +426,6 @@ def _job_view(job: dict) -> dict:
     "updated_at": job["updated_at"],
     "error":      job["error"],
   }
-  if job.get("clips") is not None:
-    view["clips"] = job["clips"]
   if job.get("message") is not None:
     view["message"] = job["message"]
   return view
-
-
-def _sse_event(data: dict) -> str:
-  return f"data: {json.dumps(data)}\n\n"

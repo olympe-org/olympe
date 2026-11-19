@@ -99,11 +99,11 @@ services:
         condition: service_started
     env_file: .env
     environment:
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
       DATABASE_URL: ${DATABASE_URL}
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-72}
       CORS_ORIGINS: ${CORS_ORIGINS}
+      STORAGE_BASE: /storage
       STORAGE_ROOT: /storage/jobs
       YTDLP_PROXY: ${YTDLP_PROXY:-}
       FFMPEG_HTTP_PROXY: http://privoxy:8118
@@ -111,12 +111,66 @@ services:
       RESEND_FROM: ${RESEND_FROM:-notifications@vexia.studio}
       APP_URL: ${APP_URL:-https://vexia.studio}
       API_URL: ${API_URL:-https://orphee.olympe.center}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      TRANSCRIBE_MODEL: ${TRANSCRIBE_MODEL:-whisper-1}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      CLIPPER_MAX_ANALYSIS_SECONDS: ${CLIPPER_MAX_ANALYSIS_SECONDS:-3600}
+      CLIPPER_TRANSCRIBE_DEFAULT: ${CLIPPER_TRANSCRIBE_DEFAULT:-true}
+      CLIPPER_PROXY_FFMPEG_THREADS: ${CLIPPER_PROXY_FFMPEG_THREADS:-2}
+      # "-" et non ":-" : une valeur vide dans .env (désactivation volontaire en
+      # dev) doit rester vide, pas retomber sur le défaut comme ":-" le ferait.
+      YTDLP_PROXY_PLATFORMS: ${YTDLP_PROXY_PLATFORMS-youtube,instagram,tiktok}
+      INSTAGRAM_COOKIES_FILE: ${INSTAGRAM_COOKIES_FILE:-}
+      GEMINI_INPUT_PRICE_PER_M_PROMO: ${GEMINI_INPUT_PRICE_PER_M_PROMO:-0.75}
+      GEMINI_OUTPUT_PRICE_PER_M_PROMO: ${GEMINI_OUTPUT_PRICE_PER_M_PROMO:-3.75}
+      GEMINI_INPUT_PRICE_PER_M_STANDARD: ${GEMINI_INPUT_PRICE_PER_M_STANDARD:-1.50}
+      GEMINI_OUTPUT_PRICE_PER_M_STANDARD: ${GEMINI_OUTPUT_PRICE_PER_M_STANDARD:-7.50}
+      GEMINI_PROMO_END_DATE: ${GEMINI_PROMO_END_DATE:-2026-12-31}
+      WHISPER_PRICE_PER_MINUTE: ${WHISPER_PRICE_PER_MINUTE:-0.006}
 
     volumes:
       - orphee-storage:/storage
       - ./orphee/yt-dlp-cache:/root/.cache/yt-dlp
     ports:
       - "8001:8000" # Swagger: http://localhost:8001/docs // only for local
+    restart: unless-stopped
+
+  orphee-worker: # -> File d'attente clipper (phase A) — même image qu'orphee, point d'entrée différent (ROLE=worker)
+    build: ./orphee
+    container_name: olympe-orphee-worker
+    depends_on:
+      athena:
+        condition: service_healthy
+      privoxy:
+        condition: service_started
+    env_file: .env
+    environment:
+      ROLE: worker
+      DATABASE_URL: ${DATABASE_URL}
+      STORAGE_BASE: /storage
+      STORAGE_ROOT: /storage/jobs
+      YTDLP_PROXY: ${YTDLP_PROXY:-}
+      FFMPEG_HTTP_PROXY: http://privoxy:8118
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: ${RESEND_FROM:-notifications@vexia.studio}
+      APP_URL: ${APP_URL:-https://vexia.studio}
+      API_URL: ${API_URL:-https://orphee.olympe.center}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      # Un seul service en phase A/B (brief point 3 ; tâche 6, 2026-11-18 :
+      # "video" pour le téléchargement simple) — WORKER_QUEUES est déjà une
+      # liste pour pouvoir scinder en orphee-worker-render (phase D) sans
+      # toucher au code, seulement à cette config.
+      WORKER_QUEUES: ${WORKER_QUEUES:-clipper,video}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+    volumes:
+      - orphee-storage:/storage
+      - ./orphee/yt-dlp-cache:/root/.cache/yt-dlp
+    # Doit rester AU-DESSUS de WORKER_SHUTDOWN_GRACE_SECONDS (brief phase A,
+    # point 5) — sinon Docker envoie un SIGKILL avant que le worker n'ait eu
+    # l'occasion de relâcher proprement son bail en cours.
+    stop_grace_period: 180s
     restart: unless-stopped
 
   sisyphe:

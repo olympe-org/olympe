@@ -1,0 +1,87 @@
+{
+  "id": "clipper_video",
+  "name": "Vidéo seule",
+  "description": "Short clipper : la vidéo seule en plein cadre (forme 9:16 par défaut, modifiable par clip), accroche et sous-titres karaoké.",
+  "category": "clipper",
+  "template": {
+    "version": 1,
+    "canvas": {
+      "width": 1080,
+      "height": 1920,
+      "fps": 30
+    },
+    "background": {
+      "type": "blur"
+    },
+    "texts": [],
+    "subtitles": [
+      {
+        "language": "fr",
+        "zone": {
+          "x": 0.05,
+          "y": 0.68,
+          "w": 0.9,
+          "h": 0.12
+        },
+        "style": {
+          "font": "montserrat",
+          "size": 0.04,
+          "color": "0xFFFFFF",
+          "border": 0.003,
+          "border_color": "0x000000"
+        },
+        "mode": "karaoke_fill",
+        "highlight_color": "0xFFD700",
+        "max_words_per_line": 4
+      }
+    ],
+    "components": [],
+    "clip_template": {
+      "slots": [
+        {
+          "shape": "9:16",
+          "dest": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 1.0,
+            "h": 1.0
+          },
+          "crop": {
+            "x": 0.341797,
+            "y": 0.0,
+            "w": 0.316406,
+            "h": 1.0
+          }
+        }
+      ],
+      "texts": [
+        {
+          "id": "hook",
+          "text": "{{title}}",
+          "dest": {
+            "x": 0.0,
+            "y": 0.079687,
+            "w": 1.0,
+            "align": "center"
+          },
+          "style": {
+            "font": "montserrat",
+            "size": 0.033333,
+            "color": "0xFFFFFF",
+            "border": 0.002604,
+            "border_color": "0x000000",
+            "opacity": 1.0
+          },
+          "animation": {
+            "type": "fade"
+          },
+          "timing": {
+            "type": "first_seconds",
+            "seconds": 3.0
+          }
+        }
+      ],
+      "subtitles_enabled": true
+    }
+  }
+}

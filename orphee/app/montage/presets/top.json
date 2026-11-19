@@ -1,0 +1,124 @@
+{
+  "id": "top",
+  "name": "Top",
+  "description": "Classement : liste des rangs au-dessus de la vidéo, révélés au fil des clips. La timeline va du dernier rang au premier.",
+  "category": "classic",
+  "template": {
+    "version": 1,
+    "canvas": {
+      "width": 1080,
+      "height": 1920,
+      "fps": 30
+    },
+    "background": {
+      "type": "blur"
+    },
+    "texts": [
+      {
+        "id": "header_title",
+        "text": "TITRE DE LA VIDÉO",
+        "dest": {
+          "x": 0.0,
+          "y": 0.0625,
+          "w": 1.0,
+          "align": "center"
+        },
+        "style": {
+          "font": "dejavu",
+          "size": 0.041667,
+          "color": "0xFFFFFF",
+          "border": 0.003125,
+          "border_color": "0x000000",
+          "opacity": 1.0
+        },
+        "animation": {
+          "type": "none"
+        },
+        "timing": {
+          "type": "always"
+        }
+      },
+      {
+        "id": "header_subtitle",
+        "text": "Sous-titre",
+        "dest": {
+          "x": 0.0,
+          "y": 0.109375,
+          "w": 1.0,
+          "align": "center"
+        },
+        "style": {
+          "font": "dejavu",
+          "size": 0.01875,
+          "color": "0xFFFFFF",
+          "border": 0.002083,
+          "border_color": "0x000000",
+          "opacity": 1.0
+        },
+        "animation": {
+          "type": "none"
+        },
+        "timing": {
+          "type": "always"
+        }
+      }
+    ],
+    "subtitles": [],
+    "components": [
+      {
+        "type": "ranked_list",
+        "id": "top",
+        "zone": {
+          "x": 0.055556,
+          "y": 0.180208,
+          "w": 0.944444,
+          "h": 0.319792
+        },
+        "items": [],
+        "rank_column_width": 0.111111,
+        "title_align": "left",
+        "rank_style": {
+          "font": "dejavu",
+          "size": 0.033333,
+          "color": "0xFFFFFF",
+          "border": 0.003125,
+          "border_color": "0x000000",
+          "opacity": 1.0
+        },
+        "title_style": {
+          "font": "dejavu",
+          "size": 0.022917,
+          "color": "0xFFFFFF",
+          "border": 0.002604,
+          "border_color": "0x000000",
+          "opacity": 1.0
+        },
+        "title_animation": {
+          "type": "fade"
+        },
+        "highlight_active": false,
+        "inactive_color": "0x888888"
+      }
+    ],
+    "clip_template": {
+      "slots": [
+        {
+          "shape": "16:9",
+          "dest": {
+            "x": 0.0,
+            "y": 0.5,
+            "w": 1.0,
+            "h": 0.316406
+          },
+          "crop": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 1.0,
+            "h": 1.0
+          }
+        }
+      ],
+      "texts": []
+    }
+  }
+}

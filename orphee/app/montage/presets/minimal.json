@@ -1,0 +1,65 @@
+{
+  "id": "minimal",
+  "name": "Minimal",
+  "description": "Vidéo centrée, titre de chaque clip juste au-dessus.",
+  "category": "classic",
+  "template": {
+    "version": 1,
+    "canvas": {
+      "width": 1080,
+      "height": 1920,
+      "fps": 30
+    },
+    "background": {
+      "type": "blur"
+    },
+    "texts": [],
+    "subtitles": [],
+    "components": [],
+    "clip_template": {
+      "slots": [
+        {
+          "shape": "16:9",
+          "dest": {
+            "x": 0.0,
+            "y": 0.317708,
+            "w": 1.0,
+            "h": 0.316406
+          },
+          "crop": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 1.0,
+            "h": 1.0
+          }
+        }
+      ],
+      "texts": [
+        {
+          "id": "clip_title",
+          "text": "{{title}}",
+          "dest": {
+            "x": 0.0,
+            "y": 0.263542,
+            "w": 1.0,
+            "align": "center"
+          },
+          "style": {
+            "font": "dejavu",
+            "size": 0.022917,
+            "color": "0xFFFFFF",
+            "border": 0.002604,
+            "border_color": "0x000000",
+            "opacity": 1.0
+          },
+          "animation": {
+            "type": "fade"
+          },
+          "timing": {
+            "type": "always"
+          }
+        }
+      ]
+    }
+  }
+}
