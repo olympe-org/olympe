@@ -287,3 +287,111 @@ def test_video_file_by_share_token_supports_range(env, tmp_path):
   response = TestClient(app).get(f"/montage/videos/{render_id}/file?token={token}", headers={"Range": "bytes=2-5"})
   assert response.status_code == 206 and response.content == b"2345"
   assert TestClient(app).get(f"/montage/videos/{render_id}/file?token=faux").status_code == 403
+
+
+# ── Visibilité : jamais de coût ni de token pour un non-admin ────────────────
+# Une ligne « empoisonnée » (colonnes de coût/jetons + valeurs repères) est
+# injectée dans le store : si une vue laisse fuir une colonne brute, le
+# repère apparaît dans la réponse et le test échoue.
+
+POISON = {"cost_estimate": 987654.321, "translate_cost": 987654.322, "gemini_input_tokens": 987655,
+          "output_tokens": 987656, "thinking_tokens": 987657, "price_per_token": 987658}
+FORBIDDEN_KEY_PARTS = ("cost", "token", "price", "cout", "coût")
+
+
+def _keys(payload):
+  if isinstance(payload, dict):
+    for key, value in payload.items():
+      yield str(key)
+      yield from _keys(value)
+  elif isinstance(payload, list):
+    for item in payload:
+      yield from _keys(item)
+
+
+def _assert_clean(payload) -> None:
+  """Aucune clé de coût/jeton, aucune valeur repère du poison, quel que soit le niveau d'imbrication."""
+  leaked_keys = [k for k in _keys(payload) if any(part in k.lower() for part in FORBIDDEN_KEY_PARTS)]
+  assert not leaked_keys, f"clés de coût/jeton exposées : {leaked_keys}"
+  dumped = json.dumps(payload, default=str)
+  assert not [v for v in POISON.values() if str(v) in dumped], "une valeur de coût/jeton fuit"
+
+
+def _poison_store(store) -> None:
+  for table in (store.renders, store.batches, store.scenes, store.presets):
+    for row in table.values():
+      row.update(POISON)
+  for crop in store.crops:
+    crop.update(POISON)
+
+
+def _launched(client, store, **render_fields):
+  """Un rendu lancé par USER (+ lignes empoisonnées) ; `render_fields` l'adapte (ex. terminé)."""
+  render = client.post("/montage/renders", json={"scene": _moment_scene()}).json()
+  store.renders[render["id"]].update(render_fields)
+  _poison_store(store)
+  return render
+
+
+def test_batches_never_expose_cost_or_tokens_to_a_non_admin(env):
+  store, state, client = env
+  created = client.post("/montage/batches", json={"source_id": SOURCE_ID, "title": "Lot", "items": [
+    {"moment_id": MOMENT_ID, "scene": _moment_scene()}, {"moment_id": MOMENT_ID, "scene": _moment_scene()},
+  ]})
+  assert created.status_code == 201
+  _poison_store(store)
+  _assert_clean(created.json())
+  fetched = client.get(f"/montage/batches/{created.json()['id']}")
+  assert fetched.status_code == 200 and len(fetched.json()["renders"]) == 2
+  _assert_clean(fetched.json())
+  # un lot terminé en échec (message d'erreur inclus) reste propre lui aussi
+  for render in store.renders.values():
+    render.update(status="failed", error="Échec", error_code="RENDER_FAILED")
+  _assert_clean(client.get(f"/montage/batches/{created.json()['id']}").json())
+
+
+def test_scenes_never_expose_cost_or_tokens_to_a_non_admin(env):
+  store, state, client = env
+  render = _launched(client, store)
+  store.renders[render["id"]].update(status="failed")
+  retried = client.post(f"/montage/renders/{render['id']}/retry", json={"scene": _moment_scene()}).json()
+  _poison_store(store)
+  response = client.get(f"/montage/scenes/{retried['scene_id']}")
+  assert response.status_code == 200 and len(response.json()["versions"]) == 2
+  _assert_clean(response.json())
+
+
+def test_user_presets_never_expose_cost_or_tokens_to_a_non_admin(env):
+  store, _, client = env
+  created = client.post("/montage/user-presets", json={"name": "Mon style", "scene": _moment_scene()})
+  assert created.status_code == 201
+  _assert_clean(created.json())
+  _poison_store(store)
+  listing = client.get("/montage/user-presets")
+  assert listing.status_code == 200 and len(listing.json()) == 1
+  _assert_clean(listing.json())
+  _assert_clean(client.get(f"/montage/user-presets/{created.json()['id']}").json())
+
+
+def test_channel_crops_never_expose_cost_or_tokens_to_a_non_admin(env):
+  store, _, client = env
+  _launched(client, store)
+  response = client.get(f"/montage/channel-crops?moment_id={MOMENT_ID}")
+  assert response.status_code == 200 and response.json()["slots"]
+  _assert_clean(response.json())
+
+
+def test_tracking_stream_never_exposes_cost_or_tokens_to_a_non_admin(env, tmp_path):
+  store, state, client = env
+  render = _launched(client, store)
+  _done(store, render["id"], tmp_path)
+  _poison_store(store)
+  state["task"] = {"status": "succeeded", "attempt": 1, "max_attempts": 3, "error_kind": None, "error": None, **POISON}
+  response = client.get(f"/tracking/render/{render['id']}/stream")
+  assert response.status_code == 200
+  events = [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ")]
+  assert events and events[-1]["status"] == "done" and events[-1]["data"]["video"]
+  for event in events:
+    _assert_clean(event)
+    assert "task" not in event["data"] and "user_id" not in event["data"]  # détails techniques : admin seulement
+  _assert_clean(client.get(f"/tracking/render/{render['id']}").json())

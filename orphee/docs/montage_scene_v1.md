@@ -229,17 +229,17 @@ dernier clip).
 
 | id | Canevas | Contenu |
 |---|---|---|
-| `top` | portrait | thème historique Top : en-tête (titre 80 px + sous-titre 36 px), liste des rangs au-dessus de la vidéo (bande 1080×700 à y=960), fond flou |
-| `classic` | portrait | thème Classic : en-tête, titre du clip (`{{title}}`, fondu) au-dessus de la vidéo (y=780) |
-| `minimal` | portrait | thème Minimal : vidéo centrée (y=610), titre du clip juste au-dessus |
-| `expanded` | portrait | thème Expanded : vidéo agrandie (y=250, h=1420), titre centré dans la bande du haut |
+| `top` | portrait | preset Top : en-tête (titre 80 px + sous-titre 36 px), liste des rangs au-dessus de la vidéo (bande 1080×700 à y=960), fond flou |
+| `classic` | portrait | preset Classic : en-tête, titre du clip (`{{title}}`, fondu) au-dessus de la vidéo (y=780) |
+| `minimal` | portrait | preset Minimal : vidéo centrée (y=610), titre du clip juste au-dessus |
+| `expanded` | portrait | preset Expanded : vidéo agrandie (y=250, h=1420), titre centré dans la bande du haut |
 | `clipper_video` | portrait | short clipper : vidéo seule plein cadre (9:16 par défaut, forme modifiable par clip), accroche `{{title}}` 3 s, sous-titres karaoké |
 | `clipper_cam_game` | portrait | cam (16:9) en haut sur 1/3, jeu (4:5) en bas sur 2/3, sous-titres à la jonction, fond noir |
 | `clipper_split` | portrait | deux couches 1:1 (haut/bas, 50/50), sous-titres au centre |
 | `landscape_simple` | paysage | vidéo 16:9 plein cadre + titre du clip 4 s en haut à gauche (slide-left) |
 
-Les 4 thèmes historiques reproduisent l'ancien rendu (comparaison SSIM ≥ 0,989
-sur toutes les images clés, voir le rapport). Les en-têtes sont des textes
+Les presets actuels sont des points de départ provisoires : ils seront
+remplacés par des templates définis manuellement. Les en-têtes sont des textes
 littéraux (« TITRE DE LA VIDÉO », « Sous-titre ») à remplacer.
 
 **Presets personnels** : `POST /montage/user-presets` enregistre une scène

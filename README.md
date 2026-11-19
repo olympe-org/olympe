@@ -125,6 +125,18 @@ docker compose exec sisyphe crontab -l
 docker compose logs -f sisyphe
 ```
 
+**Run the Orphée test suite** (from the repo root, `olympe-orphee` must be running)
+
+```bash
+./orphee/scripts/run_tests.sh                                    # full suite, pytest -q
+./orphee/scripts/run_tests.sh -q tests/test_tracking.py          # extra args go straight to pytest
+```
+
+The script copies `tests/`, `pytest.ini`, `docs/`, `requirements.txt` and `requirements-dev.txt` into the container
+(`/app`), installs the dev dependencies only if pytest is missing, then runs `python -m pytest` with your arguments
+(`-q` by default). The app code is **not** copied: it must already be in the image, so rebuild after changing `app/`.
+Paths passed to pytest are relative to `/app` inside the container (e.g. `tests/test_tracking.py`).
+
 **Backup the DB**
 
 ```bash
