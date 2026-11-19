@@ -85,14 +85,25 @@ class WordBox:
   width: float
 
 
-def line_layout(key: str, fontsize_px: float, words: list[str]) -> tuple[float, list[WordBox]]:
+def reserved_gap(key: str, fontsize_px: float, words: list[str], scale: float) -> float:
+  """Écart (px) à AJOUTER à chaque espace d'une ligne pour qu'un mot grossi de
+  `scale` (autour de son centre) laisse toujours au moins un espace normal à ses
+  voisins : le mot déborde de (scale − 1) × sa largeur, la moitié de chaque côté ;
+  on réserve la moitié du surplus du mot le plus large de la ligne."""
+  if scale <= 1.0 or not words:
+    return 0.0
+  return (scale - 1.0) * max(text_width(key, fontsize_px, word) for word in words) / 2
+
+
+def line_layout(key: str, fontsize_px: float, words: list[str], extra_gap: float = 0.0) -> tuple[float, list[WordBox]]:
   """(largeur de la ligne, emprise de chaque mot), ligne centrée sur x = 0.
   La position d'un mot se déduit de la largeur du texte qui le précède
-  (« a b ») plus l'espace : c'est ce que libass avance avant de le dessiner."""
-  total = text_width(key, fontsize_px, " ".join(words))
+  (« a b ») plus l'espace : c'est ce que libass avance avant de le dessiner.
+  `extra_gap` : espace supplémentaire (px) ajouté à CHAQUE espace de la ligne."""
+  total = text_width(key, fontsize_px, " ".join(words)) + extra_gap * max(0, len(words) - 1)
   boxes, left = [], -total / 2
   for index, word in enumerate(words):
-    before = text_width(key, fontsize_px, " ".join(words[:index]) + " ") if index else 0.0
+    before = text_width(key, fontsize_px, " ".join(words[:index]) + " ") + extra_gap * index if index else 0.0
     boxes.append(WordBox(left + before, text_width(key, fontsize_px, word)))
   return total, boxes
 

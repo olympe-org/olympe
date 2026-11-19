@@ -519,7 +519,7 @@ def main() -> None:
   parser.add_argument("--static", action="store_true",
                       help="Sous-titres totalement statiques (chaque mode a sinon son animation intégrée : fondu, pop centré)")
   parser.add_argument("--active-scale", dest="active_scale", type=float, default=None, metavar="X",
-                      help="active_word : grossissement du mot actif autour de son centre, 1.0 à 1.25 (défaut du serveur : 1.1 ; 1 = aucun)")
+                      help="active_word : grossissement du mot actif autour de son centre, 1.0 à 1.25 (défaut du serveur : 1.08 ; 1 = aucun ; les espaces de la ligne s'élargissent pour laisser sa place au mot grossi)")
   parser.add_argument("--yes", action="store_true", help="Pas de demande de confirmation")
   parser.add_argument("--top", nargs="+", metavar="URL", default=None, help="Top (preset top) : URLs dans l'ordre de lecture (la première = rang N)")
   parser.add_argument("--starts", nargs="+", type=float, default=None, help="--top : début de chaque clip en secondes (une valeur par URL, ou une pour toutes)")

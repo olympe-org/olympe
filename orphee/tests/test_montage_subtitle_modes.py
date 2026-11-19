@@ -205,7 +205,8 @@ def test_active_word_never_moves_the_line_whatever_the_scale():
 
 def test_overlay_word_and_pill_share_the_measured_center():
   _, rows = _events({"mode": "active_word", "active_scale": 1.1, "highlight_style": {"type": "box"}})
-  _, boxes = metrics.line_layout("montserrat", 77, ["Alpha", "Beta", "Gamma"])
+  names = ["Alpha", "Beta", "Gamma"]
+  _, boxes = metrics.line_layout("montserrat", 77, names, metrics.reserved_gap("montserrat", 77, names, 1.1))  # place réservée au mot grossi
   for index in range(3):
     overlay = [r for r in rows if r["layer"] == 3][index]
     pill = [r for r in rows if r["layer"] == 1][index]
@@ -427,9 +428,9 @@ def test_a_complete_valid_track_is_accepted():
   assert track.active_scale == 1.2 and track.animated is True
 
 
-def test_animated_defaults_to_true_and_active_scale_to_1_1():
+def test_animated_defaults_to_true_and_active_scale_to_1_08():
   track = _parsed({}).subtitles[0]
-  assert track.animated is True and track.active_scale == 1.1
+  assert track.animated is True and track.active_scale == 1.08
   assert _issues({"animation": "pop"}) == {"subtitles[0].animation": "Champ inconnu."}
 
 
@@ -481,3 +482,78 @@ def test_real_render_with_each_mode(source_video, tmp_path, mode, canvas):
   with Image.open(frame) as a, Image.open(plain) as b:
     diff = sum(abs(x - y) for x, y in zip(a.crop(zone).convert("L").tobytes(), b.crop(zone).convert("L").tobytes()))
   assert diff > 20_000, f"{mode} : aucun sous-titre visible dans la zone"
+
+
+# ── Place réservée au mot grossi (active_scale > 1) ─────────────────────────
+
+NAMES = ["Alpha", "Beta", "Gamma"]
+
+
+def test_reserved_gap_is_half_the_surplus_of_the_widest_word():
+  widest = max(metrics.text_width("montserrat", 77, w) for w in NAMES)
+  assert metrics.reserved_gap("montserrat", 77, NAMES, 1.25) == pytest.approx(0.25 * widest / 2)
+  assert metrics.reserved_gap("montserrat", 77, NAMES, 1.0) == 0.0
+  assert metrics.reserved_gap("montserrat", 77, [], 1.25) == 0.0
+
+
+def test_line_layout_adds_the_gap_to_every_space_and_stays_centred():
+  total0, boxes0 = metrics.line_layout("montserrat", 77, NAMES)
+  total, boxes = metrics.line_layout("montserrat", 77, NAMES, 10.0)
+  assert total == pytest.approx(total0 + 20.0)                                   # 2 espaces × 10 px
+  assert boxes[0].left == pytest.approx(-total / 2)
+  assert [b.left - boxes0[i].left for i, b in enumerate(boxes)] == pytest.approx([-10.0, 0.0, 10.0])   # écarts symétriques
+  assert [b.width for b in boxes] == [b.width for b in boxes0]                   # les mots eux-mêmes ne changent pas
+
+
+def test_spaces_are_widened_only_in_active_word_with_a_scale():
+  def spacing(track):
+    _, rows = _events(track)
+    return any("\\fsp" in r["text"] and "\\fsp0" in r["text"] for r in rows)
+  assert spacing({"mode": "active_word", "active_scale": 1.15})
+  assert not spacing({"mode": "active_word", "active_scale": 1.0})
+  for mode in ("karaoke_fill", "word_reveal", "plain"):
+    assert not spacing({"mode": mode, "active_scale": 1.25}), mode             # ces modes ne grossissent aucun mot
+
+
+def test_widened_line_tag_carries_the_computed_gap():
+  _, rows = _events({"mode": "active_word", "active_scale": 1.2})
+  gap = metrics.reserved_gap("montserrat", 77, NAMES, 1.2)
+  base = [r for r in rows if r["layer"] == 2][0]["text"]
+  assert f"{{\\fsp{gap:.2f}}} {{\\fsp0}}" in base
+
+
+def test_gap_grows_with_the_scale():
+  def gap(scale):
+    _, rows = _events({"mode": "active_word", "active_scale": scale})
+    return float(re.search(r"\\fsp([\d.]+)\}", [r for r in rows if r["layer"] == 2][0]["text"]).group(1))
+  assert 0 < gap(1.08) < gap(1.15) < gap(1.25)
+
+
+def test_overlay_line_box_and_pill_use_the_widened_layout():
+  _, rows = _events({"mode": "active_word", "active_scale": 1.25, "line_box": {"padding": 0.0}, "highlight_style": {"type": "box"}})
+  gap = metrics.reserved_gap("montserrat", 77, NAMES, 1.25)
+  total0, _ = metrics.line_layout("montserrat", 77, NAMES)
+  box = next(r for r in rows if r["layer"] == 0)
+  width = max(int(n) for n in re.findall(r" l (\d+) ", box["text"]))
+  assert width >= total0 + 2 * gap                                              # le fond de ligne couvre la ligne ÉLARGIE
+
+
+def test_a_widened_line_never_exceeds_the_zone():
+  words = tuple(TimedWord(w, 1.0 + i * 0.3, 1.25 + i * 0.3) for i, w in enumerate(["Incroyable", "vraiment", "formidable", "extraordinaire", "magnifique"]))
+  zone = {"x": 0.05, "y": 0.68, "w": 0.6, "h": 0.12}                         # 648 px : étroite
+  _, rows = _events({"mode": "active_word", "active_scale": 1.25, "max_words_per_line": 5, "zone": zone}, words=words)
+  zone_px = round(0.6 * 1080)
+  lines = {tuple(_plain(r["text"]).split()) for r in rows if r["layer"] == 2}
+  assert len(lines) >= 2                                                        # coupée en plusieurs lignes
+  for line in lines:
+    names = list(line)
+    width, _ = metrics.line_layout("montserrat", 77, names, metrics.reserved_gap("montserrat", 77, names, 1.25))
+    assert width <= zone_px or len(names) == 1, line                           # jamais plus large que la zone
+  assert [w for line in sorted(lines, key=lambda l: _plain(" ".join(l))) for w in line].__len__() == 5   # aucun mot perdu
+
+
+def test_without_a_scale_the_line_splitting_is_unchanged():
+  words = tuple(TimedWord(w, 1.0 + i * 0.3, 1.25 + i * 0.3) for i, w in enumerate(["Incroyable", "vraiment", "formidable", "extraordinaire", "magnifique"]))
+  zone = {"x": 0.05, "y": 0.68, "w": 0.6, "h": 0.12}
+  _, rows = _events({"mode": "active_word", "active_scale": 1.0, "max_words_per_line": 5, "zone": zone}, words=words)
+  assert {_plain(r["text"]) for r in rows if r["layer"] == 2} == {"Incroyable vraiment formidable extraordinaire magnifique"}

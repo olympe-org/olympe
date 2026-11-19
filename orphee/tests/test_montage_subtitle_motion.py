@@ -45,7 +45,9 @@ class Rig:
     self.center_x = round((ZONE["x"] + ZONE["w"] / 2) * canvas["width"])
     self.center_y = round((ZONE["y"] + ZONE["h"] / 2) * canvas["height"])
     self.outline = height_px(STYLE["border"], self.parsed.canvas)
-    _, self.boxes = metrics.line_layout("montserrat", self.fontsize, list(NAMES))
+    scale = merged["active_scale"] if merged["mode"] == "active_word" else 1.0
+    self.gap = metrics.reserved_gap("montserrat", self.fontsize, list(NAMES), scale)         # place réservée au mot grossi
+    _, self.boxes = metrics.line_layout("montserrat", self.fontsize, list(NAMES), self.gap)
     self.band = (0, self.center_y - self.fontsize * 2, canvas["width"], self.center_y + self.fontsize * 2)
 
   def word_span(self, index, grow=0.0):
@@ -119,7 +121,7 @@ def _grow(rig, index, scale):
 # ── active_word : voisins immobiles, pastille alignée ───────────────────────
 
 @pytest.mark.parametrize("canvas", CANVASES)
-@pytest.mark.parametrize("scale", [1.0, 1.1, 1.25])
+@pytest.mark.parametrize("scale", [1.0, 1.08, 1.15, 1.25])
 @pytest.mark.parametrize("pill", [False, True], ids=["couleur", "pastille"])
 def test_active_word_never_moves_its_neighbours(tmp_path, canvas, scale, pill):
   track = {"mode": "active_word", "active_scale": scale}
@@ -150,7 +152,7 @@ def test_active_word_never_moves_its_neighbours(tmp_path, canvas, scale, pill):
 
 
 @pytest.mark.parametrize("canvas", CANVASES)
-@pytest.mark.parametrize("scale", [1.0, 1.1, 1.25])
+@pytest.mark.parametrize("scale", [1.0, 1.08, 1.15, 1.25])
 def test_pill_stays_centred_on_the_word_during_the_whole_animation(tmp_path, canvas, scale):
   base = {"mode": "active_word", "active_scale": scale}
   pill_rig = Rig(canvas, tmp_path, {**base, "highlight_style": {"type": "box", "box_color": "0xFF0000"}})
@@ -201,7 +203,7 @@ def test_word_reveal_pops_around_its_own_centre_without_moving_anything(tmp_path
     track["highlight_style"] = {"type": "box", "box_color": "0xFF0000"}
   rig = Rig(canvas, tmp_path, track)
   # groupe [Hello, brave] : « brave » apparaît à 1.7 s, « Hello » est déjà là depuis 1.0 s
-  _, group = metrics.line_layout("montserrat", rig.fontsize, ["Hello", "brave"])
+  _, group = metrics.line_layout("montserrat", rig.fontsize, ["Hello", "brave"])    # word_reveal : pas d'écart réservé
   rig.boxes = list(group) + [None]
   times = [1.7 - 0.01] + [1.7 + o for o in OFFSETS]
   frames = rig.frames("reveal", times)
@@ -248,3 +250,64 @@ def test_fading_lines_keep_their_geometry(tmp_path, canvas, mode):
   assert settled == ink(reference)
   partial = ink(early[1.03])
   assert partial is None or all(abs(a - b) <= 2 for a, b in zip(partial, settled)) or partial[2] - partial[0] <= settled[2] - settled[0]
+
+
+# ── Le mot grossi ne touche jamais ses voisins ──────────────────────────────
+
+RATIOS: list = []   # relevé des écarts mesurés (affiché avec -s)
+
+
+def _ink_edges(mask, span, margin):
+  """(bord gauche, bord droit) de l'encre blanche dans les colonnes `span` ± marge."""
+  left = max(0, int(span[0]) - margin)
+  box = mask.crop((left, 0, min(mask.width, int(span[1]) + margin), mask.height)).getbbox()
+  return (left + box[0], left + box[2]) if box else None
+
+
+@pytest.mark.parametrize("canvas", CANVASES)
+@pytest.mark.parametrize("scale", [1.08, 1.15, 1.25])
+def test_enlarged_word_never_touches_its_neighbours(tmp_path, canvas, scale):
+  """Frames réelles, pendant le pop ET après : entre l'encre du mot grossi (vert) et celle de
+  chaque voisin (blanc), il reste au moins ~un espace normal (mesuré sur la même ligne sans
+  grossissement), et jamais moins de quelques pixels."""
+  reference = Rig(canvas, tmp_path, {"mode": "active_word", "active_scale": 1.0, "animated": False, "highlight_color": "0x00FF00"})
+  rig = Rig(canvas, tmp_path, {"mode": "active_word", "active_scale": scale, "highlight_color": "0x00FF00"})
+  starts = (1.0, 1.7, 2.4)
+  ref_frames = {k: reference.frames(f"ref{k}", [starts[k] + 0.3])[round(starts[k] + 0.3, 2)] for k in range(3)}
+  times = [s + o for s in starts for o in (0.06, 0.09, 0.15, 0.3)]
+  frames = rig.frames(f"gap{scale}", times)
+  margin = 40
+  checked = 0
+  for k, start in enumerate(starts):
+    ref_ink, ref_mask = green(ref_frames[k]).getbbox(), white(ref_frames[k])
+    for offset in (0.06, 0.09, 0.15, 0.3):
+      if k == 0 and offset < 0.15:
+        continue                                                               # la ligne fond encore (120 ms) : texte pas encore blanc plein
+      image = frames[round(start + offset, 2)]
+      ink, mask = green(image).getbbox(), white(image)
+      assert ink, f"mot actif absent (tranche {k}, +{offset})"
+      for j in (k - 1, k + 1):
+        if not 0 <= j < 3:
+          continue
+        edges = _ink_edges(mask, rig.word_span(j), margin)
+        ref_edges = _ink_edges(ref_mask, reference.word_span(j), margin)
+        # espace d'encre à encre : à droite du mot actif (j > k) ou à sa gauche (j < k)
+        gap = edges[0] - ink[2] if j > k else ink[0] - edges[1]
+        normal = ref_edges[0] - ref_ink[2] if j > k else ref_ink[0] - ref_edges[1]
+        RATIOS.append((canvas["width"], scale, offset, gap, normal))
+        assert gap >= 3, f"le mot grossi touche « {NAMES[j]} » ({gap} px) : échelle {scale}, tranche {k}, +{offset}"
+        if offset >= 0.15:                                                     # pop terminé : taille finale
+          assert gap >= 0.8 * normal, f"espace réduit à {gap} px (normal : {normal} px), échelle {scale}, tranche {k}"
+        checked += 1
+  assert checked >= 12
+
+
+@pytest.mark.parametrize("canvas", CANVASES)
+@pytest.mark.parametrize("scale", [1.08, 1.15, 1.25])
+def test_widened_line_stays_inside_its_zone_and_centred(tmp_path, canvas, scale):
+  rig = Rig(canvas, tmp_path, {"mode": "active_word", "active_scale": scale, "highlight_color": "0x00FF00"})
+  image = rig.frames(f"zone{scale}", [2.0])[2.0]
+  ink = ImageChops.lighter(white(image), green(image)).getbbox()
+  zone_left, zone_right = ZONE["x"] * canvas["width"], (ZONE["x"] + ZONE["w"]) * canvas["width"]
+  assert ink[0] >= zone_left and ink[2] <= zone_right
+  assert abs((ink[0] + ink[2]) / 2 - rig.center_x) <= 6                             # la ligne élargie reste centrée

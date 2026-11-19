@@ -32,7 +32,7 @@ from .captions import TimedWord, split_lines
 from .fonts import font_family
 from .geometry import height_px, rect_px
 from .scene import Scene, SubtitleTrack
-from .subtitle_metrics import line_layout, vertical_extent
+from .subtitle_metrics import line_layout, reserved_gap, vertical_extent
 from .timing import clip_windows, display_windows
 
 # Une ligne reste affichée au plus ce temps après son dernier mot.
@@ -124,6 +124,17 @@ class _Geometry:
   fontsize: int      # px, tel qu'écrit dans le style ASS
   outline: int       # px
   scene: Scene
+  zone_width: int = 0  # px
+
+  def gap(self, shown: list[str]) -> float:
+    """Écart ajouté à chaque espace de la ligne : place du mot actif grossi
+    (active_word, active_scale > 1) ; 0 ailleurs."""
+    if self.track.mode != "active_word":
+      return 0.0
+    return reserved_gap(self.track.style.font, self.fontsize, shown, self.track.active_scale)
+
+  def layout(self, shown: list[str]):
+    return line_layout(self.track.style.font, self.fontsize, shown, self.gap(shown))
 
   def shown(self, word: TimedWord) -> str:
     text = _escape(word.text)
@@ -137,7 +148,7 @@ def _geometry(scene: Scene, track: SubtitleTrack) -> _Geometry:
   zone = rect_px(track.zone, scene.canvas)
   return _Geometry(
     track, zone.x + zone.w // 2, zone.y + zone.h // 2, height_px(track.style.size, scene.canvas),
-    height_px(track.style.border, scene.canvas), scene,
+    height_px(track.style.border, scene.canvas), scene, zone.w,
   )
 
 
@@ -218,6 +229,35 @@ def _karaoke_text(line: list[str], times: list[TimedWord], line_end: float) -> s
   return " ".join(parts)
 
 
+def _spaced(parts: list[str], gap: float) -> str:
+  """Mots joints par un espace, élargi de `gap` px (espacement de lettres appliqué
+  à l'espace seul : la mise en page est celle de subtitle_metrics.line_layout)."""
+  if gap <= 0:
+    return " ".join(parts)
+  return f"{{\\fsp{gap:.2f}}} {{\\fsp0}}".join(parts)
+
+
+def _fit_lines(lines: list[list[TimedWord]], geometry: _Geometry) -> list[list[TimedWord]]:
+  """active_word grossi : l'écart réservé élargit la ligne ; elle ne doit jamais
+  dépasser la zone -> coupée plus tôt (au plus de mots tenant dans la zone)."""
+  track = geometry.track
+  if track.mode != "active_word" or track.active_scale <= 1.0 or geometry.zone_width <= 0:
+    return lines
+  fitted: list[list[TimedWord]] = []
+  for line in lines:
+    current: list[TimedWord] = []
+    for word in line:
+      candidate = current + [word]
+      width, _ = geometry.layout([geometry.shown(w) for w in candidate])
+      if current and width > geometry.zone_width:
+        fitted.append(current)
+        current = [word]
+      else:
+        current = candidate
+    fitted.append(current)
+  return fitted
+
+
 def _hidden(text: str, geometry: _Geometry) -> str:
   """Mot rendu transparent SANS changer la mise en page (largeur conservée) ;
   l'alpha de l'ombre (BackColour) est restauré tel que le style l'a défini."""
@@ -236,7 +276,7 @@ def _plain_or_fill_events(line: list[TimedWord], start: float, end: float, offse
     text, style, fade = _karaoke_text(shown, line, end - offset), KARAOKE_STYLE, _fade(track, KARAOKE_FADE_MS)
   else:
     text, style, fade = " ".join(shown), TEXT_STYLE, _fade(track, PLAIN_FADE_MS)
-  total, _ = line_layout(track.style.font, geometry.fontsize, shown)
+  total, _ = geometry.layout(shown)
   events = _line_box_event(start, end, geometry, (-total / 2, total), fade)
   events.append(_dialogue(LAYER_TEXT, start, end, style, f"{_position(geometry, fade)}{text}"))
   return events
@@ -251,7 +291,8 @@ def _active_word_events(line: list[TimedWord], start: float, end: float, offset:
   dessous, est masqué. Sinon (statique, sans grossissement) : simple couleur inline."""
   track = geometry.track
   shown = [geometry.shown(w) for w in line]
-  total, boxes = line_layout(track.style.font, geometry.fontsize, shown)
+  total, boxes = geometry.layout(shown)
+  gap = geometry.gap(shown)
   highlight = track.highlight_style
   scale = track.active_scale
   overlay = track.animated or scale > 1.0
@@ -276,7 +317,7 @@ def _active_word_events(line: list[TimedWord], start: float, end: float, offset:
       parts[index] = _hidden(shown[index], geometry)
     elif highlight.type == "color":
       parts[index] = f"{{\\1c{active}&}}{shown[index]}{{\\1c{normal}&}}"
-    events.append(_dialogue(LAYER_TEXT, slice_start, slice_end, TEXT_STYLE, f"{_position(geometry, fade)}{' '.join(parts)}"))
+    events.append(_dialogue(LAYER_TEXT, slice_start, slice_end, TEXT_STYLE, f"{_position(geometry, fade)}{_spaced(parts, gap)}"))
     if overlay:
       center = int(round(geometry.center_x + box.left + box.width / 2))
       color = f"\\1c{active}&" if highlight.type == "color" else ""
@@ -304,7 +345,7 @@ def _word_reveal_events(line: list[TimedWord], start: float, end: float, offset:
     if group_end <= group_start:
       continue
     shown = [geometry.shown(w) for w in group]
-    total, boxes = line_layout(track.style.font, geometry.fontsize, shown)
+    total, boxes = geometry.layout(shown)
     events += _line_box_event(group_start, group_end, geometry, (-total / 2, total), "")
     for index, word in enumerate(group):
       word_start = max(offset + word.start, group_start)
@@ -326,7 +367,7 @@ def _word_reveal_events(line: list[TimedWord], start: float, end: float, offset:
 
 def _clip_events(captions: ClipCaptions, geometry: _Geometry, offset: float, window: tuple[float, float]) -> list[str]:
   track = geometry.track
-  lines = split_lines(list(captions.words), track.max_words_per_line)
+  lines = _fit_lines(split_lines(list(captions.words), track.max_words_per_line), geometry)
   events: list[str] = []
   for index, line in enumerate(lines):
     start = offset + line[0].start

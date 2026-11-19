@@ -99,7 +99,7 @@ Tout objet refuse les champs inconnus (`"Champ inconnu."`).
   "uppercase": false,                    // tout en majuscules
   "words_per_group": 1,                  // 1..5, word_reveal seulement
   "animated": true,                      // animation intégrée du mode ; false = totalement statique
-  "active_scale": 1.1,                   // active_word : mot actif grossi autour de son centre, 1.0..1.25
+  "active_scale": 1.08,                  // active_word : mot actif grossi autour de son centre, 1.0..1.25
   "shadow": null,                        // { "color", "opacity", "offset" } ou null
   "line_box": null                       // { "color", "opacity", "radius", "padding" } ou null
 }
@@ -133,7 +133,21 @@ couche séparée, au-dessus de la ligne, à sa position mesurée ; son original,
 dessous, est rendu transparent (sa place est conservée) : **aucun mot voisin ne
 bouge** et la pastille, dimensionnée et centrée sur le mot grossi, reste alignée
 pendant tout le pop. `active_scale: 1` + `animated: false` = couleur inline, sans
-couche supplémentaire. Vérifié sur de vrais rendus libass, frames extraites
+couche supplémentaire.
+
+**Place réservée au mot grossi** (`active_word`, `active_scale` > 1). Un mot
+grossi déborde de (`active_scale` − 1) × sa largeur, pour moitié de chaque côté.
+Pour qu'il laisse toujours au moins **un espace normal** à ses voisins, chaque
+espace de la ligne est élargi de `(active_scale − 1) × largeur du mot le plus
+large de la ligne / 2` (largeurs mesurées, voir « Pastille »). Cet écart est
+appliqué à la ligne de base (espacement de lettres sur l'espace seul), à la
+couche du mot actif, au fond de ligne et à la pastille : tous partagent la même
+mise en page, donc **la ligne reste immobile**. Une ligne élargie ne dépasse
+jamais la zone : le découpage en lignes en tient compte (une ligne trop large est
+coupée plus tôt). Les autres modes ne grossissent aucun mot : aucun écart. Vérifié
+sur de vrais rendus libass à 1,08, 1,15 et 1,25, pendant le pop et après (portrait
+et paysage) : l'espace final entre le mot grossi et chaque voisin vaut 0,93 à 1,00 ×
+l'espace normal, et jamais moins de 3 px. Vérifié sur de vrais rendus libass, frames extraites
 pendant les animations et les transitions (portrait et paysage) : voisins
 identiques au pixel près, pastille à ±3 px du centre du mot.
 
@@ -168,7 +182,7 @@ fusion au-delà d'une pause de 0,6 s, ni quand ce n'est pas un groupe de millier
 | `uppercase` | booléen | `false` | majuscules (tous les modes, avant la mesure) |
 | `words_per_group` | entier `1..5` | `1` | `word_reveal` uniquement (refusé ailleurs s'il ≠ 1) |
 | `animated` | booléen | `true` | animation intégrée du mode (voir ci-dessus) ; `false` : statique |
-| `active_scale` | `[1.0, 1.25]` | `1.1` | `active_word` : grossissement du mot actif (1 = aucun) ; ignoré dans les autres modes |
+| `active_scale` | `[1.0, 1.25]` | `1.08` | `active_word` : grossissement du mot actif (1 = aucun) ; place réservée automatiquement (voir ci-dessous) ; ignoré dans les autres modes |
 | `shadow` | `null` ou objet | `null` | ombre portée du texte |
 | `shadow.color` / `.opacity` / `.offset` | couleur / `[0, 1]` / `[0, 0.02]` | `0x000000` / `0.6` / `0.003` | |
 | `line_box` | `null` ou objet | `null` | fond derrière toute la ligne (lisibilité sur vidéo claire), tous les modes |
