@@ -155,7 +155,7 @@ clip de la timeline (c'est ce que fait le preset `top`).
   "slots": [                             // 1 ou 2 couches, superposées dans l'ordre
     {
       "shape": "16:9",                   // 16:9 | 4:5 | 1:1 | 9:16 : ratio du recadrage
-      "dest": { "x": 0, "y": 0.5, "w": 1, "h": 0.364583 },   // zone du canevas (ratio libre)
+      "dest": { "x": 0, "y": 0.5, "w": 1, "h": 0.316406 },   // zone du canevas, AU RATIO de shape (en pixels du canevas)
       "crop": { "x": 0, "y": 0, "w": 1, "h": 1 }             // zone de la source, au ratio de shape
     }
   ],
@@ -166,12 +166,20 @@ clip de la timeline (c'est ce que fait le preset `top`).
 }
 ```
 
-- **Couche** : la zone `crop` de la source est mise à l'échelle pour
-  **couvrir** `dest` (comme `object-fit: cover`), l'excédent centré est rogné.
-- **Cohérence crop/forme** : `crop.w × ratio_source / crop.h` doit valoir le
-  ratio de `shape` (±2 %). Avant téléchargement, la source est supposée 16:9 ;
-  au rendu, si la vraie source a un autre ratio, le crop est corrigé (centre
-  conservé) et un **avertissement** est renvoyé.
+- **Couche** : la zone `crop` de la source est mise à l'échelle pour remplir
+  `dest`, sans déformation. Comme `dest` a le ratio de `shape` (règle
+  ci-dessous), rien n'est rogné : la vidéo occupe exactement `dest` et le fond
+  (flou ou couleur) reste visible autour.
+- **Cohérence dest/forme** : `dest`, converti en pixels du canevas
+  (`w × largeur` / `h × hauteur`), doit avoir le ratio de `shape` (±1 %). Sinon
+  `422 SCENE_INVALID` au chemin `timeline[i].slots[j].dest`, avec la correction
+  proposée. Exemple : un 16:9 pleine largeur sur un canevas 1080×1920 fait
+  `w = 1`, `h = 0.316406` ; le centrer verticalement donne `y = 0.341797`.
+  Pour 4:5 : `w = 1`, `h = 0.703125` ; pour 1:1 : `h = 0.5625`.
+- **Cohérence crop/forme** : `crop.w × ratio_source / crop.h` (le crop en pixels
+  de la source) doit valoir le ratio de `shape` (±1 %). Avant téléchargement, la
+  source est supposée 16:9 ; au rendu, si la vraie source a un autre ratio, le
+  crop est corrigé (centre conservé) et un **avertissement** est renvoyé.
 - **Agrandissement** : au-delà de ×2 pour une couche, avertissement (pas d'erreur).
 - **Fondu** (`fade`) : le clip chevauche le précédent pendant `duration`
   (fondu enchaîné image + son). Interdit sur le premier clip, et doit être
@@ -229,13 +237,13 @@ dernier clip).
 
 | id | Canevas | Contenu |
 |---|---|---|
-| `top` | portrait | preset Top : en-tête (titre 80 px + sous-titre 36 px), liste des rangs au-dessus de la vidéo (bande 1080×700 à y=960), fond flou |
-| `classic` | portrait | preset Classic : en-tête, titre du clip (`{{title}}`, fondu) au-dessus de la vidéo (y=780) |
-| `minimal` | portrait | preset Minimal : vidéo centrée (y=610), titre du clip juste au-dessus |
-| `expanded` | portrait | preset Expanded : vidéo agrandie (y=250, h=1420), titre centré dans la bande du haut |
+| `top` | portrait | preset Top : en-tête (titre 80 px + sous-titre 36 px), liste des rangs au-dessus de la vidéo (16:9, 1080×608 à y=960), fond flou |
+| `classic` | portrait | preset Classic : en-tête, titre du clip (`{{title}}`, fondu) au-dessus de la vidéo (16:9, 1080×608 à y=780) |
+| `minimal` | portrait | preset Minimal : vidéo 16:9 (1080×608 à y=610), titre du clip juste au-dessus |
+| `expanded` | portrait | preset Expanded : vidéo agrandie en 4:5 (1080×1350 à y=250), titre centré dans la bande du haut |
 | `clipper_video` | portrait | short clipper : vidéo seule plein cadre (9:16 par défaut, forme modifiable par clip), accroche `{{title}}` 3 s, sous-titres karaoké |
-| `clipper_cam_game` | portrait | cam (16:9) en haut sur 1/3, jeu (4:5) en bas sur 2/3, sous-titres à la jonction, fond noir |
-| `clipper_split` | portrait | deux couches 1:1 (haut/bas, 50/50), sous-titres au centre |
+| `clipper_cam_game` | portrait | cam (16:9, 1080×608) en haut, jeu (4:5, 1050×1312) en dessous dans la hauteur restante, sous-titres à la jonction, fond noir |
+| `clipper_split` | portrait | deux carrés 1:1 de 960 px (haut/bas), sous-titres au centre |
 | `landscape_simple` | paysage | vidéo 16:9 plein cadre + titre du clip 4 s en haut à gauche (slide-left) |
 
 Les presets actuels sont des points de départ provisoires : ils seront
@@ -265,7 +273,7 @@ correspond au rendu final.
    police + 2 × contour + 4 px ; le texte y est centré verticalement. `y` est
    le **haut** de cette boîte. Retour à la ligne par mots quand la ligne
    dépasse `w` ; lignes alignées selon `align`.
-5. **Couches** : `object-fit: cover` du rectangle `crop` dans `dest`.
+5. **Couches** : le rectangle `crop` remplit `dest` (même ratio, validé : pas de rognage ni de déformation).
 6. **Fond flou** : image du clip réduite ×4, flou boîte (rayon 6, 2 passes),
    agrandie au canevas, luminosité × 0,3.
 7. **Sous-titres** (ASS/libass, absents de l'aperçu serveur) : lignes centrées
@@ -438,7 +446,7 @@ La cam est recadrée en haut à droite de la source (16:9), le jeu au centre (4:
             "x": 0.0,
             "y": 0.0,
             "w": 1.0,
-            "h": 0.333333
+            "h": 0.316667
           },
           "crop": {
             "x": 0.72,
@@ -450,10 +458,10 @@ La cam est recadrée en haut à droite de la source (16:9), le jeu au centre (4:
         {
           "shape": "4:5",
           "dest": {
-            "x": 0.0,
-            "y": 0.333333,
-            "w": 1.0,
-            "h": 0.666667
+            "x": 0.013889,
+            "y": 0.316667,
+            "w": 0.972222,
+            "h": 0.683333
           },
           "crop": {
             "x": 0.275,
@@ -670,7 +678,7 @@ La timeline va du rang 5 au rang 1 ; l'item « 1 » (en haut) est lié au dernie
             "x": 0.0,
             "y": 0.5,
             "w": 1.0,
-            "h": 0.364583
+            "h": 0.316406
           },
           "crop": {
             "x": 0.0,
@@ -701,7 +709,7 @@ La timeline va du rang 5 au rang 1 ; l'item « 1 » (en haut) est lié au dernie
             "x": 0.0,
             "y": 0.5,
             "w": 1.0,
-            "h": 0.364583
+            "h": 0.316406
           },
           "crop": {
             "x": 0.0,
@@ -732,7 +740,7 @@ La timeline va du rang 5 au rang 1 ; l'item « 1 » (en haut) est lié au dernie
             "x": 0.0,
             "y": 0.5,
             "w": 1.0,
-            "h": 0.364583
+            "h": 0.316406
           },
           "crop": {
             "x": 0.0,
@@ -763,7 +771,7 @@ La timeline va du rang 5 au rang 1 ; l'item « 1 » (en haut) est lié au dernie
             "x": 0.0,
             "y": 0.5,
             "w": 1.0,
-            "h": 0.364583
+            "h": 0.316406
           },
           "crop": {
             "x": 0.0,
@@ -794,7 +802,7 @@ La timeline va du rang 5 au rang 1 ; l'item « 1 » (en haut) est lié au dernie
             "x": 0.0,
             "y": 0.5,
             "w": 1.0,
-            "h": 0.364583
+            "h": 0.316406
           },
           "crop": {
             "x": 0.0,
@@ -898,7 +906,7 @@ La timeline va du rang 5 au rang 1 ; l'item « 1 » (en haut) est lié au dernie
             "x": 0.0,
             "y": 0.40625,
             "w": 1.0,
-            "h": 0.364583
+            "h": 0.316406
           },
           "crop": {
             "x": 0.0,
@@ -955,7 +963,7 @@ La timeline va du rang 5 au rang 1 ; l'item « 1 » (en haut) est lié au dernie
             "x": 0.0,
             "y": 0.40625,
             "w": 1.0,
-            "h": 0.364583
+            "h": 0.316406
           },
           "crop": {
             "x": 0.0,
@@ -1012,7 +1020,7 @@ La timeline va du rang 5 au rang 1 ; l'item « 1 » (en haut) est lié au dernie
             "x": 0.0,
             "y": 0.40625,
             "w": 1.0,
-            "h": 0.364583
+            "h": 0.316406
           },
           "crop": {
             "x": 0.0,
@@ -1144,7 +1152,7 @@ Seuls les `transition_in` des clips 2 et 3 changent ; la vidéo dure 18 − 2 ×
             "x": 0.0,
             "y": 0.40625,
             "w": 1.0,
-            "h": 0.364583
+            "h": 0.316406
           },
           "crop": {
             "x": 0.0,
@@ -1201,7 +1209,7 @@ Seuls les `transition_in` des clips 2 et 3 changent ; la vidéo dure 18 − 2 ×
             "x": 0.0,
             "y": 0.40625,
             "w": 1.0,
-            "h": 0.364583
+            "h": 0.316406
           },
           "crop": {
             "x": 0.0,
@@ -1261,7 +1269,7 @@ Seuls les `transition_in` des clips 2 et 3 changent ; la vidéo dure 18 − 2 ×
             "x": 0.0,
             "y": 0.40625,
             "w": 1.0,
-            "h": 0.364583
+            "h": 0.316406
           },
           "crop": {
             "x": 0.0,

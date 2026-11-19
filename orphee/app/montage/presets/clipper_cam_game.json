@@ -1,7 +1,7 @@
 {
   "id": "clipper_cam_game",
   "name": "Cam + jeu",
-  "description": "Short clipper : la cam (16:9) en haut sur 1/3, le jeu (4:5) en bas sur 2/3, sous-titres à la jonction.",
+  "description": "Short clipper : la cam (16:9, pleine largeur) en haut, le jeu (4:5) en dessous dans la hauteur restante, sous-titres à la jonction.",
   "category": "clipper",
   "template": {
     "version": 1,
@@ -20,7 +20,7 @@
         "language": "fr",
         "zone": {
           "x": 0.05,
-          "y": 0.27,
+          "y": 0.256667,
           "w": 0.9,
           "h": 0.12
         },
@@ -46,7 +46,7 @@
             "x": 0.0,
             "y": 0.0,
             "w": 1.0,
-            "h": 0.333333
+            "h": 0.316667
           },
           "crop": {
             "x": 0.0,
@@ -58,10 +58,10 @@
         {
           "shape": "4:5",
           "dest": {
-            "x": 0.0,
-            "y": 0.333333,
-            "w": 1.0,
-            "h": 0.666667
+            "x": 0.013889,
+            "y": 0.316667,
+            "w": 0.972222,
+            "h": 0.683333
           },
           "crop": {
             "x": 0.275,

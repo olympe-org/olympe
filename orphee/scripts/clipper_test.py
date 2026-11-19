@@ -473,7 +473,7 @@ async def _stream_and_report(client: httpx.AsyncClient, source_id: str, source_u
     sys.exit(1)
 
   _print_contents(final_payload, source_url)
-  _print_cost(final_payload)
+  await _print_cost(final_payload)
   _print_timing(final_payload, elapsed_total)
   return final_payload
 
@@ -549,7 +549,7 @@ def _print_contents(payload: dict, source_url: str | None) -> None:
       _print_moment(i, m, source_url)
 
 
-def _print_cost(payload: dict) -> None:
+async def _print_cost(payload: dict) -> None:
   print_header("Coût de l'analyse")
   used = payload.get("audio_language_used")
   if used or payload.get("audio_language_requested"):
@@ -561,7 +561,7 @@ def _print_cost(payload: dict) -> None:
   thinking_tokens = payload.get("gemini_thinking_tokens") or 0
   whisper_minutes = payload.get("transcribe_minutes") or 0
 
-  input_price, output_price = gemini_prices_per_million()
+  input_price, output_price = await gemini_prices_per_million()
   input_cost = input_tokens / 1_000_000 * input_price
   output_cost = output_tokens / 1_000_000 * output_price
   thinking_cost = thinking_tokens / 1_000_000 * output_price  # tarif de sortie, voir pricing.py
@@ -587,10 +587,10 @@ def _print_cost(payload: dict) -> None:
   v_out = payload.get("verify_output_tokens")
   v_think = payload.get("verify_thinking_tokens")
   if v_in is not None:
-    v_input_price, v_output_price = gemini_verify_prices_per_million()
+    v_input_price, v_output_price = await gemini_verify_prices_per_million()
     v_cost = payload.get("verify_cost_estimate")
     if v_cost is None:
-      v_cost = estimate_verify_cost(v_in or 0, v_out or 0, v_think or 0)
+      v_cost = await estimate_verify_cost(v_in or 0, v_out or 0, v_think or 0)
     print(f"\nCoût de l'étape verify (à part, tarifs {v_input_price}$/M entrée, {v_output_price}$/M sortie) :")
     print(f"  Tokens entrée/sortie/réflexion : {v_in}/{v_out}/{v_think}   ->  {v_cost:.5f} $")
 

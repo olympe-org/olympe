@@ -1,7 +1,7 @@
 {
   "id": "minimal",
   "name": "Minimal",
-  "description": "Vidéo centrée, titre de chaque clip juste au-dessus (thème historique Minimal).",
+  "description": "Vidéo centrée, titre de chaque clip juste au-dessus.",
   "category": "classic",
   "template": {
     "version": 1,
@@ -24,7 +24,7 @@
             "x": 0.0,
             "y": 0.317708,
             "w": 1.0,
-            "h": 0.364583
+            "h": 0.316406
           },
           "crop": {
             "x": 0.0,

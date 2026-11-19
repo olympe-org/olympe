@@ -14,7 +14,7 @@ from app.montage.limits import SceneLimits
 from app.services import budget
 
 import montage_store_fake
-from montage_fixtures import clip, scene, subtitle_track
+from montage_fixtures import clip, scene, slot, subtitle_track
 
 USER = {"id": "u1", "is_admin": False, "username": "u"}
 OTHER = {"id": "u2", "is_admin": False, "username": "o"}
@@ -100,6 +100,46 @@ def test_invalid_scene_is_rejected_before_any_write(env):
   response = client.post("/montage/renders", json={"scene": scene(clips=[clip(5, 1)])})
   assert response.status_code == 422 and response.json()["detail"]["code"] == "SCENE_INVALID"
   assert store.renders == {} and state["enqueued"] == []
+
+
+def _wrong_ratio_scene():
+  """Forme 16:9 mais zone = tout le canevas 9:16 (le moteur rognerait au centre)."""
+  return scene(clips=[clip(10, 20, source_type="moment", slots=[{**slot("16:9"), "dest": {"x": 0, "y": 0, "w": 1, "h": 1}}])])
+
+
+def test_launch_refuses_a_layer_whose_zone_does_not_have_the_shape_ratio(env):
+  store, state, client = env
+  response = client.post("/montage/renders", json={"scene": _wrong_ratio_scene()})
+  assert response.status_code == 422
+  detail = response.json()["detail"]
+  assert detail["code"] == "SCENE_INVALID"
+  assert detail["errors"][0]["path"] == "timeline[0].slots[0].dest"
+  assert "ratio de la forme 16:9" in detail["errors"][0]["message"]
+  assert store.renders == {} and store.scenes == {} and state["enqueued"] == []  # rien n'est écrit ni mis en file
+
+
+def test_batch_refuses_everything_when_one_extract_has_a_wrong_zone(env):
+  store, state, client = env
+  items = [{"moment_id": MOMENT_ID, "scene": _moment_scene()}, {"moment_id": MOMENT_ID, "scene": _wrong_ratio_scene()}]
+  response = client.post("/montage/batches", json={"source_id": SOURCE_ID, "items": items})
+  assert response.status_code == 422
+  [item] = response.json()["detail"]["items"]
+  assert item["index"] == 1 and item["errors"][0]["path"] == "timeline[0].slots[0].dest"
+  assert store.renders == {} and state["enqueued"] == []
+
+
+def test_retry_with_a_wrong_zone_is_refused_and_keeps_the_old_render(env):
+  store, state, client = env
+  first = client.post("/montage/renders", json={"scene": _moment_scene()}).json()
+  store.renders[first["id"]]["status"] = "failed"
+  response = client.post(f"/montage/renders/{first['id']}/retry", json={"scene": _wrong_ratio_scene()})
+  assert response.status_code == 422 and len(store.renders) == 1 and len(state["enqueued"]) == 1
+
+
+def test_user_preset_with_a_wrong_zone_is_refused(env):
+  store, _, client = env
+  response = client.post("/montage/user-presets", json={"name": "x", "scene": _wrong_ratio_scene()})
+  assert response.status_code == 422 and store.presets == {}
 
 
 def test_someone_elses_moment_is_refused(env):

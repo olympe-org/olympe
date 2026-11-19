@@ -11,7 +11,7 @@ from app.main import app
 from app.montage import limits as limits_module
 from app.montage.limits import SceneLimits
 
-from montage_fixtures import clip, scene
+from montage_fixtures import clip, scene, slot
 
 USER = {"id": "u1", "is_admin": False, "username": "u"}
 ADMIN = {"id": "a1", "is_admin": True, "username": "a"}
@@ -73,6 +73,23 @@ def test_validate_returns_catalogue_formatted_errors(client):
   _assert_no_cost_or_tokens(detail)
 
 
+def test_validate_refuses_a_layer_whose_zone_does_not_have_the_shape_ratio(client):
+  """16:9 dans tout le canevas 9:16 : le moteur rognerait au centre, la forme serait ignorée."""
+  full_canvas = {**slot("16:9"), "dest": {"x": 0, "y": 0, "w": 1, "h": 1}}
+  response = client.post("/montage/validate", json=scene(clips=[clip(slots=[full_canvas])]))
+  assert response.status_code == 422
+  detail = response.json()["detail"]
+  assert detail["code"] == "SCENE_INVALID"
+  [error] = detail["errors"]
+  assert error["path"] == "timeline[0].slots[0].dest"
+  assert error["message"].startswith("La zone n'a pas le ratio de la forme 16:9")
+  assert "h = 0.316406 avec w = 1" in error["message"]
+
+
+def test_validate_accepts_the_corrected_zone(client):
+  assert client.post("/montage/validate", json=scene(clips=[clip(slots=[slot("16:9")])])).status_code == 200
+
+
 def test_limits_loader_reads_admin_overrides(monkeypatch):
   async def fake_get_effective(key, fallback, as_of=None):
     return 3 if key == "montage_max_clips" else fallback
@@ -96,6 +113,13 @@ def test_preview_with_invalid_scene_is_rejected(client):
   response = client.post("/montage/preview", json={"scene": scene(clips=[]), "at": 0})
   assert response.status_code == 422
   assert response.json()["detail"]["code"] == "SCENE_INVALID"
+
+
+def test_preview_refuses_a_layer_whose_zone_does_not_have_the_shape_ratio(client):
+  wrong = {**slot("16:9"), "dest": {"x": 0, "y": 0, "w": 1, "h": 1}}
+  response = client.post("/montage/preview", json={"scene": scene(clips=[clip(0, 2, slots=[wrong])]), "at": 0})
+  assert response.status_code == 422
+  assert response.json()["detail"]["errors"][0]["path"] == "timeline[0].slots[0].dest"
 
 
 def test_preview_of_someone_elses_moment_is_refused(client, monkeypatch):

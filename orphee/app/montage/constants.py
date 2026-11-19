@@ -11,8 +11,10 @@ SHAPE_RATIOS: dict[str, float] = {"16:9": 16 / 9, "4:5": 4 / 5, "1:1": 1.0, "9:1
 # Ratio largeur/hauteur supposé d'une source quand il n'est pas encore connu
 # (validation avant téléchargement) — le rendu revérifie sur la vraie source.
 DEFAULT_SOURCE_ASPECT = 16 / 9
-# Écart relatif toléré entre le ratio d'un crop et celui de sa forme.
-CROP_ASPECT_TOLERANCE = 0.02
+# Écart relatif toléré entre le ratio de la forme d'une couche et celui de son
+# crop (en pixels de la source) ET celui de sa dest (en pixels du canevas).
+CROP_ASPECT_TOLERANCE = 0.01
+DEST_ASPECT_TOLERANCE = 0.01
 # Au-delà de cet agrandissement d'une couche, un avertissement est renvoyé.
 UPSCALE_WARNING_FACTOR = 2.0
 

@@ -16,7 +16,7 @@ from app.montage.scene import MomentSource, UrlSource
 from app.montage.validation import parse_scene
 from app.montage.variables import ClipVariables
 
-from montage_fixtures import CROP_916, LANDSCAPE, clip, ranked_list, scene, subtitle_track, text
+from montage_fixtures import CAM_SLOT, CROP_916, GAME_SLOT, LANDSCAPE, clip, ranked_list, scene, subtitle_track, text
 
 SNAPSHOT_DIR = os.path.join(os.path.dirname(__file__), "snapshots", "montage")
 MEDIA = ClipMedia(path="/media/clip.mp4", width=1920, height=1080)
@@ -57,8 +57,7 @@ CASES = {
   "blur_background_single_slot": lambda: _command(scene()),
   "color_background": lambda: _command(scene(background={"type": "color", "color": "0x112233"})),
   "two_slots": lambda: _command(scene(clips=[clip(slots=[
-    {"shape": "16:9", "dest": {"x": 0, "y": 0, "w": 1, "h": 0.333333}, "crop": {"x": 0, "y": 0, "w": 0.25, "h": 0.25}},
-    {"shape": "4:5", "dest": {"x": 0, "y": 0.333333, "w": 1, "h": 0.666667}, "crop": {"x": 0.275, "y": 0, "w": 0.45, "h": 1}},
+    CAM_SLOT, GAME_SLOT,
   ])])),
   "text_animations": lambda: _command(scene(texts=[
     text("none", "Aucune"), text("fade", "Fondu", animation={"type": "fade"}, dest={"x": 0.1, "y": 0.2, "w": 0.8, "align": "left"}),

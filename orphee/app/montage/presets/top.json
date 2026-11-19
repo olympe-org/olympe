@@ -1,7 +1,7 @@
 {
   "id": "top",
   "name": "Top",
-  "description": "Classement : liste des rangs au-dessus de la vidéo, révélés au fil des clips (thème historique Top). La timeline va du dernier rang au premier.",
+  "description": "Classement : liste des rangs au-dessus de la vidéo, révélés au fil des clips. La timeline va du dernier rang au premier.",
   "category": "classic",
   "template": {
     "version": 1,
@@ -108,7 +108,7 @@
             "x": 0.0,
             "y": 0.5,
             "w": 1.0,
-            "h": 0.364583
+            "h": 0.316406
           },
           "crop": {
             "x": 0.0,

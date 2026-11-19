@@ -15,7 +15,7 @@ from app.montage.validation import parse_scene
 from app.montage.variables import ClipVariables
 from app.services.clipper_errors import ClipperError
 
-from montage_fixtures import clip, ranked_list, scene, text
+from montage_fixtures import CAM_SLOT, clip, ranked_list, scene, text
 
 MEDIA = ClipMedia(path="/m.mp4", width=1920, height=1080)
 
@@ -47,9 +47,8 @@ def test_cover_scale():
 # ── Avertissements du plan ──────────────────────────────────────────────────
 
 def test_upscale_beyond_2x_is_a_warning_not_an_error():
-  slot = {"shape": "16:9", "dest": {"x": 0, "y": 0, "w": 1, "h": 0.333333}, "crop": {"x": 0, "y": 0, "w": 0.25, "h": 0.25}}
-  plan = _plan(scene(clips=[clip(slots=[slot])]))
-  assert any("agrandissement x2.4" in w and w.startswith("timeline[0].slots[0]") for w in plan.warnings)
+  plan = _plan(scene(clips=[clip(slots=[CAM_SLOT])]))
+  assert any("agrandissement x2.3" in w and w.startswith("timeline[0].slots[0]") for w in plan.warnings)
 
 
 def test_crop_is_adjusted_to_the_real_source_aspect_with_a_warning():

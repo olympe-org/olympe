@@ -1,7 +1,7 @@
 {
   "id": "expanded",
   "name": "Expanded",
-  "description": "Vidéo agrandie, titre de chaque clip centré dans la bande du haut (thème historique Expanded).",
+  "description": "Vidéo agrandie, titre de chaque clip centré dans la bande du haut.",
   "category": "classic",
   "template": {
     "version": 1,
@@ -19,17 +19,17 @@
     "clip_template": {
       "slots": [
         {
-          "shape": "16:9",
+          "shape": "4:5",
           "dest": {
             "x": 0.0,
             "y": 0.130208,
             "w": 1.0,
-            "h": 0.739583
+            "h": 0.703125
           },
           "crop": {
-            "x": 0.0,
+            "x": 0.275,
             "y": 0.0,
-            "w": 1.0,
+            "w": 0.45,
             "h": 1.0
           }
         }

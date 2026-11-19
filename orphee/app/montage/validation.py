@@ -8,12 +8,12 @@ from typing import Iterator, Optional
 
 from pydantic import ValidationError
 
-from .constants import CROP_ASPECT_TOLERANCE, DEFAULT_SOURCE_ASPECT, SHAPE_RATIOS
+from .constants import CROP_ASPECT_TOLERANCE, DEFAULT_SOURCE_ASPECT, DEST_ASPECT_TOLERANCE, SHAPE_RATIOS
 from .errors import SceneIssue, SceneValidationError
 from .fonts import FONTS
 from .limits import SceneLimits
 from .pydantic_errors import issues_from_validation_error
-from .scene import Clip, RankedList, Rect, Scene, TextDest, TextElement, UrlSource
+from .scene import Canvas, Clip, RankedList, Rect, Scene, TextDest, TextElement, UrlSource
 from .timing import clip_duration, total_duration, transition_seconds
 from .variables import literal_length, unknown_variables
 
@@ -105,12 +105,41 @@ def _check_font(path: str, font: str) -> list[SceneIssue]:
   return []
 
 
-def _check_crop(path: str, shape: str, crop: Rect, source_aspect: float) -> list[SceneIssue]:
+def _check_crop(path: str, shape: str, crop: Rect, source_aspect: float, source_known: bool) -> list[SceneIssue]:
+  """Le recadrage, converti en pixels de la source, doit avoir le ratio de la
+  forme. Ratio réel de la source connu : vérifié dessus ; sinon on suppose
+  une source 16:9 (le rendu revérifie sur la vraie source)."""
   crop_ratio = (crop.w * source_aspect) / crop.h
   expected = SHAPE_RATIOS[shape]
   if abs(crop_ratio - expected) / expected > CROP_ASPECT_TOLERANCE:
-    return [SceneIssue(path, f"Le recadrage n'a pas le ratio de la forme {shape} (ratio obtenu {crop_ratio:.3f}).")]
+    basis = f"source de ratio {source_aspect:.3f}" if source_known else "source supposée 16:9"
+    return [SceneIssue(
+      path, f"Le recadrage n'a pas le ratio de la forme {shape} : {crop_ratio:.3f} en pixels de la source "
+            f"({basis}), attendu {expected:.3f}.",
+    )]
   return []
+
+
+def _check_dest(path: str, shape: str, dest: Rect, canvas: Canvas) -> list[SceneIssue]:
+  """La zone d'affichage, convertie en pixels du canevas, doit avoir le ratio
+  de la forme : sinon le moteur remplit la zone (object-fit: cover) et rogne
+  silencieusement ce que le recadrage avait choisi."""
+  width_px, height_px = dest.w * canvas.width, dest.h * canvas.height
+  ratio, expected = width_px / height_px, SHAPE_RATIOS[shape]
+  if abs(ratio - expected) / expected <= DEST_ASPECT_TOLERANCE:
+    return []
+  fixes = []
+  height_for_width = dest.w * canvas.width / expected / canvas.height
+  width_for_height = dest.h * canvas.height * expected / canvas.width
+  if height_for_width <= 1 + _EPSILON:
+    fixes.append(f"h = {height_for_width:.6f} avec w = {dest.w:g}")
+  if width_for_height <= 1 + _EPSILON:
+    fixes.append(f"w = {width_for_height:.6f} avec h = {dest.h:g}")
+  hint = f" Pour la corriger : {' ou '.join(fixes)}." if fixes else ""
+  return [SceneIssue(
+    path, f"La zone n'a pas le ratio de la forme {shape} : {width_px:.0f}×{height_px:.0f} px sur le canevas "
+          f"(ratio {ratio:.3f}), attendu {expected:.3f}.{hint}",
+  )]
 
 
 # ── Textes ──────────────────────────────────────────────────────────────────
@@ -175,7 +204,10 @@ def _check_clip(
     slot_path = f"{path}.slots[{slot_index}]"
     yield from _check_rect(f"{slot_path}.dest", slot.dest)
     yield from _check_rect(f"{slot_path}.crop", slot.crop)
-    yield from _check_crop(f"{slot_path}.crop", slot.shape, slot.crop, source_aspect or DEFAULT_SOURCE_ASPECT)
+    yield from _check_dest(f"{slot_path}.dest", slot.shape, slot.dest, scene.canvas)
+    yield from _check_crop(
+      f"{slot_path}.crop", slot.shape, slot.crop, source_aspect or DEFAULT_SOURCE_ASPECT, source_aspect is not None,
+    )
   if len(clip.texts) > limits.max_clip_texts:
     yield SceneIssue(f"{path}.texts", f"Trop de textes pour ce clip ({len(clip.texts)}, maximum {limits.max_clip_texts}).")
   yield from _check_texts(f"{path}.texts", clip.texts, limits, clip=clip)
