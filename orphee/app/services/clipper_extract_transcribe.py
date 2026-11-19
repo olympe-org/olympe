@@ -64,16 +64,23 @@ async def transcribe_extract(
   original_language = moment.get("audio_language_used")
   start_abs = float(start if start is not None else moment["start_seconds"])
   end_abs = float(end if end is not None else moment["end_seconds"])
+  # Clé de cache : les colonnes start/end_seconds sont des NUMERIC(.., 3). Une
+  # borne à plus de 3 décimales (ex. 849.017233, bornes d'une scène) est stockée
+  # arrondie et la recherche par égalité exacte ne la retrouvait JAMAIS -> cache
+  # toujours raté, Whisper refacturé à chaque tentative. La clé est donc la
+  # milliseconde ; l'audio et les décalages de mots gardent les bornes EXACTES
+  # (sinon le 1er mot passerait sous le début du clip et serait filtré).
+  key_start, key_end = round(start_abs, 3), round(end_abs, 3)
   requested_start = float(moment["requested_start_seconds"] or 0.0)
   file_start = start_abs - requested_start
   file_end = end_abs - requested_start
 
-  existing = await clipper_store.db_get_extract_transcript(moment_id, start_abs, end_abs, _ORIGINAL_LANGUAGE, TRANSCRIBE_MODEL)
+  existing = await clipper_store.db_get_extract_transcript(moment_id, key_start, key_end, _ORIGINAL_LANGUAGE, TRANSCRIBE_MODEL)
   if existing is not None and existing["status"] == "done":
     return existing  # brief : jamais retranscrit avec la même config
 
   record_id = existing["id"] if existing is not None else await clipper_store.db_create_extract_transcript_pending(
-    moment_id, start_abs, end_abs, _ORIGINAL_LANGUAGE, TRANSCRIBE_MODEL,
+    moment_id, key_start, key_end, _ORIGINAL_LANGUAGE, TRANSCRIBE_MODEL,
   )
 
   source_file = _pick_local_source_file(moment)
@@ -128,4 +135,12 @@ async def transcribe_extract(
   # plafonds budgétaires au même titre que la détection/le verify.
   await clipper_store.db_log_global_cost("whisper_extract", cost_estimate)
 
-  return await clipper_store.db_get_extract_transcript(moment_id, start_abs, end_abs, _ORIGINAL_LANGUAGE, TRANSCRIBE_MODEL)
+  record = await clipper_store.db_get_extract_transcript(moment_id, key_start, key_end, _ORIGINAL_LANGUAGE, TRANSCRIBE_MODEL)
+  if record is not None:
+    return record
+  # Relecture vide (ne doit plus arriver) : la transcription vient d'être écrite
+  # et payée, on renvoie ce qu'on a en main plutôt que de perdre le résultat.
+  return {
+    "id": record_id, "moment_id": moment_id, "start_seconds": key_start, "end_seconds": key_end, "status": "done",
+    "words": words_absolute, "minutes_transcribed": minutes_transcribed, "cost_estimate": cost_estimate,
+  }

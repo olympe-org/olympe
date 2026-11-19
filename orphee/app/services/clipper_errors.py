@@ -1,3 +1,7 @@
+SUBTITLES_FAILED = "SUBTITLES_FAILED"
+SUBTITLES_FAILED_ACTION = "Relance le rendu sans sous-titres, ou contacte le support si le problème persiste."
+
+
 class ClipperError(Exception):
   """Erreur métier du clipper — toujours traduite en { code, message, action? }.
 
@@ -62,6 +66,10 @@ _PERMANENT_CODES = {
   # plafond budgétaire reste actif — une vraie nouvelle tentative n'a de
   # sens qu'après une action admin (réarmement) ou le prochain jour/mois.
   "PROVIDER_BILLING_EXHAUSTED", "BUDGET_CAP_REACHED",
+  # Montage : la préparation des sous-titres a échoué sur une erreur de code ou
+  # de donnée (pas un service IA indisponible, qui garde AI_UNAVAILABLE) :
+  # réessayer à l'identique échouerait pareil — et un retry ne doit pas repayer.
+  "SUBTITLES_FAILED",
 }
 
 

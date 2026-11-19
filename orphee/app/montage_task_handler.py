@@ -11,6 +11,7 @@ place ; une file dédiée pourra être introduite en scindant le worker).
 - annulation : statut `cancelled`, fichiers intermédiaires conservés pour
   une relance éventuelle.
 Le rendu ne consomme aucun crédit."""
+import traceback
 from datetime import datetime, timezone
 
 from . import admin_settings, montage_store, task_queue
@@ -53,7 +54,7 @@ async def handle_montage_render(task: dict, lease: task_queue.TaskLease) -> None
   except Exception as e:
     error = e if isinstance(e, ClipperError) else ClipperError("INTERNAL", "Erreur interne inattendue pendant le rendu.")
     if not isinstance(e, ClipperError):
-      print(f"[montage] render={render_id} erreur inattendue : {e!r}")
+      print(f"[montage] render={render_id} erreur inattendue : {e!r}\n{traceback.format_exc()}")
     kind = error_kind_for_code(error.code)
     if _is_final(task, kind):
       await montage_store.update_render(

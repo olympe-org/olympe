@@ -2,9 +2,12 @@
 cache), traduction si la langue de la piste diffère, puis fichier ASS.
 
 Seuls les clips avec `subtitles_enabled` sont transcrits/traduits."""
+import asyncio
 import os
+import traceback
 from typing import Optional
 
+from ..services.clipper_errors import SUBTITLES_FAILED, SUBTITLES_FAILED_ACTION, ClipperError
 from ..services.clipper_extract_transcribe import transcribe_extract
 from .ass import ClipCaptions, build_ass
 from .captions import TimedWord, phrase_words, shift, words_from_transcript
@@ -43,7 +46,17 @@ async def build_subtitles_file(scene: Scene, audio_languages: dict[int, Optional
   for index, clip in enumerate(scene.timeline):
     if not clip.subtitles_enabled or not isinstance(clip.source, MomentSource):
       continue
-    words, translated = await _clip_words(clip.source, audio_languages.get(index), track, lease)
+    try:
+      words, translated = await _clip_words(clip.source, audio_languages.get(index), track, lease)
+    except ClipperError:
+      raise
+    except asyncio.CancelledError:
+      raise
+    except Exception as e:  # bug ou donnée invalide : message clair, classé permanent (pas de 3 tentatives)
+      print(f"[montage] sous-titres du clip {index} : {e!r}\n{traceback.format_exc()}")
+      raise ClipperError(
+        SUBTITLES_FAILED, "La préparation des sous-titres a échoué.", action=SUBTITLES_FAILED_ACTION,
+      ) from e
     captions.append(ClipCaptions(index, tuple(shift(words, -clip.source.start)), caption_style(track, translated)))
   if not captions:
     return None

@@ -627,6 +627,7 @@ async def db_get_extract_transcript(
   """Cache exact (phase C, tâche 5) — même moment, même plage, même langue
   cible, même modèle. coalesce(..., '') côté lecture pour matcher l'index
   unique côté écriture (NULL = langue d'origine, voir la migration)."""
+  start_seconds, end_seconds = round(float(start_seconds), 3), round(float(end_seconds), 3)  # NUMERIC(.., 3)
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     async with conn.cursor() as cur:
       await cur.execute(
@@ -650,6 +651,7 @@ async def db_create_extract_transcript_pending(
   facturée, jamais silencieusement perdue. Idempotent sur la clé de cache
   (ON CONFLICT -> renvoie la ligne déjà existante, quel que soit son
   statut — l'appelant revérifie toujours son statut avant de rappeler Whisper)."""
+  start_seconds, end_seconds = round(float(start_seconds), 3), round(float(end_seconds), 3)  # NUMERIC(.., 3)
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     async with conn.cursor() as cur:
       await cur.execute(

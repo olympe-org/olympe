@@ -37,6 +37,7 @@ Voir `orphee/docs/montage_scene_v1.md`. Mêmes `{code, message, action?}`.
 | `SCENE_INVALID` | 422 | — (refusé avant toute tâche) | La scène contient N erreur(s). | Corrige les champs indiqués puis renvoie la scène. | Validation (`montage/validation.py`) : `errors: [{path, message}]` (chemin type `timeline[2].slots[0].crop`) ; envoi groupé : `items: [{index, moment_id, errors}]`, rien n'est lancé. |
 | `SOURCE_UNAVAILABLE` | 422 | — | Contenu … introuvable. | — | Aperçu/lancement : contenu clipper inexistant ou d'un autre compte. |
 | `RENDERS_DISABLED` | 503 | — | Les rendus sont temporairement suspendus par l'équipe. | Réessaie plus tard. | Réglage admin `kill_switch_renders` (les rendus déjà en file sont mis en pause, sans tentative consommée). |
+| `SUBTITLES_FAILED` | (statut du rendu) | **permanent** | La préparation des sous-titres a échoué. | Relance le rendu sans sous-titres, ou contacte le support si le problème persiste. | Montage : erreur de code ou de donnée pendant la transcription, la traduction ou la génération ASS (jamais un service IA indisponible : `AI_UNAVAILABLE`, `BUDGET_CAP_REACHED`…). Non retentée : la traceback est dans `worker.log`. Whisper et la traduction sont en cache par extrait (clé à la milliseconde), une relance ne repaye pas. |
 | `DOWNLOAD_FAILED` | (suivi) | — | message brut du job | — | Suivi unifié d'un téléchargement simple en échec (`/tracking/download/{id}`). |
 
 Les traductions de sous-titres (`services/translate.py`) suivent les codes IA
