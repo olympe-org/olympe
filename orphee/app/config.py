@@ -4,7 +4,13 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL:
   raise RuntimeError("DATABASE_URL is not set. Provide it via docker-compose/.env")
 
-STORAGE_ROOT = os.getenv("STORAGE_ROOT", "/storage/jobs")
+# Racine du volume de stockage — SEUL app/storage/ construit des chemins
+# dessous (voir orphee/docs/storage.md). STORAGE_ROOT reste la racine des
+# anciens "jobs" (compilations/téléchargements simples), rangés par
+# utilisateur ; tout le reste (sources, rendus, temporaires) vit sous
+# STORAGE_BASE.
+STORAGE_BASE = os.getenv("STORAGE_BASE", "/storage")
+STORAGE_ROOT = os.getenv("STORAGE_ROOT", os.path.join(STORAGE_BASE, "jobs"))
 
 JWT_SECRET = os.getenv("JWT_SECRET")
 if not JWT_SECRET:
@@ -85,11 +91,7 @@ CLIPPER_TRANSCRIBE_DEFAULT = os.getenv("CLIPPER_TRANSCRIBE_DEFAULT", "true").low
 # reste du conteneur. 0/vide = pas de limite (laisse ffmpeg décider).
 CLIPPER_PROXY_FFMPEG_THREADS = int(os.getenv("CLIPPER_PROXY_FFMPEG_THREADS", "2"))
 
-# Rétention du brut (raw) et de ses dérivés (proxy/360p/audio) : purgés dès
-# que tous les jobs de la source sont terminaux ET qu'aucun rendu n'a eu lieu
-# depuis RAW_GRACE_HOURS ; purge de secours au plus tard après RAW_RETENTION_DAYS.
-RAW_GRACE_HOURS    = int(os.getenv("RAW_GRACE_HOURS", "48"))
-RAW_RETENTION_DAYS = int(os.getenv("RAW_RETENTION_DAYS", "7"))
+# Rétention des fichiers : voir la section « Stockage » en fin de fichier.
 
 # Plateformes qui passent par le proxy résidentiel (Raspberry Pi) — Twitch en
 # est exclu par défaut, pas bloqué depuis l'IP du serveur.
@@ -181,7 +183,7 @@ WORKER_SHUTDOWN_GRACE_SECONDS = int(os.getenv("WORKER_SHUTDOWN_GRACE_SECONDS", "
 # répertoire, sur le volume orphee-storage partagé par orphee/orphee-worker,
 # qui lui survit à un rebuild. Taille bornée (fichier courant + N archives)
 # pour ne jamais remplir le disque.
-APP_LOG_DIR          = os.getenv("APP_LOG_DIR", "/storage/logs")
+APP_LOG_DIR          = os.getenv("APP_LOG_DIR", os.path.join(STORAGE_BASE, "logs"))
 APP_LOG_MAX_BYTES     = int(os.getenv("APP_LOG_MAX_BYTES", str(10 * 1024 * 1024)))  # 10 Mio/fichier
 APP_LOG_BACKUP_COUNT = int(os.getenv("APP_LOG_BACKUP_COUNT", "5"))  # + 5 archives -> 60 Mio max/rôle
 
@@ -314,3 +316,48 @@ MONTAGE_SOURCE_MAX_HEIGHT = int(os.getenv("MONTAGE_SOURCE_MAX_HEIGHT", "1080"))
 # Rendus mis en pause par le kill switch admin `kill_switch_renders` :
 # délai avant nouvelle prise (sans consommer de tentative).
 MONTAGE_RENDERS_PAUSED_RETRY_SECONDS = float(os.getenv("MONTAGE_RENDERS_PAUSED_RETRY_SECONDS", "60"))
+
+
+# ── Stockage : rétention, réservation d'espace, quotas ──────────────────────
+# Principe : en base rien n'est jamais supprimé, les fichiers sont des caches
+# qui expirent (orphee/docs/storage.md). Toutes ces valeurs sont des REPLIS :
+# l'admin les règle via orphee_admin_settings (clés « storage_* », voir
+# app/storage/settings.py) sans redéployer.
+
+# Durées de rétention (heures / jours).
+STORAGE_SOURCE_FILES_TTL_HOURS      = float(os.getenv("STORAGE_SOURCE_FILES_TTL_HOURS", "48"))    # proxy 720p + audio, après le dernier accès
+STORAGE_FAILED_INTERMEDIATE_TTL_HOURS = float(os.getenv("STORAGE_FAILED_INTERMEDIATE_TTL_HOURS", "48"))  # intermédiaires d'un rendu en échec
+STORAGE_RENDER_TTL_DAYS             = float(os.getenv("STORAGE_RENDER_TTL_DAYS", "30"))          # rendus finaux
+MEDIA_URL_TTL_HOURS                 = float(os.getenv("MEDIA_URL_TTL_HOURS", "6"))               # validité d'une URL signée de lecture vidéo
+STORAGE_RENDER_EXPIRY_NOTICE_DAYS   = float(os.getenv("STORAGE_RENDER_EXPIRY_NOTICE_DAYS", "3")) # mail avant expiration
+STORAGE_ORPHAN_GRACE_HOURS          = float(os.getenv("STORAGE_ORPHAN_GRACE_HOURS", "24"))       # dossiers/fichiers orphelins
+
+# Nettoyeur périodique (un seul actif à la fois, verrou consultatif).
+STORAGE_CLEANER_INTERVAL_SECONDS    = float(os.getenv("STORAGE_CLEANER_INTERVAL_SECONDS", "900"))
+
+# Réservation d'espace : marge de sécurité jamais réservée, et seuils (% du
+# disque utilisé) — purge anticipée, puis blocage des nouvelles tâches.
+STORAGE_SAFETY_MARGIN_GB            = float(os.getenv("STORAGE_SAFETY_MARGIN_GB", "3"))
+STORAGE_PURGE_THRESHOLD_PERCENT     = float(os.getenv("STORAGE_PURGE_THRESHOLD_PERCENT", "75"))
+STORAGE_BLOCK_THRESHOLD_PERCENT     = float(os.getenv("STORAGE_BLOCK_THRESHOLD_PERCENT", "85"))
+STORAGE_RESERVATION_RETRY_SECONDS   = float(os.getenv("STORAGE_RESERVATION_RETRY_SECONDS", "60"))
+STORAGE_ALERT_DEDUP_SECONDS         = float(os.getenv("STORAGE_ALERT_DEDUP_SECONDS", "21600"))   # une alerte admin / 6 h max
+
+# Estimation de l'espace d'une tâche : coefficients en Mo par minute de
+# vidéo, calibrés sur les tailles MESURÉES (orphee/docs/storage.md §Mesures :
+# rendu 1080x1920 ≈ 46-53 Mo/min, proxy 720p ≈ 8,7, 360p ≈ 3,7, audio ≈ 0,24).
+# Arrondis AU-DESSUS (marge) : on préfère réserver trop que pas assez.
+STORAGE_MB_PER_MIN_RENDER           = float(os.getenv("STORAGE_MB_PER_MIN_RENDER", "55"))
+STORAGE_MB_PER_MIN_PROXY_720P       = float(os.getenv("STORAGE_MB_PER_MIN_PROXY_720P", "12"))
+STORAGE_MB_PER_MIN_LOWRES_360P      = float(os.getenv("STORAGE_MB_PER_MIN_LOWRES_360P", "5"))
+STORAGE_MB_PER_MIN_AUDIO            = float(os.getenv("STORAGE_MB_PER_MIN_AUDIO", "0.5"))
+STORAGE_MB_PER_MIN_SOURCE_1080P     = float(os.getenv("STORAGE_MB_PER_MIN_SOURCE_1080P", "30"))  # segments 1080p téléchargés par un rendu
+# Les transcodages passent par des fichiers temporaires : facteur de travail.
+STORAGE_WORKING_FACTOR              = float(os.getenv("STORAGE_WORKING_FACTOR", "1.5"))
+
+# Quota d'espace par utilisateur pour ses rendus finaux (Go) — jamais
+# bloquant : éviction des plus anciens. Surchargeable par utilisateur.
+STORAGE_USER_QUOTA_GB               = float(os.getenv("STORAGE_USER_QUOTA_GB", "2"))
+STORAGE_EVICTION_MIN_AGE_HOURS      = float(os.getenv("STORAGE_EVICTION_MIN_AGE_HOURS", "24"))   # jamais évincer un rendu plus récent
+# Limite d'usage : rendus par jour et par utilisateur, 0 = illimité.
+RENDER_DAILY_LIMIT                  = int(os.getenv("RENDER_DAILY_LIMIT", "0"))

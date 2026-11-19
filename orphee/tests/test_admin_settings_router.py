@@ -130,3 +130,22 @@ async def test_put_on_a_price_key_rejects_a_negative_value():
     await router_mod.set_setting("whisper_price_per_minute", body, ADMIN)
 
   assert exc_info.value.status_code == 400
+
+
+async def test_storage_settings_are_exposed_validated_and_active():
+  from app.storage.settings import SETTINGS
+  assert {"storage_render_ttl_days", "storage_user_quota_gb", "render_daily_limit",
+          "storage_purge_threshold_percent"} <= set(SETTINGS)
+  for key in SETTINGS:
+    assert router_mod._REGISTRY[key][2] is True
+
+
+async def test_percent_thresholds_reject_out_of_range_values():
+  validator = router_mod._REGISTRY["storage_block_threshold_percent"][0]
+  validator(85)
+  for bad in (0, 101, -5, "85", True):
+    with pytest.raises(ValueError):
+      validator(bad)
+  with pytest.raises(ValueError):
+    router_mod._REGISTRY["storage_render_ttl_days"][0](0)       # une durée de 0 jour supprimerait tout
+  router_mod._REGISTRY["render_daily_limit"][0](0)               # 0 = illimité, valide

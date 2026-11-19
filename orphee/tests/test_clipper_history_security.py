@@ -137,15 +137,13 @@ def test_thumbnail_of_other_account_moment_is_404_not_403(monkeypatch):
   assert "introuvable" in resp.json()["detail"].lower()
 
 
-def test_thumbnail_path_traversal_outside_storage_root_is_blocked(monkeypatch, tmp_path):
-  storage_root = tmp_path / "storage"
-  storage_root.mkdir()
+def test_thumbnail_path_traversal_outside_storage_root_is_blocked(monkeypatch, tmp_path, storage_base):
+  storage_base.mkdir(parents=True, exist_ok=True)
   outside_dir = tmp_path / "outside"
   outside_dir.mkdir()
   secret = outside_dir / "secret.jpg"
   secret.write_bytes(b"not a real jpeg, but a real file")
 
-  monkeypatch.setattr(clipper_router, "STORAGE_ROOT", str(storage_root))
   async def fake_get_moment(moment_id):
     return {"id": "m1", "thumbnail_path": str(secret), "user_id": ME, "purged_at": None}
   monkeypatch.setattr(clipper_store, "db_get_moment_with_owner", fake_get_moment)
@@ -155,15 +153,12 @@ def test_thumbnail_path_traversal_outside_storage_root_is_blocked(monkeypatch, t
   assert resp.status_code == 404
 
 
-def test_thumbnail_inside_storage_root_is_served(monkeypatch, tmp_path):
-  storage_root = tmp_path / "storage"
-  storage_root.mkdir()
-  thumb = storage_root / "jobs" / "u1" / "clipper" / "s1" / "thumbnails"
+def test_thumbnail_inside_storage_root_is_served(monkeypatch, tmp_path, storage_base):
+  thumb = storage_base / "sources" / "s1" / "thumbnails"
   thumb.mkdir(parents=True)
   image = thumb / "content_0.jpg"
   image.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg-bytes")
 
-  monkeypatch.setattr(clipper_router, "STORAGE_ROOT", str(storage_root))
   async def fake_get_moment(moment_id):
     return {"id": "m1", "thumbnail_path": str(image), "user_id": ME, "purged_at": None}
   monkeypatch.setattr(clipper_store, "db_get_moment_with_owner", fake_get_moment)
@@ -174,19 +169,17 @@ def test_thumbnail_inside_storage_root_is_served(monkeypatch, tmp_path):
   assert resp.content == image.read_bytes()
 
 
-def test_thumbnail_purged_source_is_404_even_if_file_still_on_disk(monkeypatch, tmp_path):
-  """Le fichier peut encore exister physiquement (purge partielle, course) —
-  purged_at=non-null doit suffire à le considérer indisponible."""
-  storage_root = tmp_path / "storage"
-  storage_root.mkdir()
-  image = storage_root / "content_0.jpg"
+def test_thumbnail_of_an_expired_source_is_still_served(monkeypatch, tmp_path, storage_base):
+  """Les miniatures survivent à l'expiration des vidéos (48 h) : `purged_at`
+  ne concerne que proxy / audio / 360p."""
+  storage_base.mkdir(parents=True, exist_ok=True)
+  image = storage_base / "content_0.jpg"
   image.write_bytes(b"still here")
 
-  monkeypatch.setattr(clipper_router, "STORAGE_ROOT", str(storage_root))
   async def fake_get_moment(moment_id):
     return {"id": "m1", "thumbnail_path": str(image), "user_id": ME, "purged_at": "2026-01-01T00:00:00Z"}
   monkeypatch.setattr(clipper_store, "db_get_moment_with_owner", fake_get_moment)
 
   resp = _client(FAKE_USER).get("/clipper/moments/m1/thumbnail")
 
-  assert resp.status_code == 404
+  assert resp.status_code == 200 and resp.content == b"still here"

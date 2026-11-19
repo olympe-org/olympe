@@ -26,7 +26,7 @@ def _async_raise(exc):
 MOMENT = {
   "moment_id": "m1", "start_seconds": 120.0, "end_seconds": 135.0,
   "source_id": "s1", "user_id": "u1", "purged_at": None,
-  "raw_path": "/x/raw.mp4", "lowres_path": "/x/lowres.mp4", "audio_path": "/x/audio.mp3",
+  "proxy_path": "/x/proxy.mp4", "audio_path": "/x/audio.mp3",
   "requested_start_seconds": 100.0, "audio_language_used": "fr",
 }
 
@@ -95,7 +95,7 @@ async def test_prefers_audio_path_over_lowres_and_raw(monkeypatch):
   assert calls == ["/x/audio.mp3"]
 
 
-async def test_falls_back_to_lowres_when_audio_path_missing(monkeypatch):
+async def test_falls_back_to_proxy_when_audio_path_missing(monkeypatch):
   moment = dict(MOMENT, audio_path=None)
   monkeypatch.setattr(clipper_store, "db_get_moment_for_transcription", _async_value(moment))
   calls = []
@@ -106,7 +106,7 @@ async def test_falls_back_to_lowres_when_audio_path_missing(monkeypatch):
 
   await cet.transcribe_extract("m1")
 
-  assert calls == ["/x/lowres.mp4"]
+  assert calls == ["/x/proxy.mp4"]
 
 
 async def test_language_hint_passed_to_whisper_is_the_original_audio_language(monkeypatch):
@@ -147,13 +147,31 @@ async def test_pending_or_failed_cache_entry_is_retried_not_skipped(monkeypatch)
 
 # ── Refus explicites ─────────────────────────────────────────────────────────
 
-async def test_purged_source_is_refused_with_actionable_code(monkeypatch):
-  monkeypatch.setattr(clipper_store, "db_get_moment_for_transcription", _async_value(dict(MOMENT, purged_at="2026-01-01")))
+async def test_expired_source_downloads_only_the_audio_segment_instead_of_failing(monkeypatch):
+  """Fichiers expirés (purged_at posé, plus de chemin en base) : plus d'échec —
+  seul le segment audio utile est téléchargé (quelques Mo), jamais la vidéo,
+  jamais d'attente d'une restauration."""
+  moment = dict(MOMENT, purged_at="2026-01-01", audio_path=None, proxy_path=None,
+                url="https://youtu.be/x", source_webpage_url="https://www.youtube.com/watch?v=x", platform="youtube")
+  monkeypatch.setattr(clipper_store, "db_get_moment_for_transcription", _async_value(moment))
+  downloads, extractions = [], []
 
-  with pytest.raises(ClipperError) as exc_info:
-    await cet.transcribe_extract("m1")
+  async def fake_download(process_key, url, platform, start, end, out_dir, audio_language=None, lease=None):
+    downloads.append((url, platform, start, end, audio_language))
+    return "/tmp/segment-downloaded.mp3"
+  monkeypatch.setattr(cet.source_audio, "download_audio_segment", fake_download)
+  monkeypatch.setattr(cet.ffmpeg, "extract_audio_segment_mono", lambda *a, **kw: extractions.append(a) or _async_value(None)())
+  seen = []
+  async def fake_transcribe(audio_path, language=None):
+    seen.append(audio_path)
+    return list(WORDS_RELATIVE)
+  monkeypatch.setattr(cet.transcribe_service, "transcribe_words", fake_transcribe)
 
-  assert exc_info.value.code == "SOURCE_FILE_CORRUPT"
+  await cet.transcribe_extract("m1")
+
+  assert downloads == [("https://www.youtube.com/watch?v=x", "youtube", 120.0, 135.0, "fr")]  # bornes ABSOLUES de la vidéo source
+  assert extractions == []                                  # aucun fichier local à découper
+  assert seen == ["/tmp/segment-downloaded.mp3"]
 
 
 async def test_unknown_moment_is_refused(monkeypatch):
@@ -193,16 +211,24 @@ async def test_explicit_bounds_override_the_moment_bounds(monkeypatch):
   assert pending[0][1:3] == (101.0, 104.5)
 
 
-async def test_no_local_file_at_all_fails_the_record_with_source_file_corrupt(monkeypatch):
-  monkeypatch.setattr(cet.os.path, "exists", lambda p: False)
+async def test_audio_segment_download_failure_fails_the_record_with_its_own_code(monkeypatch):
+  monkeypatch.setattr(clipper_store, "db_get_moment_for_transcription", _async_value(
+    dict(MOMENT, audio_path=None, proxy_path=None, url="https://youtu.be/x", platform="youtube")))
   failed = []
   monkeypatch.setattr(clipper_store, "db_fail_extract_transcript", lambda *a, **kw: failed.append(a) or _async_value(None)())
+  monkeypatch.setattr(cet.source_audio, "download_audio_segment",
+                      _async_raise(ClipperError("PLATFORM_BLOCKED", "Plateforme bloquée")))
 
   with pytest.raises(ClipperError) as exc_info:
     await cet.transcribe_extract("m1")
 
-  assert exc_info.value.code == "SOURCE_FILE_CORRUPT"
+  assert exc_info.value.code == "PLATFORM_BLOCKED"
   assert len(failed) == 1
+
+
+async def test_every_transcription_counts_as_an_access_to_the_source(monkeypatch, touched):
+  await cet.transcribe_extract("m1")
+  assert touched["sources"] == ["s1"]
 
 
 # ── Échecs / disjoncteur de facturation ─────────────────────────────────────

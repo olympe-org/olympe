@@ -4,6 +4,7 @@ import shutil
 import tempfile
 
 from .. import admin_settings, clipper_store, task_queue
+from ..storage import fsops, paths
 import re
 
 from ..config import (
@@ -60,8 +61,8 @@ def _steps_to_run(resume: dict | None, only_steps: set[str] | None) -> list[str]
 
   Chaque étape non faite, pas seulement la « première » suivie du reste en
   bloc (bug réel constaté, brief qualité, 2026-11-17) : depuis le
-  téléchargement natif en parallèle (brief point 2), `download` (le raw,
-  en tâche de fond) peut encore échouer alors que gemini/whisper/recalibrate/
+  téléchargement natif en parallèle (brief point 2), `download` (le
+  téléchargement de repli, en tâche de fond) peut encore échouer alors que gemini/whisper/recalibrate/
   proxy_720p — qui viennent APRÈS dans ALL_STEPS — ont déjà réussi. L'ancien
   calcul (reprise à partir du premier pas non `done`, puis TOUT le reste de
   la liste) aurait alors inclus gemini dans steps_to_run et l'aurait fait
@@ -199,13 +200,19 @@ async def run_analysis(
   # `attempt` en paramètre explicite à travers toute la pile d'appels.
   await clipper_store.update_source(source_id, current_attempt=attempt)
 
-  raw = resume.get("raw_path") if resume else None
-  raw = raw or clipper_store.raw_path(user_id, source_id)
-  proxy = clipper_store.proxy_path(user_id, source_id)
+  # Aucun brut 1080p n'est conservé (les rendus retéléchargent leurs segments
+  # utiles en 1080p) : `source_video` est un fichier TRANSITOIRE, téléchargé
+  # seulement quand une variante native 360p/720p n'est pas disponible
+  # (plateformes sans variantes, vidéos verticales...) et supprimé en fin
+  # d'exécution avec tout son dossier temporaire.
+  work_dir = paths.tmp_dir(lease.task_id if lease is not None else source_id)
+  source_video = os.path.join(work_dir, "source.mp4")
+  fsops.ensure_dir(paths.source_dir(source_id))
+  proxy = paths.proxy_path(source_id)
   lowres = resume.get("lowres_path") if resume else None
-  lowres = lowres or clipper_store.lowres_path(user_id, source_id)
+  lowres = lowres or paths.lowres_path(source_id)
   audio = resume.get("audio_path") if resume else None
-  audio = audio or clipper_store.audio_path(user_id, source_id)
+  audio = audio or paths.audio_path(source_id)
   range_duration = requested_end - requested_start
   video_minutes = range_duration / 60
 
@@ -242,15 +249,15 @@ async def run_analysis(
         return False
     return True
 
-  # Tâche de fond du raw (brief point 2, YouTube seulement) : None tant
-  # qu'aucune n'a été lancée, ou que le raw est déjà sur disque (reprise/
-  # plateforme sans variantes natives) — sert aussi de garde d'annulation
+  # Tâche de fond du téléchargement de repli transitoire (YouTube seulement,
+  # quand une variante native manque) : None sinon — sert aussi de garde d'annulation
   # (voir les except ci-dessous) pour ne jamais laisser un téléchargement
   # orphelin continuer après l'échec/l'annulation de toute l'analyse.
-  raw_task: asyncio.Task | None = None
+  source_task: asyncio.Task | None = None
+  proxy_task: asyncio.Task | None = None
   lowres_native: str | None = None
   proxy_native: str | None = None
-  # Même garde d'annulation que raw_task : lancée avant les miniatures,
+  # Même garde d'annulation que source_task : lancée avant les miniatures,
   # jointe juste après — ne doit jamais continuer orpheline en arrière-plan
   # si l'analyse échoue/est annulée entre les deux.
   verify_task: asyncio.Task | None = None
@@ -262,7 +269,15 @@ async def run_analysis(
   # toucher au statut de la source, pas échouer. Sans objet si le
   # téléchargement n'est de toute façon pas nécessaire (déjà valide en
   # reprise) ou si cette plateforme ne passe jamais par le proxy.
-  download_already_valid = await _done_and_valid("download", resume.get("raw_path") if resume else None)
+  # `download` n'a plus de fichier propre : il est « fait » quand ses dérivés
+  # (360p + audio, proxy 720p) sont tous présents et valides.
+  lowres_audio_already_valid = await _done_and_valid(
+    "lowres_audio",
+    resume.get("lowres_path") if resume else None,
+    resume.get("audio_path") if resume else None,
+  )
+  proxy_already_valid = await _done_and_valid("proxy_720p", resume.get("proxy_path") if resume else None)
+  download_already_valid = _already_done("download") and lowres_audio_already_valid and proxy_already_valid
   if not download_already_valid and platform in YTDLP_PROXY_PLATFORMS and lease is not None:
     if not await task_queue.circuit_breaker_may_proceed(task_queue.RESOURCE_PI_DOWNLOAD, lease):
       raise task_queue.TaskRequeueWithoutAttempt(
@@ -271,38 +286,23 @@ async def run_analysis(
       )
 
   try:
-    # Calculées AVANT le bloc download (brief phase A, résistance, suite,
-    # 2026-11-18, point 3) : si 360p/720p sont déjà valides, la reprise ne
-    # doit retélécharger/réencoder QUE le raw manquant — pas refaire les
-    # variantes natives pour les jeter juste après (gaspillage mesuré :
-    # ~30s de 360p/720p natifs refaits en vain sur un retry raw-only).
-    lowres_audio_already_valid = await _done_and_valid(
-      "lowres_audio",
-      resume.get("lowres_path") if resume else None,
-      resume.get("audio_path") if resume else None,
-    )
-    proxy_already_valid = await _done_and_valid("proxy_720p", resume.get("proxy_path") if resume else None)
-
     # ── download ──────────────────────────────────────────────────────────
     if download_already_valid:
-      raw = resume["raw_path"]
+      pass
     elif platform == "youtube":
-      # Variantes natives en parallèle (brief point 2) : le raw (1080p,
-      # critique) continue en tâche de fond pendant que Gemini/Whisper
-      # démarrent déjà sur la 360p, sans l'attendre — jonction juste avant
-      # les miniatures (_settle_raw_download), seule étape qui en a encore
-      # besoin. Repli automatique par variante sur le réencodage local si
-      # YouTube ne propose pas le format demandé pour cette vidéo. Ne
-      # retélécharge pas 360p/720p natifs si déjà valides (point 3 ci-dessus).
-      raw_task, lowres_native, proxy_native = await _start_youtube_variant_downloads(
-        source_id, user_id, url, requested_start, requested_end, raw, audio_language,
+      # Variantes natives 360p (Gemini) et 720p (proxy) en parallèle, à la
+      # bonne résolution — aucun 1080p. Si l'une n'est pas proposée pour cette
+      # vidéo, un téléchargement de repli TRANSITOIRE (`source_task`) tourne
+      # en tâche de fond et sert à la dériver localement. Ne retélécharge pas
+      # une variante déjà valide.
+      source_task, lowres_native, proxy_native = await _start_youtube_variant_downloads(
+        source_id, work_dir, url, requested_start, requested_end, source_video, audio_language,
         need_lowres_native=not lowres_audio_already_valid, need_proxy_native=not proxy_already_valid,
       )
     else:
       await _tracked_critical_step(source_id, "download", _download_range(
-        source_id, user_id, url, platform, requested_start, requested_end, raw, audio_language,
+        source_id, url, platform, requested_start, requested_end, source_video, audio_language, work_dir,
       ))
-      await clipper_store.update_source(source_id, raw_path=raw)
 
     await clipper_store.update_source(source_id, status=clipper_store.ANALYZING)
 
@@ -324,7 +324,7 @@ async def run_analysis(
       # pour un travail en fait déjà fait (brief historique/retry, point 2).
       await clipper_store.update_source(source_id, message="Génération de la version basse résolution (360p) et extraction audio...")
       await _tracked_critical_step(source_id, "lowres_audio", _make_lowres_and_audio(
-        source_id, raw_task, raw, lowres, audio, lowres_native,
+        source_id, source_task, source_video, lowres, audio, lowres_native,
       ))
       await clipper_store.update_source(source_id, lowres_path=lowres, audio_path=audio)
 
@@ -337,7 +337,7 @@ async def run_analysis(
     # à 4 cœurs pour tout le reste) — sans objet si proxy_native est déjà
     # arrivé (juste déplacé, aucun ré-encodage).
     if not proxy_already_valid:
-      asyncio.create_task(_run_proxy_step(source_id, raw_task, raw, proxy, proxy_native))
+      proxy_task = asyncio.create_task(_run_proxy_step(source_id, source_task, source_video, proxy, proxy_native))
     elif proxy_native and os.path.exists(proxy_native):
       shutil.rmtree(os.path.dirname(proxy_native), ignore_errors=True)
 
@@ -445,17 +445,19 @@ async def run_analysis(
       asyncio.create_task(_run_verify_step(source_id, lowres, contents, audio_language)) if verify_will_run else None
     )
 
-    # Jonction du raw (brief point 2) : plus la peine d'attendre avant
-    # Gemini/Whisper (déjà lancés sur la 360p), mais les miniatures
-    # ci-dessous en ont besoin — l'échec (et le marquage `download` en échec)
-    # est déjà géré dans _start_youtube_variant_downloads si le téléchargement
-    # a réellement échoué.
-    await _settle_raw_download(source_id, raw_task, raw)
+    # Jonction du téléchargement de repli éventuel et du proxy 720p : les
+    # miniatures ci-dessous lisent le proxy (ou, à défaut, ce fichier de
+    # repli) ; l'échec (et le marquage `download` en échec) est déjà géré dans
+    # _start_youtube_variant_downloads si le téléchargement a vraiment échoué.
+    await _settle_source_download(source_id, source_task)
+    if proxy_task is not None:
+      await proxy_task  # ne lève jamais (étape non critique) : les miniatures lisent le proxy
 
     # ── miniatures (non critique) ───────────────────────────────────────────
     await clipper_store.update_source(source_id, message="Génération des miniatures...")
-    thumb_dir = clipper_store.thumbnails_dir(user_id, source_id)
-    contents = await _run_thumbnails_step(source_id, raw, thumb_dir, contents)
+    thumb_dir = paths.thumbnails_dir(source_id)
+    thumb_source = next((p for p in (proxy, source_video) if os.path.isfile(p)), proxy)
+    contents = await _run_thumbnails_step(source_id, thumb_source, thumb_dir, contents)
 
     if verify_task is not None:
       contents, verify_in_tok, verify_out_tok, verify_think_tok = await verify_task
@@ -468,12 +470,7 @@ async def run_analysis(
         "verify", await estimate_verify_cost(verify_in_tok, verify_out_tok, verify_think_tok),
       )
 
-    # Le proxy 720p (lancé plus haut, en tâche de fond) n'est JAMAIS attendu
-    # ici : `analyzed` ne doit jamais dépendre de lui (brief, point 2). Il se
-    # persiste lui-même (voir _run_proxy_step) quand il termine, avant ou
-    # après ce point selon sa durée.
-
-    # Offset APRÈS le recalage et les miniatures (qui doivent lire `raw`, donc
+    # Offset APRÈS le recalage et les miniatures (qui doivent lire le proxy, donc
     # rester en secondes-dans-le-fichier) : converti ici en secondes-dans-la-
     # vidéo-source pour le stockage, cohérent avec les mots stockés pareil.
     contents = offset_contents(contents, requested_start)
@@ -506,8 +503,11 @@ async def run_analysis(
         source_id, status=clipper_store.ANALYZED,
         message="Aucun moment assez fort trouvé dans cette vidéo.",
       )
-      if clipper_store.purge_source_dir(user_id, source_id):
-        await clipper_store.update_source(source_id, purged_at=_now_iso())
+      try:
+        fsops.delete_path(paths.source_dir(source_id), "analyse sans moment : rien à conserver")
+        await clipper_store.update_source(source_id, purged_at=_now_iso(), purged_reason="no_moments")
+      except OSError as e:
+        print(f"[clipper] source={source_id} nettoyage incomplet, purged_at non posé : {e}")
       return
 
     if not already_analyzed:
@@ -557,30 +557,36 @@ async def run_analysis(
     await clipper_store.update_source(
       source_id, status=clipper_store.ANALYZED, message="Moments prêts.",
       transcript_words=Jsonb(words_stored) if words_stored else None,
+      last_accessed_at=_now_iso(),  # départ des 48 h de rétention du proxy et de l'audio
     )
+    # Le 360p n'était fait que pour Gemini (et verify) : inutile dès l'analyse
+    # terminée. Un /retry qui en aurait besoin le régénère (étape lowres_audio).
+    fsops.delete_quietly(lowres, "analyse terminée : 360p Gemini inutile")
+    await clipper_store.update_source(source_id, lowres_path=None)
     if not already_analyzed:
       await send_clipper_moments_ready(user_id, source_id, source_row.get("title"), contents)
 
   except asyncio.CancelledError:
-    # Le raw continue sinon de télécharger en tâche de fond même après
-    # l'annulation de toute l'analyse (brief point 2) — il n'est jamais
-    # attendu avant ce point en cas d'échec/annulation précoce.
-    if raw_task is not None and not raw_task.done():
-      raw_task.cancel()
-    if verify_task is not None and not verify_task.done():
-      verify_task.cancel()
+    # Le téléchargement de repli, le proxy et verify continueraient sinon en
+    # tâche de fond après l'annulation de toute l'analyse.
+    for background in (source_task, proxy_task, verify_task):
+      if background is not None and not background.done():
+        background.cancel()
     raise
   except Exception as e:
-    if raw_task is not None and not raw_task.done():
-      raw_task.cancel()
-    if verify_task is not None and not verify_task.done():
-      verify_task.cancel()
+    for background in (source_task, proxy_task, verify_task):
+      if background is not None and not background.done():
+        background.cancel()
     err = (
       e if isinstance(e, ClipperError) else
       map_download_error(str(e)) if isinstance(e, RuntimeError) else
       ClipperError("INTERNAL", str(e) or "Erreur interne inattendue.")
     )
     await _handle_failure(source_id, user_id, err, attempt, max_attempts)
+  finally:
+    # Le fichier source transitoire et les fragments partiels ne survivent
+    # jamais à l'exécution (une reprise repart d'un dossier propre).
+    fsops.delete_quietly(work_dir, "analyse terminée : dossier temporaire")
 
 
 async def _tracked_critical_step(source_id: str, step: str, coro) -> None:
@@ -611,7 +617,7 @@ async def _tracked_critical_step(source_id: str, step: str, coro) -> None:
 
 
 async def _make_lowres_and_audio(
-  source_id: str, raw_task: "asyncio.Task | None", raw: str, lowres: str, audio: str,
+  source_id: str, source_task: "asyncio.Task | None", source_video: str, lowres: str, audio: str,
   lowres_native: str | None = None,
 ) -> None:
   """360p et audio tournent en parallèle, mais chacun poste son propre
@@ -622,27 +628,27 @@ async def _make_lowres_and_audio(
   rapport à sa durée seule mesurée en isolation, c'est le signe.
 
   lowres_native : fichier déjà à 360p, téléchargé nativement en parallèle du
-  raw (brief point 2) — juste copié, aucun réencodage. Sert aussi de source
+  fichier de repli (brief point 2) — juste copié, aucun réencodage. Sert aussi de source
   pour l'extraction audio (`-vn` ne décode pas la vidéo, son coût ne dépend
   pas de la résolution de la source) : ni l'un ni l'autre n'a alors besoin
-  du raw, donc pas besoin d'attendre `raw_task`. Repli sur l'ancien
-  réencodage local (depuis `raw`, donc après avoir joint `raw_task` s'il
+  du fichier de repli, donc pas besoin d'attendre `source_task`. Repli sur l'ancien
+  réencodage local (depuis `source_video`, donc après avoir joint `source_task` s'il
   tourne encore) si ce natif n'est pas arrivé."""
   async def _lowres():
     if lowres_native and os.path.exists(lowres_native):
       shutil.copy2(lowres_native, lowres)
     else:
-      if raw_task is not None:
-        await raw_task
-      await ffmpeg.make_lowres_360p(source_id, raw, lowres)
+      if source_task is not None:
+        await source_task
+      await ffmpeg.make_lowres_360p(source_id, source_video, lowres)
     await clipper_store.step_progress(source_id, "lowres_audio", "lowres_360p")
     await clipper_store.update_source(source_id, message="360p : terminé.")
 
   async def _audio():
     audio_source = lowres_native if (lowres_native and os.path.exists(lowres_native)) else None
-    if audio_source is None and raw_task is not None:
-      await raw_task
-    await ffmpeg.extract_audio_mono(source_id, audio_source or raw, audio)
+    if audio_source is None and source_task is not None:
+      await source_task
+    await ffmpeg.extract_audio_mono(source_id, audio_source or source_video, audio)
     await clipper_store.step_progress(source_id, "lowres_audio", "audio")
     await clipper_store.update_source(source_id, message="Audio : terminé.")
 
@@ -791,22 +797,23 @@ async def _download_raw_with_retries(
 
 
 async def _download_range(
-  source_id: str, user_id: str, url: str, platform: str,
-  requested_start: float, requested_end: float, raw_output: str,
-  audio_language: str | None = None,
+  source_id: str, url: str, platform: str,
+  requested_start: float, requested_end: float, source_output: str,
+  audio_language: str | None = None, work_dir: str | None = None,
 ) -> str | None:
-  """Téléchargement simple (1 seule variante, réencodage local ensuite) —
-  chemin de repli pour les plateformes sans variantes natives parallèles
-  (TikTok/Instagram...) et pour toute reprise ciblée sur `download` seul."""
+  """Téléchargement simple (1 seule variante, dérivés réencodés localement
+  ensuite) — chemin des plateformes sans variantes natives parallèles
+  (TikTok/Instagram...) et de toute reprise ciblée sur `download` seul.
+
+  Le fichier (1080p max) est TRANSITOIRE : `source_output` vit dans le
+  dossier temporaire de l'exécution et disparaît avec lui."""
   await clipper_store.update_source(source_id, status=clipper_store.DOWNLOADING,
                                      message="Téléchargement en cours...")
 
   apply_proxy = platform in YTDLP_PROXY_PLATFORMS
-  # Sous-dossier dédié (brief phase A, résistance), jamais le dossier source
-  # partagé avec lowres.mp4/audio.mp3/proxy.mp4 : _download_one_variant le
-  # vide sans condition à chaque tentative, ce qui serait dangereux sur le
-  # dossier source lui-même (il contient des artefacts d'étapes déjà faites).
-  work_dir = os.path.join(clipper_store.source_dir(user_id, source_id), "_dl_range")
+  # Sous-dossier dédié (brief phase A, résistance) : _download_one_variant le
+  # vide sans condition à chaque tentative.
+  dl_dir = os.path.join(work_dir or os.path.dirname(source_output), "_dl_range")
   requested_seconds = requested_end - requested_start
 
   # Le bridage YouTube sur les téléchargements par plage n'a été mesuré que
@@ -821,7 +828,7 @@ async def _download_range(
 
   try:
     source_file = await _download_one_variant(
-      source_id, url, work_dir, requested_start, requested_end, audio_language,
+      source_id, url, dl_dir, requested_start, requested_end, audio_language,
       apply_proxy, use_whole, source_duration, max_height=1080, faststart=False, label="download",
     )
   except yt_dlp.RangeDownloadError:
@@ -832,53 +839,92 @@ async def _download_range(
   except RuntimeError as e:
     raise map_download_error(str(e))
 
-  shutil.move(source_file, raw_output)
-  shutil.rmtree(work_dir, ignore_errors=True)
+  os.makedirs(os.path.dirname(source_output), exist_ok=True)
+  shutil.move(source_file, source_output)
+  shutil.rmtree(dl_dir, ignore_errors=True)
 
-  # Visible dans `steps.download.message` (admin ET utilisateur, brief point
-  # 1) — utile pour comprendre après coup pourquoi 360p/audio/proxy ont été
-  # rapides ou lents sur une analyse donnée.
-  codec, height = await ffmpeg.probe_video_stream(raw_output)
-  if height is not None and height < 1080:
-    await clipper_store.add_warning(
-      source_id,
-      f"Vidéo source en {height}p : aucun flux ≥1080p disponible pour cette vidéo, "
-      "le rendu 1080×1920 sera en moins bonne qualité.",
-    )
+  # Visible dans `steps.download.message` (admin ET utilisateur).
+  codec, height = await ffmpeg.probe_video_stream(source_output)
   return f"Codec vidéo : {codec or '?'} ({height or '?'}p)" if codec else None
 
 
+async def download_proxy_720p(
+  source_id: str, url: str, platform: str, requested_start: float, requested_end: float,
+  audio_language: str | None, work_dir: str, proxy_output: str,
+) -> None:
+  """Reconstruit le proxy 720p d'une source dont les fichiers ont expiré —
+  SANS toucher au statut de la source ni rappeler Gemini/Whisper (voir
+  services/source_restore.py). YouTube : variante native 720p ; repli (format
+  absent, autres plateformes) : téléchargement 1080p max TRANSITOIRE dans
+  `work_dir`, dont le proxy est dérivé localement."""
+  apply_proxy = platform in YTDLP_PROXY_PLATFORMS
+  use_whole, source_duration = False, None
+  if platform == "youtube":
+    use_whole, source_duration = await _should_download_whole_video(
+      url, apply_proxy, audio_language, requested_end - requested_start,
+    )
+  os.makedirs(os.path.dirname(proxy_output), exist_ok=True)
+
+  if platform == "youtube":
+    native_dir = os.path.join(work_dir, "_dl_proxy")
+    try:
+      native = await _download_one_variant(
+        source_id, url, native_dir, requested_start, requested_end, audio_language,
+        apply_proxy, use_whole, source_duration, max_height=720, faststart=True, label="720p",
+      )
+      shutil.move(native, proxy_output)
+      return
+    except asyncio.CancelledError:
+      raise
+    except Exception as e:
+      print(f"[clipper] source={source_id} 720p natif indisponible pour la restauration, repli transitoire : {e}")
+
+  try:
+    source_file = await _download_raw_with_retries(
+      source_id, url, os.path.join(work_dir, "_dl_source"), requested_start, requested_end, audio_language,
+      apply_proxy, use_whole, source_duration,
+    )
+  except yt_dlp.RangeDownloadError:
+    raise ClipperError(
+      "RANGE_UNSUPPORTED_PLATFORM",
+      "Le téléchargement d'une plage de cette vidéo n'est pas possible pour le moment sur cette plateforme.",
+    )
+  except RuntimeError as e:
+    raise map_download_error(str(e))
+  await ffmpeg.make_proxy_720p(source_id, source_file, proxy_output, threads=CLIPPER_PROXY_FFMPEG_THREADS or None)
+
+
 async def _start_youtube_variant_downloads(
-  source_id: str, user_id: str, url: str,
-  requested_start: float, requested_end: float, raw_output: str, audio_language: str | None,
+  source_id: str, work_dir: str, url: str,
+  requested_start: float, requested_end: float, source_output: str, audio_language: str | None,
   need_lowres_native: bool = True, need_proxy_native: bool = True,
-) -> tuple["asyncio.Task", str | None, str | None]:
-  """Démarre le téléchargement natif en 3 résolutions (brief point 2) : raw
-  1080p (critique, continue en tâche de fond — voir _settle_raw_download),
-  360p pour Gemini et 720p pour le proxy, directement à la bonne résolution
+) -> tuple["asyncio.Task | None", str | None, str | None]:
+  """Télécharge nativement les deux variantes utiles, en parallèle : 360p
+  pour Gemini et 720p pour le proxy, directement à la bonne résolution
   plutôt que par réencodage local (gain mesuré : ~105s de réencodage 360p
-  évités sur une source 1080p). Repli silencieux par variante si YouTube ne
-  propose pas ce format précis pour cette vidéo (l'appelant retombe alors
-  sur l'ancien réencodage depuis le raw). Gemini n'attend donc que les 2
-  variantes légères, pas le raw.
+  évités). AUCUN 1080p en cas normal : les rendus retéléchargent leurs
+  segments utiles en 1080p.
+
+  Repli si YouTube ne propose pas l'un de ces formats pour cette vidéo
+  (ex. vidéo verticale : « height<=720 » n'en retient aucun) : un
+  téléchargement 1080p max TRANSITOIRE (`source_output`, dans le dossier
+  temporaire) démarre en tâche de fond ; l'appelant en dérive la variante
+  manquante, puis tout le dossier est supprimé. Retourne
+  (tâche de repli ou None, 360p natif, 720p natif).
 
   need_lowres_native/need_proxy_native : False si cette variante est déjà
-  valide côté appelant (brief phase A, résistance, suite, 2026-11-18,
-  point 3) — évite de la retélécharger pour la jeter juste après sur une
-  reprise où seul le raw manque (gaspillage mesuré : ~30s de 360p/720p natifs
-  refaits en vain)."""
+  valide côté appelant — évite de la retélécharger pour la jeter."""
   await clipper_store.update_source(source_id, status=clipper_store.DOWNLOADING, message="Téléchargement en cours...")
   await clipper_store.step_start(source_id, "download")
 
   apply_proxy = "youtube" in YTDLP_PROXY_PLATFORMS
-  work_dir = clipper_store.source_dir(user_id, source_id)
   requested_seconds = requested_end - requested_start
   use_whole, source_duration = await _should_download_whole_video(url, apply_proxy, audio_language, requested_seconds)
 
   raw_dir = os.path.join(work_dir, "_dl_raw")
   low_dir = os.path.join(work_dir, "_dl_low")
   proxy_dir = os.path.join(work_dir, "_dl_proxy")
-  dirs_needed = [raw_dir]
+  dirs_needed = []
   if need_lowres_native:
     dirs_needed.append(low_dir)
   if need_proxy_native:
@@ -886,7 +932,33 @@ async def _start_youtube_variant_downloads(
   for d in dirs_needed:
     os.makedirs(d, exist_ok=True)
 
-  async def _raw_and_place() -> None:
+  async def _best_effort(dir_: str, max_height: int, faststart: bool, label: str) -> str | None:
+    try:
+      return await _download_one_variant(
+        source_id, url, dir_, requested_start, requested_end, audio_language,
+        apply_proxy, use_whole, source_duration, max_height=max_height, faststart=faststart, label=label,
+      )
+    except Exception as e:
+      print(f"[clipper] source={source_id} variante {max_height}p indisponible nativement, repli sur réencodage local : {e}")
+      shutil.rmtree(dir_, ignore_errors=True)
+      return None
+
+  async def _skip(dir_: str) -> None:
+    shutil.rmtree(dir_, ignore_errors=True)
+    return None
+
+  lowres_native, proxy_native = await asyncio.gather(
+    _best_effort(low_dir, 360, False, label="360p") if need_lowres_native else _skip(low_dir),
+    _best_effort(proxy_dir, 720, True, label="720p") if need_proxy_native else _skip(proxy_dir),
+  )
+
+  needs_fallback = (need_lowres_native and lowres_native is None) or (need_proxy_native and proxy_native is None)
+  if not needs_fallback:
+    await clipper_store.step_done(source_id, "download", message="Variantes natives 360p/720p.")
+    return None, lowres_native, proxy_native
+
+  async def _source_and_place() -> None:
+    os.makedirs(raw_dir, exist_ok=True)
     try:
       source_file = await _download_raw_with_retries(
         source_id, url, raw_dir, requested_start, requested_end, audio_language,
@@ -905,80 +977,32 @@ async def _start_youtube_variant_downloads(
       )
       await clipper_store.step_failed(source_id, "download", err.code, err.message)
       raise err
-    shutil.move(source_file, raw_output)
+    os.makedirs(os.path.dirname(source_output), exist_ok=True)
+    shutil.move(source_file, source_output)
     shutil.rmtree(raw_dir, ignore_errors=True)
 
-  raw_task = asyncio.create_task(_raw_and_place())
-
-  async def _best_effort(dir_: str, max_height: int, faststart: bool, label: str) -> str | None:
-    try:
-      return await _download_one_variant(
-        source_id, url, dir_, requested_start, requested_end, audio_language,
-        apply_proxy, use_whole, source_duration, max_height=max_height, faststart=faststart, label=label,
-      )
-    except Exception as e:
-      print(f"[clipper] source={source_id} variante {max_height}p indisponible nativement, repli sur réencodage local : {e}")
-      shutil.rmtree(dir_, ignore_errors=True)
-      return None
-
-  async def _skip(dir_: str) -> None:
-    shutil.rmtree(dir_, ignore_errors=True)
-    return None
-
-  try:
-    lowres_native, proxy_native = await asyncio.gather(
-      _best_effort(low_dir, 360, False, label="360p") if need_lowres_native else _skip(low_dir),
-      _best_effort(proxy_dir, 720, True, label="720p") if need_proxy_native else _skip(proxy_dir),
-    )
-  except BaseException:
-    # `raw_task` est encore local à cette fonction tant qu'elle n'a pas
-    # retourné — si tout `run_analysis` est annulé/plante pendant que les
-    # variantes légères téléchargent encore, le garde-fou de run_analysis
-    # (qui annule raw_task) ne peut pas encore le voir : il faut le faire ici.
-    if not raw_task.done():
-      raw_task.cancel()
-    raise
-  return raw_task, lowres_native, proxy_native
+  return asyncio.create_task(_source_and_place()), lowres_native, proxy_native
 
 
-async def _settle_raw_download(source_id: str, raw_task: "asyncio.Task | None", raw: str) -> None:
-  """Joint le téléchargement du raw lancé en tâche de fond (variantes
-  YouTube natives, brief point 2) — déplacé juste avant les miniatures,
-  seule étape encore à avoir besoin du raw une fois Gemini/Whisper lancés
-  sur la 360p seule.
+async def _settle_source_download(source_id: str, source_task: "asyncio.Task | None") -> None:
+  """Joint le téléchargement de repli (transitoire) s'il a été lancé.
 
-  NON CRITIQUE (brief qualité, suite, 2026-11-17) : le raw ne sert qu'au
-  montage (rendu final, miniatures) — si son téléchargement échoue même
-  après les tentatives de _download_raw_with_retries, l'analyse se termine
-  quand même en `analyzed` (Gemini a déjà travaillé sur la 360p, obtenue
-  indépendamment). `raw_path` reste alors vide ; le montage (phase 4)
-  retéléchargera les segments nécessaires au moment du rendu. L'échec est
-  déjà marqué sur l'étape (step_failed) dans _start_youtube_variant_downloads
-  — ici, on le convertit juste en avertissement plutôt que de le propager."""
-  if raw_task is None:
+  NON CRITIQUE ici : les étapes qui en dépendent (360p, proxy) le joignent
+  elles-mêmes et font échouer l'analyse ou posent leur propre avertissement ;
+  cette jonction ne sert qu'à ne jamais laisser la tâche orpheline et à
+  marquer `download` terminé. Une erreur est déjà marquée sur l'étape
+  (step_failed) dans _start_youtube_variant_downloads."""
+  if source_task is None:
     return
   try:
-    await raw_task
+    await source_task
   except asyncio.CancelledError:
     raise
   except Exception as e:
     message = e.message if isinstance(e, ClipperError) else (str(e) or "Erreur interne inattendue.")
-    await clipper_store.add_warning(
-      source_id, "Version haute qualité indisponible, elle sera retéléchargée au montage.",
-    )
-    print(f"[clipper] source={source_id} raw 1080p indisponible, analyse poursuivie sans lui (non bloquant) : {message}")
+    print(f"[clipper] source={source_id} téléchargement de repli indisponible (non bloquant ici) : {message}")
     return
-
-  codec, height = await ffmpeg.probe_video_stream(raw)
-  if height is not None and height < 1080:
-    await clipper_store.add_warning(
-      source_id,
-      f"Vidéo source en {height}p : aucun flux ≥1080p disponible pour cette vidéo, "
-      "le rendu 1080×1920 sera en moins bonne qualité.",
-    )
-  message = f"Codec vidéo : {codec or '?'} ({height or '?'}p)" if codec else None
-  await clipper_store.step_done(source_id, "download", message=message)
-  await clipper_store.update_source(source_id, raw_path=raw)
+  await clipper_store.step_done(source_id, "download", message="Téléchargement de repli (transitoire).")
 
 
 async def _should_download_whole_video(
@@ -1008,7 +1032,7 @@ async def _should_download_whole_video(
 
 
 async def _run_proxy_step(
-  source_id: str, raw_task: "asyncio.Task | None", raw: str, proxy: str, proxy_native: str | None = None,
+  source_id: str, source_task: "asyncio.Task | None", source_video: str, proxy: str, proxy_native: str | None = None,
 ) -> bool:
   """Étape non critique (brief point 3) — une erreur ici ne fait jamais
   échouer l'analyse, juste un avertissement affiché au lieu du proxy.
@@ -1018,19 +1042,20 @@ async def _run_proxy_step(
   elle-même ici plutôt que de compter sur l'appelant pour récupérer son
   résultat après coup.
 
-  proxy_native : fichier 720p déjà téléchargé nativement en parallèle du raw
+  proxy_native : fichier 720p déjà téléchargé nativement en parallèle du 360p
   (brief point 2) — juste déplacé, aucun réencodage/remux. Repli sur
-  l'ancien réencodage (depuis `raw`, donc après avoir joint `raw_task` s'il
+  l'ancien réencodage (depuis `source_video`, donc après avoir joint `source_task` s'il
   tourne encore) si ce natif n'est pas arrivé."""
   await clipper_store.step_start(source_id, "proxy_720p")
   try:
     if proxy_native and os.path.exists(proxy_native):
+      os.makedirs(os.path.dirname(proxy), exist_ok=True)
       shutil.move(proxy_native, proxy)
       shutil.rmtree(os.path.dirname(proxy_native), ignore_errors=True)
     else:
-      if raw_task is not None:
-        await raw_task
-      await ffmpeg.make_proxy_720p(source_id, raw, proxy, threads=CLIPPER_PROXY_FFMPEG_THREADS or None)
+      if source_task is not None:
+        await source_task
+      await ffmpeg.make_proxy_720p(source_id, source_video, proxy, threads=CLIPPER_PROXY_FFMPEG_THREADS or None)
     await clipper_store.update_source(source_id, proxy_path=proxy)
     await clipper_store.step_done(source_id, "proxy_720p")
     return True
@@ -1042,7 +1067,7 @@ async def _run_proxy_step(
     return False
 
 
-async def _run_thumbnails_step(source_id: str, raw: str, thumb_dir: str, contents: list[dict]) -> list[dict]:
+async def _run_thumbnails_step(source_id: str, video: str, thumb_dir: str, contents: list[dict]) -> list[dict]:
   """Étape non critique (brief point 3) — une erreur ici laisse l'analyse
   `analyzed` avec un avertissement, les contenus restent utilisables sans
   miniature (le front affiche un placeholder)."""
@@ -1051,7 +1076,7 @@ async def _run_thumbnails_step(source_id: str, raw: str, thumb_dir: str, content
     os.makedirs(thumb_dir, exist_ok=True)
     thumb_paths = [os.path.join(thumb_dir, f"content_{i}.jpg") for i in range(len(contents))]
     await asyncio.gather(*(
-      ffmpeg.extract_frame(source_id, raw, content["segments"][0]["start"] + 2, p)
+      ffmpeg.extract_frame(source_id, video, content["segments"][0]["start"] + 2, p)
       for content, p in zip(contents, thumb_paths)
     ))
     for content, p in zip(contents, thumb_paths):

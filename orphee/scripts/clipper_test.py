@@ -34,6 +34,7 @@ sys.path.insert(0, "/app")
 from app.auth import create_token  # noqa: E402
 from app.config import DATABASE_URL, WHISPER_PRICE_PER_MINUTE  # noqa: E402
 from app.services.pricing import estimate_verify_cost, gemini_prices_per_million, gemini_verify_prices_per_million  # noqa: E402
+from app.storage import paths  # noqa: E402
 
 API_BASE = "http://localhost:8000"
 TERMINAL_STATUSES = {"analyzed", "failed", "cancelled", "expired"}
@@ -86,7 +87,7 @@ def _results_dir() -> Path:
   read-only). On vérifie en écrivant pour de vrai, pas juste en supposant
   que le point de montage habituel est disponible."""
   candidates = [
-    Path(os.getenv("CLIPPER_TEST_RESULTS_DIR", "/storage/clipper_test_results")),
+    Path(os.getenv("CLIPPER_TEST_RESULTS_DIR", paths.test_results_dir())),
     Path("/tmp/clipper_test_results"),
   ]
   for d in candidates:

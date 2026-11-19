@@ -1,8 +1,6 @@
 import asyncio
 import contextvars
 import json
-import os
-import shutil
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
@@ -10,7 +8,8 @@ from typing import Optional
 import psycopg
 from psycopg.rows import dict_row
 
-from .config import DATABASE_URL, STORAGE_ROOT
+from .config import DATABASE_URL
+from .storage import fsops, paths, retention
 
 # Brief, suite tâche 6, 2026-11-18 : reflète la progression d'un job
 # exécuté par un WORKER vers orphee_tasks.progress (débit limité via
@@ -50,30 +49,21 @@ _processes: dict[str, list[asyncio.subprocess.Process]] = {}
 _cancelled_ids: set[str] = set()
 
 
-def _job_dir(user_id: str, job_id: str) -> str:
-  return os.path.join(STORAGE_ROOT, user_id, job_id)
-
-def _job_file(user_id: str, job_id: str) -> str:
-  return os.path.join(_job_dir(user_id, job_id), "job.json")
-
 def final_path(user_id: str, job_id: str) -> str:
-  return os.path.join(_job_dir(user_id, job_id), "final.mp4")
+  return paths.job_final_path(user_id, job_id)
 
 
 def cleanup_job_artifacts(user_id: str, job_id: str) -> None:
   """Supprime raw/, clips/ et overlays/ après un render réussi — garde final.mp4."""
-  job_dir = _job_dir(user_id, job_id)
   for sub in ("raw", "clips", "overlays"):
-    path = os.path.join(job_dir, sub)
-    if os.path.isdir(path):
-      shutil.rmtree(path, ignore_errors=True)
+    fsops.delete_quietly(paths.job_subdir(user_id, job_id, sub), "job terminé : fichiers intermédiaires")
 
 
 def purge_job(job_id: str) -> None:
   """Supprime le répertoire d'un job sur disque et le retire du store en mémoire."""
   job = _jobs.pop(job_id, None)
   if job:
-    shutil.rmtree(_job_dir(job["user_id"], job_id), ignore_errors=True)
+    fsops.delete_quietly(paths.job_dir(job["user_id"], job_id), "job purgé de la mémoire")
 
 
 def create_job(user_id: str, title: Optional[str]) -> dict:
@@ -90,7 +80,7 @@ def create_job(user_id: str, title: Optional[str]) -> dict:
   }
 
   for sub in ("raw", "clips"):
-    os.makedirs(os.path.join(_job_dir(user_id, job_id), sub), exist_ok=True)
+    fsops.ensure_dir(paths.job_subdir(user_id, job_id, sub))
 
   _jobs[job_id] = job
   _persist(job)
@@ -192,18 +182,24 @@ def was_cancelled(job_id: str) -> bool:
 
 # ── Helpers DB appelés depuis les background tasks ────────────────────────────
 
-async def db_insert_job(job_id: str, user_id: str, title: str) -> None:
+async def db_insert_job(job_id: str, user_id: str, title: str, source_url: Optional[str] = None,
+                        start_time: Optional[str] = None, duration: Optional[int] = None,
+                        previous_job_id: Optional[str] = None) -> None:
+  """`source_url`/`start_time`/`duration` : ce qui a été demandé, gardé pour
+  pouvoir régénérer le téléchargement quand son fichier a expiré."""
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     await conn.execute(
-      "INSERT INTO orphee_jobs (id, user_id, title, status) VALUES (%s, %s, %s, 'pending')",
-      (job_id, user_id, title),
+      "INSERT INTO orphee_jobs (id, user_id, title, status, source_url, dl_start_time, dl_duration, previous_job_id) "
+      "VALUES (%s, %s, %s, 'pending', %s, %s, %s, %s)",
+      (job_id, user_id, title, source_url, start_time, duration, previous_job_id),
     )
 
 async def db_update_job_status(job_id: str, status: str, error: Optional[str] = None, file_size_bytes: Optional[int] = None, duration_seconds: Optional[int] = None) -> None:
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     await conn.execute(
-      "UPDATE orphee_jobs SET status = %s, error = %s, file_size_bytes = %s, duration_seconds = %s WHERE id = %s",
-      (status, error, file_size_bytes, duration_seconds, job_id),
+      "UPDATE orphee_jobs SET status = %s, error = %s, file_size_bytes = %s, duration_seconds = %s, "
+      "finished_at = CASE WHEN %s = 'done' THEN now() ELSE finished_at END WHERE id = %s",
+      (status, error, file_size_bytes, duration_seconds, status, job_id),
     )
 
 async def db_get_active_job_for_user(user_id: str) -> Optional[dict]:
@@ -256,28 +252,13 @@ async def db_recover_interrupted_jobs() -> int:
   return len(rows)
 
 async def db_cleanup_max_jobs(user_id: str, max_jobs: int) -> None:
-  """Supprime les jobs DONE les plus anciens si le quota est dépassé."""
-  import shutil as _shutil
-  async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
-    async with conn.cursor() as cur:
-      await cur.execute(
-        "SELECT id FROM orphee_jobs WHERE user_id = %s AND status = 'done' ORDER BY created_at ASC",
-        (user_id,),
-      )
-      done_jobs = await cur.fetchall()
-
-    excess = len(done_jobs) - max_jobs
-    if excess <= 0:
-      return
-
-    for job in done_jobs[:excess]:
-      job_dir = os.path.join(STORAGE_ROOT, user_id, str(job["id"]))
-      if os.path.isdir(job_dir):
-        _shutil.rmtree(job_dir, ignore_errors=True)
-
-    ids = [str(j["id"]) for j in done_jobs[:excess]]
-    async with conn.cursor() as cur:
-      await cur.execute("DELETE FROM orphee_jobs WHERE id = ANY(%s)", (ids,))
+  """Au-delà de `max_jobs` téléchargements conservés, le FICHIER des plus
+  anciens est retiré du serveur (statut « retirée du serveur », régénérable) ;
+  la ligne n'est jamais supprimée : les données sont éternelles."""
+  rows = await retention.list_available_jobs(user_id)            # les plus anciens d'abord
+  excess = len(rows) - max_jobs
+  if excess > 0:
+    await retention.purge_job_files(rows[:excess], "max_jobs", "evicted")
 
 
 async def db_increment_user_metrics(user_id: str, duration_seconds: int, clips_used: int) -> None:
@@ -310,7 +291,7 @@ async def db_increment_metrics(duration_seconds: int, clips_used: int) -> None:
 def _persist(job: dict) -> None:
   """Écrit l'état du job dans job.json pour inspection manuelle."""
   try:
-    with open(_job_file(job["user_id"], job["job_id"]), "w") as f:
+    with open(paths.job_metadata_path(job["user_id"], job["job_id"]), "w") as f:
       json.dump(job, f, indent=2)
   except OSError:
     pass

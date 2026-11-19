@@ -15,6 +15,7 @@ from . import log_setup
 log_setup.install("worker")  # avant tout print() — voir log_setup.py
 
 from . import job_store, task_queue
+from .storage import cleaner, reservations
 from .clipper_task_handler import TASK_CANCEL_HOOKS as _CLIPPER_CANCEL_HOOKS, TASK_HANDLERS as _CLIPPER_TASK_HANDLERS
 from .montage_task_handler import (
   TASK_CANCEL_HOOKS as _MONTAGE_CANCEL_HOOKS, TASK_HANDLERS as _MONTAGE_TASK_HANDLERS,
@@ -62,6 +63,12 @@ async def _reaper_loop() -> None:
       await task_queue.release_orphaned_resource_slots()
     except Exception as e:
       print(f"[worker] reaper créneaux erreur : {e}")
+    try:
+      # Libère les réservations d'espace disque des tâches mortes (une
+      # tâche terminée libère la sienne elle-même ; ceci rattrape les crashs).
+      await reservations.release_orphaned()
+    except Exception as e:
+      print(f"[worker] reaper réservations erreur : {e}")
     try:
       await asyncio.wait_for(_shutdown.wait(), timeout=WORKER_REAPER_INTERVAL_SECONDS)
     except asyncio.TimeoutError:
@@ -254,7 +261,8 @@ async def main() -> None:
 
   slots = [asyncio.create_task(_run_one_slot(i)) for i in range(WORKER_CONCURRENCY)]
   reaper = asyncio.create_task(_reaper_loop())
-  await asyncio.gather(*slots, reaper)
+  storage_cleaner = asyncio.create_task(cleaner.cleaner_loop(_shutdown))
+  await asyncio.gather(*slots, reaper, storage_cleaner)
   print(f"[worker] {WORKER_ID} arrêté proprement.")
 
 

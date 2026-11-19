@@ -10,6 +10,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from app import clipper_store, task_queue
+from app.storage import paths
 from app.services import clipper_pipeline
 from app.services.clipper_errors import ClipperError
 
@@ -77,13 +78,6 @@ def env(monkeypatch, tmp_path):
   async def fake_update_source(source_id, **kwargs):
     clipper_store.update_source_memory(source_id, **{k: _unwrap(v) for k, v in kwargs.items()})
   monkeypatch.setattr(clipper_store, "update_source", fake_update_source)
-
-  monkeypatch.setattr(clipper_store, "source_dir",     lambda u, s: str(tmp_path / u / s))
-  monkeypatch.setattr(clipper_store, "raw_path",       lambda u, s: str(tmp_path / u / s / "raw.mp4"))
-  monkeypatch.setattr(clipper_store, "proxy_path",     lambda u, s: str(tmp_path / u / s / "proxy.mp4"))
-  monkeypatch.setattr(clipper_store, "lowres_path",    lambda u, s: str(tmp_path / u / s / "lowres.mp4"))
-  monkeypatch.setattr(clipper_store, "audio_path",     lambda u, s: str(tmp_path / u / s / "audio.mp3"))
-  monkeypatch.setattr(clipper_store, "thumbnails_dir", lambda u, s: str(tmp_path / u / s / "thumbnails"))
 
   monkeypatch.setattr(clipper_store, "set_gemini_alert_sent", _async_value(None))
   monkeypatch.setattr(clipper_store, "gemini_alert_already_sent", _async_value(False))
@@ -157,10 +151,11 @@ def env(monkeypatch, tmp_path):
     calls["update_moment_verify"].append((moment_id, a, kw))
   monkeypatch.setattr(clipper_store, "db_update_moment_verify", fake_update_moment_verify)
 
-  def fake_purge(user_id, source_id):
-    calls["purge"].append((user_id, source_id))
-    return True
-  monkeypatch.setattr(clipper_store, "purge_source_dir", fake_purge)
+  def fake_delete_path(path, reason):
+    if path.startswith(paths.sources_root()):  # le dossier temporaire de l'exécution ne compte pas
+      calls["purge"].append((path, reason))
+    return 0
+  monkeypatch.setattr(clipper_pipeline.fsops, "delete_path", fake_delete_path)
 
   async def fake_email(*a, **kw):
     calls["emails"].append(a)
@@ -547,27 +542,27 @@ async def test_retry_after_thumbnails_crash_does_not_recall_gemini_or_whisper(en
 # 2026-11-18) : un fichier marqué "done" mais absent/corrompu doit se
 # régénérer automatiquement, SANS jamais rappeler Gemini/Whisper. ─────────
 
-async def test_corrupt_raw_file_triggers_redownload_without_recalling_gemini(env, monkeypatch):
-  """`download` est marqué done avec un raw_path déjà en base — mais ce
-  fichier s'avère corrompu (ex. tué en plein merge lors d'une tentative
-  précédente) : la reprise doit le redétecter et retélécharger, jamais
-  juste faire confiance au statut "done", et jamais rappeler Gemini/Whisper
-  (déjà payés, déjà en base) pour autant."""
+async def test_corrupt_proxy_file_triggers_redownload_without_recalling_gemini(env, monkeypatch):
+  """`download` est marqué done avec ses dérivés déjà en base — mais le proxy
+  s'avère corrompu (ex. tué en plein merge lors d'une tentative précédente) :
+  la reprise doit le redétecter et retélécharger, jamais juste faire
+  confiance au statut "done", et jamais rappeler Gemini/Whisper (déjà payés,
+  déjà en base) pour autant."""
   steps = {s: clipper_store._blank_step() for s in clipper_store.ALL_STEPS}
-  for s in ("download", "lowres_audio", "gemini", "whisper", "recalibrate"):
+  for s in ("download", "lowres_audio", "gemini", "whisper", "recalibrate", "proxy_720p"):
     steps[s] = _done_step()
   _seed_source(
     status=clipper_store.FAILED, steps=steps,
-    raw_path="raw.mp4", lowres_path="lowres.mp4", audio_path="audio.mp3",
+    proxy_path="proxy.mp4", lowres_path="lowres.mp4", audio_path="audio.mp3",
     gemini_contents_raw=[dict(GOOD_CONTENT)],
     gemini_input_tokens=100, gemini_output_tokens=200, gemini_thinking_tokens=10,
     transcript_words_raw=[{"word": "hi", "start": 1.0, "end": 1.2}],
   )
 
-  async def fail_only_raw(path):
-    if path == "raw.mp4":
+  async def fail_only_proxy(path):
+    if path == "proxy.mp4":
       raise ClipperError("SOURCE_FILE_CORRUPT", f"Fichier vidéo/audio invalide ou incomplet ({path}) : moov atom not found")
-  monkeypatch.setattr(clipper_pipeline.ffmpeg, "ensure_valid_media", fail_only_raw)
+  monkeypatch.setattr(clipper_pipeline.ffmpeg, "ensure_valid_media", fail_only_proxy)
 
   monkeypatch.setattr(
     clipper_pipeline.gemini_clipper, "detect_contents",
@@ -602,11 +597,11 @@ async def test_valid_cached_files_are_reused_without_regenerating(env, monkeypat
   """Contre-épreuve : si les fichiers sont bien valides, aucune régénération
   ne doit avoir lieu (pas de régression introduite par la revalidation)."""
   steps = {s: clipper_store._blank_step() for s in clipper_store.ALL_STEPS}
-  for s in ("download", "lowres_audio", "gemini", "whisper", "recalibrate"):
+  for s in ("download", "lowres_audio", "gemini", "whisper", "recalibrate", "proxy_720p"):
     steps[s] = _done_step()
   _seed_source(
     status=clipper_store.FAILED, steps=steps,
-    raw_path="raw.mp4", lowres_path="lowres.mp4", audio_path="audio.mp3",
+    proxy_path="proxy.mp4", lowres_path="lowres.mp4", audio_path="audio.mp3",
     gemini_contents_raw=[dict(GOOD_CONTENT)],
     gemini_input_tokens=100, gemini_output_tokens=200, gemini_thinking_tokens=10,
     transcript_words_raw=[{"word": "hi", "start": 1.0, "end": 1.2}],
@@ -626,7 +621,7 @@ async def test_valid_cached_files_are_reused_without_regenerating(env, monkeypat
   assert redownload_calls == []
   stored = clipper_store.get_source("s1")
   assert stored["status"] == clipper_store.ANALYZED
-  assert stored["raw_path"] == "raw.mp4"  # jamais réécrit : le fichier existant a été réutilisé tel quel
+  assert stored["proxy_path"] == "proxy.mp4"  # jamais réécrit : le fichier existant a été réutilisé tel quel
 
 
 async def test_retry_without_force_rejects_rerunning_already_done_gemini(env):
@@ -1036,11 +1031,11 @@ async def test_circuit_breaker_not_consulted_when_download_already_valid(env, mo
   déjà valide)."""
   monkeypatch.setattr(clipper_pipeline, "YTDLP_PROXY_PLATFORMS", {"youtube"})
   steps = {s: clipper_store._blank_step() for s in clipper_store.ALL_STEPS}
-  for s in ("download", "lowres_audio", "gemini", "whisper", "recalibrate"):
+  for s in ("download", "lowres_audio", "gemini", "whisper", "recalibrate", "proxy_720p"):
     steps[s] = _done_step()
   _seed_source(
     platform="youtube", status=clipper_store.FAILED, steps=steps,
-    raw_path="raw.mp4", lowres_path="lowres.mp4", audio_path="audio.mp3",
+    proxy_path="proxy.mp4", lowres_path="lowres.mp4", audio_path="audio.mp3",
     gemini_contents_raw=[dict(GOOD_CONTENT)],
     gemini_input_tokens=100, gemini_output_tokens=200, gemini_thinking_tokens=10,
     transcript_words_raw=[{"word": "hi", "start": 1.0, "end": 1.2}],
@@ -1270,3 +1265,30 @@ async def test_prepare_retry_not_blocked_when_no_new_cost_may_be_incurred(env, m
 
   assert calls == []
   assert plan["new_cost_may_be_incurred"] is False
+
+
+# ── Stockage : fin d'analyse et dossier temporaire ──────────────────────────
+
+async def test_finished_analysis_drops_the_360p_and_starts_the_48_hour_clock(env, monkeypatch):
+  _seed_source()
+  monkeypatch.setattr(clipper_pipeline.gemini_clipper, "detect_contents", _async_value(([dict(GOOD_CONTENT)], 10, 20, 0, "{}")))
+  monkeypatch.setattr(clipper_pipeline.transcribe_service, "transcribe_words", _async_value([]))
+  deleted = []
+  monkeypatch.setattr(clipper_pipeline.fsops, "delete_quietly", lambda path, reason: deleted.append((path, reason)) or 0)
+
+  await clipper_pipeline.run_analysis("s1", "u1", "https://x", "twitch", 0.0, 60.0, "chan", "title", transcribe=False)
+
+  stored = clipper_store.get_source("s1")
+  assert stored["status"] == clipper_store.ANALYZED
+  assert stored["last_accessed_at"] is not None and stored["lowres_path"] is None
+  assert any(p == paths.lowres_path("s1") and "360p" in r for p, r in deleted)
+  assert any(p == paths.tmp_dir("s1") for p, _ in deleted)          # dossier temporaire supprimé (sans bail : clé = source)
+
+
+async def test_temporary_folder_is_removed_even_when_the_analysis_fails(env, monkeypatch):
+  _seed_source()
+  monkeypatch.setattr(clipper_pipeline, "_download_range", _async_raise(ClipperError("SOURCE_UNSUPPORTED", "nope")))
+  deleted = []
+  monkeypatch.setattr(clipper_pipeline.fsops, "delete_quietly", lambda path, reason: deleted.append(path) or 0)
+  await clipper_pipeline.run_analysis("s1", "u1", "https://x", "twitch", 0.0, 60.0, "chan", "title")
+  assert paths.tmp_dir("s1") in deleted

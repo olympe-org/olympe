@@ -1,5 +1,3 @@
-import os
-import shutil
 
 import psutil
 import psycopg
@@ -9,7 +7,7 @@ from pydantic import BaseModel
 
 from .. import admin_settings
 from ..auth import hash_password, require_auth
-from ..config import STORAGE_ROOT
+from ..storage import fsops, paths, stats as storage_stats
 from ..db import get_db
 from ..job_store import get_active_jobs_for_user
 
@@ -171,9 +169,7 @@ async def update_user(
       to_delete = done_jobs[:excess]
       for job in to_delete:
         job_id = str(job["id"])
-        job_dir = os.path.join(STORAGE_ROOT, user_id, job_id)
-        if os.path.isdir(job_dir):
-          shutil.rmtree(job_dir, ignore_errors=True)
+        fsops.delete_quietly(paths.job_dir(user_id, job_id), "quota de jobs réduit par l'admin")
       ids_to_delete = [str(j["id"]) for j in to_delete]
       async with conn.cursor() as cur:
         await cur.execute(
@@ -210,6 +206,9 @@ async def delete_user(
   conn: psycopg.AsyncConnection = Depends(get_db),
 ):
   """Supprime le user, ses jobs en DB et son dossier de stockage."""
+  # Fichiers d'abord (sources et rendus de l'utilisateur) : la suppression de
+  # l'utilisateur cascade en base, mais jamais sur le disque.
+  await storage_stats.delete_user_files(user_id)
   async with conn.cursor() as cur:
     await cur.execute(
       "DELETE FROM orphee_users WHERE id = %s RETURNING id",
@@ -219,9 +218,7 @@ async def delete_user(
       raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
   await conn.commit()
 
-  user_dir = os.path.join(STORAGE_ROOT, user_id)
-  if os.path.isdir(user_dir):
-    shutil.rmtree(user_dir, ignore_errors=True)
+  fsops.delete_quietly(paths.user_jobs_dir(user_id), "utilisateur supprimé")
 
   return {"detail": "Utilisateur supprimé."}
 

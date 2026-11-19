@@ -1,7 +1,7 @@
 import os
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -9,9 +9,13 @@ from .. import clipper_store, task_queue
 from ..auth import require_auth
 from ..clipper_task_handler import (
   EXTRACT_TRANSCRIBE_TASK_TYPE as CLIPPER_EXTRACT_TRANSCRIBE_TASK_TYPE,
-  QUEUE_NAME as CLIPPER_QUEUE_NAME, TASK_TYPE as CLIPPER_TASK_TYPE,
+  QUEUE_NAME as CLIPPER_QUEUE_NAME, RESTORE_ENTITY_TYPE, RESTORE_TASK_TYPE, TASK_TYPE as CLIPPER_TASK_TYPE,
 )
-from ..config import CLIPPER_MAX_ANALYSIS_SECONDS, CLIPPER_TRANSCRIBE_DEFAULT, STORAGE_ROOT, YTDLP_PROXY_PLATFORMS
+from ..config import CLIPPER_MAX_ANALYSIS_SECONDS, CLIPPER_TRANSCRIBE_DEFAULT, YTDLP_PROXY_PLATFORMS
+from .. import media_tokens
+from ..file_serving import serve_video
+from ..storage import paths, retention
+from ..storage.settings import load_policy
 from ..services import yt_dlp
 from ..services import budget
 from ..services.clipper_errors import ClipperError
@@ -42,6 +46,28 @@ _HTTP_STATUS_FOR_CODE = {
   "PROVIDER_BILLING_EXHAUSTED": 503,
   "BUDGET_CAP_REACHED":        503,
 }
+
+
+FILES_PREPARING_MESSAGE = "Préparation de la vidéo..."
+FILES_EXPIRED_MESSAGE = "La vidéo n'est plus gardée sur le serveur : elle sera préparée à nouveau à ta prochaine ouverture."
+
+
+def _files_view(row: dict) -> dict:
+  state = retention.source_files_state(row)
+  return {
+    "files_available": state == "ready",
+    "files_state": state,
+    "files_message": {"preparing": FILES_PREPARING_MESSAGE, "expired": FILES_EXPIRED_MESSAGE}.get(state),
+  }
+
+
+async def _with_fresh_files(source: dict) -> dict:
+  """L'API ne reçoit plus les mises à jour du worker/nettoyeur dans sa
+  mémoire : l'état des fichiers est relu en base (jamais le cache)."""
+  fresh = await clipper_store.db_get_source(str(source.get("source_id") or source.get("id")))
+  if fresh is None:
+    return source
+  return {**source, **{k: fresh.get(k) for k in ("purged_at", "purged_reason", "restore_requested_at", "proxy_path", "last_accessed_at")}}
 
 
 def _raise(err: ClipperError) -> None:
@@ -248,6 +274,8 @@ async def get_source(source_id: str, user: dict = Depends(require_auth)):
   if str(source["user_id"]) != str(user["id"]) and not user["is_admin"]:
     raise HTTPException(status_code=403, detail="Accès refusé.")
 
+  source = await _with_fresh_files(source)
+  await retention.touch_source(source_id)  # lecteur / éditeur : garde le proxy et l'audio 48 h de plus
   moments, rejected_moments = [], []
   if source["status"] == clipper_store.ANALYZED:
     moments = await clipper_store.db_get_moments(source_id)
@@ -295,6 +323,8 @@ async def get_history_detail(source_id: str, user: dict = Depends(require_auth))
   if not source or (str(source["user_id"]) != str(user["id"]) and not user["is_admin"]):
     raise HTTPException(status_code=404, detail="Source introuvable.")
 
+  source = await _with_fresh_files(source)
+  await retention.touch_source(source_id)
   moments = await clipper_store.db_get_moments(source_id)
   rejected_moments = await clipper_store.db_get_rejected_moments(source_id)
   step_history = await clipper_store.db_get_step_history(source_id) if user["is_admin"] else None
@@ -306,15 +336,6 @@ async def get_history_detail(source_id: str, user: dict = Depends(require_auth))
   )
 
 
-def _is_safe_storage_path(path: str) -> bool:
-  """`thumbnail_path` vient de la base, pas de l'utilisateur, mais on ne
-  fait jamais confiance à un chemin servi tel quel — doit rester sous
-  STORAGE_ROOT, jamais en sortir (traversée de répertoire)."""
-  real_root = os.path.realpath(STORAGE_ROOT)
-  real_path = os.path.realpath(path)
-  return real_path == real_root or real_path.startswith(real_root + os.sep)
-
-
 @router.get("/moments/{moment_id}/thumbnail")
 async def get_moment_thumbnail(moment_id: str, user: dict = Depends(require_auth)):
   """404 (pas 403) sur un mauvais propriétaire, même logique que l'historique."""
@@ -323,13 +344,10 @@ async def get_moment_thumbnail(moment_id: str, user: dict = Depends(require_auth
     raise HTTPException(status_code=404, detail="Contenu introuvable.")
 
   path = moment.get("thumbnail_path")
-  if (
-    moment.get("purged_at") is not None
-    or not path
-    or not _is_safe_storage_path(path)
-    or not os.path.isfile(path)
-  ):
-    raise HTTPException(status_code=404, detail="Miniature indisponible (purgée ou non générée).")
+  # Les miniatures survivent à l'expiration des vidéos (quelques Ko, non
+  # recréables sans retélécharger) : seul un fichier absent est un 404.
+  if not path or not paths.is_under_storage(path) or not os.path.isfile(path):
+    raise HTTPException(status_code=404, detail="Miniature indisponible (non générée).")
   return FileResponse(path, media_type="image/jpeg")
 
 
@@ -342,15 +360,81 @@ async def transcribe_moment(moment_id: str, user: dict = Depends(require_auth)):
   moment = await clipper_store.db_get_moment_with_owner(moment_id)
   if not moment or (str(moment["user_id"]) != str(user["id"]) and not user["is_admin"]):
     raise HTTPException(status_code=404, detail="Contenu introuvable.")
-  if moment.get("purged_at") is not None:
-    raise HTTPException(status_code=409, detail="Les fichiers de cette analyse ont été purgés — relance l'analyse (/retry) avant de transcrire un extrait.")
-
   task_id = await task_queue.enqueue_task(
     task_type=CLIPPER_EXTRACT_TRANSCRIBE_TASK_TYPE, queue_name=CLIPPER_QUEUE_NAME, user_id=str(user["id"]),
     payload={"moment_id": moment_id},
     related_entity_type="clipper_moment", related_entity_id=moment_id,
   )
   return {"task_id": task_id, "moment_id": moment_id, "status": "queued"}
+
+
+async def _owned_source(source_id: str, user: dict) -> dict:
+  source = await clipper_store.db_get_source(source_id)
+  if not source or (str(source["user_id"]) != str(user["id"]) and not user["is_admin"]):
+    raise HTTPException(status_code=404, detail="Source introuvable.")
+  return source
+
+
+@router.post("/sources/{source_id}/proxy-url")
+async def get_source_proxy_url(source_id: str, user: dict = Depends(require_auth)):
+  """URL signée du proxy 720p, utilisable directement dans `<video src>` (lecture
+  progressive, seek) : jeton lié à CET utilisateur et à CETTE source, valable
+  `storage_media_url_ttl_hours` (6 h par défaut). Seul endpoint qui demande le JWT."""
+  await _owned_source(source_id, user)
+  policy = await load_policy()
+  token, expires_at = media_tokens.create_media_token(
+    str(user["id"]), media_tokens.KIND_SOURCE_PROXY, source_id, policy.media_url_ttl_hours, user.get("token_version"))
+  return media_tokens.media_url_response(f"/clipper/sources/{source_id}/proxy", token, expires_at)
+
+
+@router.get("/sources/{source_id}/proxy")
+async def get_source_proxy(source_id: str, request: Request, token: str = Query(..., min_length=1)):
+  """Le proxy 720p de la source (lecteur des moments, cadrage, ajustement des
+  bornes), via l'URL signée de POST /sources/{id}/proxy-url ; requêtes Range
+  acceptées (206). Chaque lecture compte comme un accès : le fichier est gardé
+  48 h de plus. Fichier expiré : 409 SOURCE_FILES_EXPIRED — le front appelle
+  alors POST /clipper/sources/{id}/prepare."""
+  source = await clipper_store.db_get_source(source_id)
+  if not source:
+    raise HTTPException(status_code=404, detail="Source introuvable.")
+  media_tokens.authorize_media_token(
+    token, media_tokens.KIND_SOURCE_PROXY, source_id, source["user_id"], await media_tokens.load_token_user(token))
+  await retention.touch_source(source_id)
+  path = source.get("proxy_path")
+  if source.get("purged_at") is not None or not path or not paths.is_under_storage(path) or not os.path.isfile(path):
+    raise HTTPException(status_code=409, detail={
+      "code": "SOURCE_FILES_EXPIRED", "files_state": retention.source_files_state(source),
+      "message": FILES_EXPIRED_MESSAGE, "action": "Appelle POST /clipper/sources/{id}/prepare pour préparer la vidéo.",
+    })
+  title = source.get("title") or "video"
+  return serve_video(request, path, f"{title[:80]}_{source_id[:8]}_720p.mp4", inline=True, title=title)
+
+
+@router.post("/sources/{source_id}/prepare", status_code=202)
+async def prepare_source_files(source_id: str, user: dict = Depends(require_auth)):
+  """Prépare (retélécharge) la vidéo d'une source dont les fichiers ont
+  expiré — via la file, SANS rappeler l'IA, sans aucun coût. Idempotent :
+  fichiers présents -> `ready` ; déjà en préparation -> `preparing` ; sinon
+  met la tâche en file. Suivi : GET /tracking/source_files/{id}[/stream]."""
+  source = await _owned_source(source_id, user)
+  if source["status"] in clipper_store.ACTIVE_STATUSES:
+    raise HTTPException(status_code=409, detail="L'analyse de cette source est encore en cours.")
+  await retention.touch_source(source_id)
+  state = retention.source_files_state(source)
+  if state == "ready":
+    return {"source_id": source_id, "files_state": "ready", "files_message": None}
+  if state == "preparing":
+    task = await task_queue.get_latest_task_for_entity(RESTORE_ENTITY_TYPE, source_id)
+    if task is not None and task["status"] in ("queued", "leased", "running"):
+      return {"source_id": source_id, "files_state": "preparing", "files_message": FILES_PREPARING_MESSAGE, "task_id": str(task["id"])}
+    await retention.clear_restore_request(source_id)  # demande restée sans tâche vivante : on la refait
+  if not await retention.request_restore(source_id):
+    return {"source_id": source_id, "files_state": "preparing", "files_message": FILES_PREPARING_MESSAGE}
+  task_id = await task_queue.enqueue_task(
+    task_type=RESTORE_TASK_TYPE, queue_name=CLIPPER_QUEUE_NAME, user_id=str(source["user_id"]),
+    payload={"source_id": source_id}, related_entity_type=RESTORE_ENTITY_TYPE, related_entity_id=source_id,
+  )
+  return {"source_id": source_id, "files_state": "preparing", "files_message": FILES_PREPARING_MESSAGE, "task_id": task_id}
 
 
 @router.post("/sources/{source_id}/retry")
@@ -456,7 +540,7 @@ async def _source_view(
     # Juste un booléen, jamais le chemin — permet au front de proposer la
     # lecture/scrub dès que le proxy est prêt, sans attendre la fin complète
     # de l'analyse (le proxy tourne en tâche de fond, indépendant du reste).
-    "proxy_ready": bool(source.get("proxy_path")),
+    "proxy_ready": bool(source.get("proxy_path")) and source.get("purged_at") is None,
     # Suivi par étape + avertissements non bloquants (brief points 2-3) —
     # visibles utilisateur ET admin : ce ne sont pas des coûts/tokens, juste
     # un état d'avancement (le front en a besoin pour afficher un placeholder
@@ -465,9 +549,11 @@ async def _source_view(
     "steps":      source.get("steps") or {},
     "warnings":   source.get("warnings") or [],
     # Les données (source, contenus) ne sont jamais purgées — seuls les
-    # fichiers (raw/proxy/lowres/audio/miniatures) le sont après
-    # RAW_GRACE_HOURS. Ce booléen dit si les fichiers sont encore là.
-    "files_available": source.get("purged_at") is None,
+    # fichiers vidéo (proxy 720p, audio) expirent, 48 h après le dernier
+    # accès, et reviennent tout seuls via POST /clipper/sources/{id}/prepare.
+    # `files_state` : ready | expired | preparing (« préparation de la
+    # vidéo »). Les miniatures, elles, restent servies.
+    **_files_view(source),
     # Durée de vidéo analysée : visible utilisateur ET admin (voir tableau de
     # visibilité) — distinct des tokens/coûts, réservés à l'admin ci-dessous.
     "analyzed_start_seconds": float(start) if start is not None else None,
@@ -620,7 +706,7 @@ def _history_list_item_view(row: dict, is_admin: bool) -> dict:
     "transcribe":      bool(row.get("transcribe", True)),
     "warnings":        row.get("warnings") or [],
     "contents_count":  row.get("contents_count") or 0,
-    "files_available": row.get("purged_at") is None,
+    **_files_view(row),
     "thumbnail_url": (
       f"/clipper/moments/{row['top_moment_id']}/thumbnail"
       if row.get("top_moment_id") and row.get("top_thumbnail_path") else None

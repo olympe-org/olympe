@@ -1,6 +1,7 @@
 """Vues JSON du montage (rendus, vidéos, lots, scènes, presets).
 Jamais de coût ni de token, quel que soit l'appelant ; l'admin voit en plus
 le propriétaire et l'état technique de la tâche de file."""
+from datetime import timedelta
 from typing import Optional
 
 from .. import montage_store
@@ -17,11 +18,42 @@ def _error(render: dict) -> Optional[dict]:
   return error
 
 
-def video_view(render: dict) -> dict:
+FILE_AVAILABLE = "available"
+# Libellés affichés par le front (« expirée », « retirée du serveur »…).
+FILE_STATE_LABELS = {
+  "available": None,
+  "expired": "expirée",
+  "evicted": "retirée du serveur",
+  "deleted": "supprimée",
+}
+
+
+def file_summary(render: dict, ttl_days: Optional[float] = None) -> dict:
+  """État du fichier d'un rendu terminé (champs partagés par « Mes vidéos » et
+  « Mon espace »). `ttl_days` : durée de rétention courante — la date
+  d'expiration est finished_at + ttl, jamais stockée (l'admin peut la changer)."""
+  file_state = render.get("file_state") or FILE_AVAILABLE
+  available = file_state == FILE_AVAILABLE
+  finished = render.get("finished_at")
+  return {
+    "file_status": file_state,
+    "file_status_label": FILE_STATE_LABELS.get(file_state),
+    "file_available": available,
+    "can_regenerate": not available,
+    "expires_at": (finished + timedelta(days=ttl_days)) if (available and finished and ttl_days) else None,
+  }
+
+
+def video_view(render: dict, ttl_days: Optional[float] = None) -> dict:
   render_id = str(render["id"])
+  summary = file_summary(render, ttl_days)
   return {
     "id": render_id,
-    "file_url": f"/montage/videos/{render_id}/file",
+    "file_url": f"/montage/videos/{render_id}/file" if summary["file_available"] else None,
+    **summary,
+    "file_deleted_at": render.get("file_deleted_at"),
+    "regenerated_render_id": str(render["regenerated_render_id"]) if render.get("regenerated_render_id") else None,
+    # La miniature (≈ 100 Ko) survit à l'expiration du fichier vidéo : l'historique reste illustré.
     "thumbnail_url": f"/montage/videos/{render_id}/thumbnail" if render.get("thumbnail_path") else None,
     "duration_seconds": float(render["duration_seconds"]) if render.get("duration_seconds") is not None else None,
     "width": render.get("width"),
@@ -39,7 +71,7 @@ def video_view(render: dict) -> dict:
   }
 
 
-def render_view(render: dict, is_admin: bool, task: Optional[dict] = None) -> dict:
+def render_view(render: dict, is_admin: bool, task: Optional[dict] = None, ttl_days: Optional[float] = None) -> dict:
   view = {
     "id": str(render["id"]),
     "batch_id": str(render["batch_id"]),
@@ -53,7 +85,7 @@ def render_view(render: dict, is_admin: bool, task: Optional[dict] = None) -> di
     "warnings": render.get("warnings") or [],
     "created_at": render.get("created_at"),
     "updated_at": render.get("updated_at"),
-    "video": video_view(render) if render["status"] == montage_store.DONE else None,
+    "video": video_view(render, ttl_days) if render["status"] == montage_store.DONE else None,
   }
   if is_admin:
     view["user_id"] = str(render["user_id"])

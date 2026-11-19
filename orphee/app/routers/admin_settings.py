@@ -17,6 +17,7 @@ from ..config import (
   WHISPER_PRICE_PER_MINUTE,
 )
 from ..montage.limits import ADMIN_SETTING_FIELDS, SceneLimits, admin_setting_key
+from ..storage.settings import SETTINGS as STORAGE_SETTINGS
 from .admin import require_admin
 
 _MONTAGE_DEFAULT_LIMITS = SceneLimits()
@@ -32,6 +33,11 @@ def _positive_number(v: Any) -> None:
 def _non_negative_number(v: Any) -> None:
   if not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0:
     raise ValueError("doit être un nombre positif ou nul.")
+
+
+def _percent(v: Any) -> None:
+  if not isinstance(v, (int, float)) or isinstance(v, bool) or not 0 < v <= 100:
+    raise ValueError("doit être un pourcentage entre 0 (exclu) et 100.")
 
 
 def _non_empty_string(v: Any) -> None:
@@ -91,6 +97,12 @@ _REGISTRY: dict[str, tuple[Any, Any, bool]] = {
     for field in ADMIN_SETTING_FIELDS
   },
   "clipper_default_monthly_quota":      (_non_negative_number, 0, True),
+  # Stockage : rétention, seuils disque, quotas, coefficients d'estimation
+  # (storage/settings.py, orphee/docs/storage.md).
+  **{
+    key: ({"positive": _positive_number, "non_negative": _non_negative_number, "percent": _percent}[kind], default, True)
+    for key, (kind, default) in STORAGE_SETTINGS.items()
+  },
   # Pas encore consommé par le pipeline (voir rapport final) — le texte du
   # prompt de détection reste pour l'instant géré au niveau code
   # (PROMPT_VERSION, services/prompts/clipper_moments.py) ; exposé ici pour

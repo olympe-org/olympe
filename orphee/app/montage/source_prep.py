@@ -1,9 +1,9 @@
 """Préparation des sources d'un rendu : un fichier par clip, découpé à
 [start, end], cadence fixe, audio normalisé — et les variables du clip.
 
-- source `moment` : réutilise le brut local de l'analyse s'il est valide et
-  couvre l'extrait ; sinon télécharge seulement le segment (plus une marge)
-  en 1080p via le chemin proxy existant ;
+- source `moment` : télécharge seulement le segment utile (plus une marge)
+  en 1080p via le chemin proxy existant — aucun brut n'est conservé par
+  l'analyse, le proxy 720p local ne sert jamais au rendu final ;
 - source `url` : chemin d'extraction existant (yt-dlp par plage) ;
 - les extraits proches d'une même vidéo partagent un seul téléchargement ;
 - un clip déjà préparé et valide (reprise) n'est jamais refait."""
@@ -27,7 +27,6 @@ from .plan import ClipMedia
 from .moments import load_owned_moment
 from .scene import MomentSource, Scene
 from .segments import SegmentRequest, plan_segments
-from .captions import BOUND_TOLERANCE_SECONDS
 from .translations import moment_texts_in
 from .variables import ClipVariables
 
@@ -52,20 +51,6 @@ async def _is_valid(path: str) -> bool:
     return True
   except ClipperError:
     return False
-
-
-async def _local_raw(moment: dict, source: MomentSource) -> Optional[tuple[str, float]]:
-  """(brut local, décalage) si le brut de l'analyse couvre l'extrait."""
-  path = moment.get("raw_path")
-  offset = float(moment.get("requested_start_seconds") or 0.0)
-  end = moment.get("requested_end_seconds")
-  # Les bornes de l'analyse sont des NUMERIC(10,3) (arrondies à la milliseconde) :
-  # un extrait à 849.0168 contre un début stocké 849.017 est bien couvert.
-  tolerance = BOUND_TOLERANCE_SECONDS
-  covered = source.start >= offset - tolerance and (end is None or source.end <= float(end) + tolerance)
-  if moment.get("purged_at") is None and path and covered and await _is_valid(path):
-    return path, max(0.0, source.start - offset)
-  return None
 
 
 def _source_url(moment: Optional[dict], scene: Scene, index: int) -> str:
@@ -110,11 +95,7 @@ async def prepare_clips(scene: Scene, user: dict, work_dir: str, process_key: st
   for index, clip in enumerate(scene.timeline):
     if await _is_valid(clip_path(work_dir, index)):
       continue
-    local = await _local_raw(moments[index], clip.source) if index in moments else None
-    if local is not None:
-      sources[index] = local
-    else:
-      pending.append(SegmentRequest(index, _source_url(moments.get(index), scene, index), clip.source.start, clip.source.end))
+    pending.append(SegmentRequest(index, _source_url(moments.get(index), scene, index), clip.source.start, clip.source.end))
 
   segments = plan_segments(pending, MONTAGE_SEGMENT_MARGIN_SECONDS, MONTAGE_SEGMENT_MERGE_GAP_SECONDS)
   for number, segment in enumerate(segments):

@@ -172,3 +172,18 @@ async def get_audit_log(setting_key: Optional[str] = None, limit: int = 100) -> 
         await cur.execute("SELECT * FROM orphee_admin_settings_audit ORDER BY changed_at DESC LIMIT %s", (limit,))
       rows = await cur.fetchall()
   return [dict(r) for r in rows]
+
+
+async def write_audit(setting_key: str, after_value: Any, admin_user_id: str) -> None:
+  """Écrit une entrée dans le journal d'audit pour une action admin qui n'est
+  pas un changement de réglage (ex. purge de stockage : qui, quoi, combien
+  d'espace libéré). Utilise action='set' — la contrainte du journal n'admet que
+  set/rollback et les migrations sont additives ; la clé (`storage_purge:…`)
+  et la valeur (JSON) disent de quoi il s'agit."""
+  async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
+    await conn.execute(
+      "INSERT INTO orphee_admin_settings_audit (setting_key, action, before_value, after_value, changed_by) "
+      "VALUES (%s, 'set', NULL, %s, %s)",
+      (setting_key, Jsonb(after_value), admin_user_id),
+    )
+    await conn.commit()

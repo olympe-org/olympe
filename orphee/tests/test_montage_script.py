@@ -94,7 +94,7 @@ def test_top_and_landscape_scenes_pass_validation(script):
 
 def test_subtitle_options_end_up_in_the_scene_and_pass_validation(script):
   args = _args(subtitles=True, sub_lang="en", sub_mode="active_word", sub_style="box", uppercase=True,
-               words_per_group=None, static=True, active_scale=1.2)
+               words_per_group=None, static=True, active_scale=1.2, max_words_per_line=None)
   scene = _scene(script, "clipper_video", [MomentSource(moment_id="m", start=0, end=5)], **vars(args))
   track = scene["subtitles"][0]
   assert (track["language"], track["mode"], track["uppercase"], track["animated"], track["active_scale"]) == (
@@ -105,8 +105,18 @@ def test_subtitle_options_end_up_in_the_scene_and_pass_validation(script):
 
 def test_word_reveal_options_pass_validation(script):
   scene = _scene(script, "clipper_video", [MomentSource(moment_id="m", start=0, end=5)], subtitles=True, sub_mode="word_reveal",
-                 words_per_group=3, sub_lang=None, sub_style=None, uppercase=False, static=False, active_scale=None)
+                 words_per_group=3, sub_lang=None, sub_style=None, uppercase=False, static=False, active_scale=None,
+                 max_words_per_line=None)
   assert scene["subtitles"][0]["words_per_group"] == 3
+  parse_scene(scene, SceneLimits())
+
+
+@pytest.mark.parametrize("count", [1, 7, 12])
+def test_max_words_per_line_option_reaches_the_subtitle_track(script, count):
+  scene = _scene(script, "clipper_video", [MomentSource(moment_id="m", start=0, end=5)], subtitles=True,
+                 sub_lang=None, sub_mode=None, sub_style=None, uppercase=False, words_per_group=None, static=False,
+                 active_scale=None, max_words_per_line=count)
+  assert scene["subtitles"][0]["max_words_per_line"] == count
   parse_scene(scene, SceneLimits())
 
 
@@ -116,7 +126,10 @@ def test_incompatible_subtitle_options_are_refused_by_the_command_line(script, m
                ["--latest", "--subtitles", "--active-scale", "1.5", "--sub-mode", "active_word"],   # hors bornes
                ["--latest", "--subtitles", "--active-scale", "1.1"],                         # hors active_word
                ["--latest", "--subtitles", "--sub-mode", "active_word", "--words-per-group", "2"],
-               ["--latest", "--subtitles", "--words-per-group", "9"]):
+               ["--latest", "--subtitles", "--words-per-group", "9"],
+               ["--latest", "--max-words-per-line", "4"],                                   # sans --subtitles
+               ["--latest", "--subtitles", "--max-words-per-line", "0"],                    # hors 1..12
+               ["--latest", "--subtitles", "--max-words-per-line", "13"]):
     monkeypatch.setattr(sys, "argv", ["montage_test.py", *argv])
     with pytest.raises(SystemExit) as error:
       script.main()

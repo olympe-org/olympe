@@ -1,11 +1,11 @@
 """Médias et variables d'un APERÇU — uniquement ce qui est déjà sur disque :
-le brut (ou à défaut le proxy 720p) des sources clipper ; jamais de
-téléchargement. Une source `url` (ou un contenu dont les fichiers ont été
+le proxy 720p des sources clipper ; jamais de téléchargement. Une source `url` (ou un contenu dont les fichiers ont été
 purgés) est remplacée par un fond neutre, et ses variables par des libellés."""
 import os
 from typing import Optional
 
 from ..services.moment_texts import effective_texts
+from ..storage import retention
 from .clip_context import clip_variables
 from .media import probe
 from .moments import load_owned_moment
@@ -22,7 +22,8 @@ PLACEHOLDER_CHANNEL = "Chaîne"
 def _local_file(moment: dict) -> Optional[str]:
   if moment.get("purged_at") is not None:
     return None
-  return next((p for p in (moment.get("raw_path"), moment.get("proxy_path")) if p and os.path.isfile(p)), None)
+  path = moment.get("proxy_path")
+  return path if path and os.path.isfile(path) else None
 
 
 async def _moment_input(scene: Scene, index: int, source: MomentSource, user: dict) -> tuple[ClipMedia, ClipVariables]:
@@ -34,6 +35,7 @@ async def _moment_input(scene: Scene, index: int, source: MomentSource, user: di
   path = _local_file(moment)
   if path is None:
     return ClipMedia(None, *PLACEHOLDER_SOURCE_SIZE), values
+  await retention.touch_source(str(moment["source_id"]))  # aperçu en direct = accès au proxy
   info = await probe(path)
   offset = float(moment.get("requested_start_seconds") or 0.0)
   return ClipMedia(path, info.width, info.height, info.has_audio, seek=max(0.0, source.start - offset)), values

@@ -41,9 +41,9 @@ sys.path.insert(0, "/app")
 from app import admin_settings, clipper_store, translation_store  # noqa: E402
 from app.auth import create_token  # noqa: E402
 from app.config import (  # noqa: E402
-  DATABASE_URL, GEMINI_TRANSLATE_MODEL, STORAGE_ROOT, TRANSCRIBE_MODEL, WHISPER_PRICE_PER_MINUTE,
+  DATABASE_URL, GEMINI_TRANSLATE_MODEL, TRANSCRIBE_MODEL, WHISPER_PRICE_PER_MINUTE,
 )
-from app.montage.constants import MAX_WORDS_PER_GROUP, SHAPE_RATIOS, SUBTITLE_MODES  # noqa: E402
+from app.montage.constants import MAX_WORDS_PER_GROUP, MAX_WORDS_PER_LINE_LIMIT, SHAPE_RATIOS, SUBTITLE_MODES  # noqa: E402
 from app.montage.presets import ScenePreset, scene_from_preset  # noqa: E402
 from app.montage.scene import MomentSource, UrlSource  # noqa: E402
 from app.montage.translations import needs_translation  # noqa: E402
@@ -218,6 +218,8 @@ async def fetch_preset(client: httpx.AsyncClient, preset_id: str, args: argparse
       track["animated"] = False
     if args.active_scale is not None:
       track["active_scale"] = args.active_scale
+    if args.max_words_per_line is not None:
+      track["max_words_per_line"] = args.max_words_per_line
   else:
     template["subtitles"] = []
     clip_template["subtitles_enabled"] = False
@@ -380,7 +382,7 @@ def _parse_iso(value: str | None) -> datetime | None:
 
 
 def report(user: dict, renders: list[dict], finals: dict[str, tuple[dict, float]], labels: list[str]) -> bool:
-  from app.montage.render_job import FINAL_FILENAME, render_dir  # import tardif : module lourd, utile seulement ici
+  from app.storage import paths  # import tardif : utile seulement ici
 
   all_done = True
   for number, (render, label) in enumerate(zip(renders, labels), 1):
@@ -411,7 +413,7 @@ def report(user: dict, renders: list[dict], finals: dict[str, tuple[dict, float]
     for warning in warnings:
       print(f"  ⚠️  {warning}")
 
-    path = os.path.join(render_dir(str(user["id"]), render["id"]), FINAL_FILENAME)
+    path = paths.render_final_path(render["id"])
     print(f"Fichier (dans {CONTAINER}) : {path}" + ("" if os.path.isfile(path) else "   ⚠️  introuvable depuis ce conteneur"))
     print(f"Pour le récupérer sur le Mac :\n  docker cp {CONTAINER}:{path} ~/Desktop/montage_{render['id'][:8]}.mp4")
   return all_done
@@ -520,6 +522,8 @@ def main() -> None:
                       help="Sous-titres totalement statiques (chaque mode a sinon son animation intégrée : fondu, pop centré)")
   parser.add_argument("--active-scale", dest="active_scale", type=float, default=None, metavar="X",
                       help="active_word : grossissement du mot actif autour de son centre, 1.0 à 1.25 (défaut du serveur : 1.08 ; 1 = aucun ; les espaces de la ligne s'élargissent pour laisser sa place au mot grossi)")
+  parser.add_argument("--max-words-per-line", dest="max_words_per_line", type=int, default=None, choices=range(1, MAX_WORDS_PER_LINE_LIMIT + 1),
+                      metavar="N", help=f"Mots par ligne de sous-titres, 1..{MAX_WORDS_PER_LINE_LIMIT} (défaut du preset : 4 ; coupure aussi aux pauses et fins de phrase)")
   parser.add_argument("--yes", action="store_true", help="Pas de demande de confirmation")
   parser.add_argument("--top", nargs="+", metavar="URL", default=None, help="Top (preset top) : URLs dans l'ordre de lecture (la première = rang N)")
   parser.add_argument("--starts", nargs="+", type=float, default=None, help="--top : début de chaque clip en secondes (une valeur par URL, ou une pour toutes)")
@@ -546,9 +550,9 @@ def main() -> None:
       parser.error("--durations : valeurs > 0 attendues.")
   if args.shape and (args.top or args.landscape or args.preset != "clipper_video"):
     parser.error("--shape ne s'applique qu'au preset clipper_video.")
-  subtitle_options = (args.sub_lang, args.sub_mode, args.sub_style, args.uppercase, args.words_per_group, args.static, args.active_scale)
+  subtitle_options = (args.sub_lang, args.sub_mode, args.sub_style, args.uppercase, args.words_per_group, args.static, args.active_scale, args.max_words_per_line)
   if any(option not in (None, False) for option in subtitle_options) and not args.subtitles:
-    parser.error("--sub-lang, --sub-mode, --sub-style, --uppercase, --words-per-group, --static et --active-scale demandent --subtitles.")
+    parser.error("--sub-lang, --sub-mode, --sub-style, --uppercase, --words-per-group, --static, --active-scale et --max-words-per-line demandent --subtitles.")
   mode = args.sub_mode or "karaoke_fill"
   if args.sub_style == "box" and mode not in ("active_word", "word_reveal"):
     parser.error("--sub-style box (pastille) n'existe qu'avec --sub-mode active_word ou word_reveal.")

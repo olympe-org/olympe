@@ -25,7 +25,8 @@ from ..auth import require_auth
 from ..montage.views import render_view
 from ..montage_task_handler import RELATED_ENTITY_TYPE as RENDER_ENTITY
 from ..task_events import bus as task_event_bus
-from .clipper import current_source_view
+from ..storage import retention
+from .clipper import FILES_EXPIRED_MESSAGE, FILES_PREPARING_MESSAGE, current_source_view
 from .video import current_job, job_view
 
 router = APIRouter()
@@ -38,6 +39,9 @@ _STATUS_MAP = {
   "download": {"pending": QUEUED, "downloading": RUNNING, "processing": RUNNING},
   "analysis": {"pending": QUEUED, "downloading": RUNNING, "analyzing": RUNNING, "analyzed": DONE, "expired": FAILED},
   "render": {"preparing": RUNNING, "rendering": RUNNING},
+  # Fichiers d'une source (rétention) : `preparing` = « préparation de la
+  # vidéo » ; `expired` = rien en cours, donc rien à attendre.
+  "source_files": {"preparing": RUNNING, "ready": DONE, "expired": FAILED},
 }
 
 
@@ -99,15 +103,27 @@ async def _render(item_id: str, is_admin: bool) -> Optional[Snapshot]:
                   render.get("updated_at"), view)
 
 
+async def _source_files(item_id: str, is_admin: bool) -> Optional[Snapshot]:
+  source = await clipper_store.db_get_source_json_safe(item_id)
+  if source is None:
+    return None
+  state = retention.source_files_state(source)
+  message = {"preparing": FILES_PREPARING_MESSAGE, "expired": FILES_EXPIRED_MESSAGE}.get(state)
+  error = {"code": "SOURCE_FILES_EXPIRED", "message": FILES_EXPIRED_MESSAGE} if state == "expired" else None
+  data = {"source_id": item_id, "files_state": state, "files_available": state == "ready",
+          "proxy_ready": state == "ready" and bool(source.get("proxy_path"))}
+  return Snapshot(str(source["user_id"]), state, None, message, error, source.get("updated_at"), data)
+
+
 _LOADERS: dict[str, Callable[[str, bool], Awaitable[Optional[Snapshot]]]] = {
-  "download": _download, "analysis": _analysis, "render": _render,
+  "download": _download, "analysis": _analysis, "render": _render, "source_files": _source_files,
 }
 
 
 async def load(kind: str, item_id: str, user: dict) -> dict:
   loader = _LOADERS.get(kind)
   if loader is None:
-    raise HTTPException(status_code=404, detail=f"Type de suivi inconnu : '{kind}' (download, analysis, render).")
+    raise HTTPException(status_code=404, detail=f"Type de suivi inconnu : '{kind}' (download, analysis, render, source_files).")
   snapshot = await loader(item_id, user["is_admin"])
   if snapshot is None or (snapshot.owner_id != str(user["id"]) and not user["is_admin"]):
     raise HTTPException(status_code=404, detail="Élément introuvable.")

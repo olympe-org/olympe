@@ -171,8 +171,13 @@ async def download(job_id: str, url: str, output_dir: str,
                    audio_language: str | None = None,
                    prefer_h264: bool = False,
                    max_height: int = 1080,
-                   label: str | None = None) -> tuple[str, bool]:
+                   label: str | None = None,
+                   audio_only: bool = False) -> tuple[str, bool]:
   """Télécharge une vidéo via yt-dlp (YouTube, Instagram, TikTok, Vimeo...).
+
+  audio_only : ne télécharge que la piste audio (mp3), typiquement pour une
+  plage courte — transcription d'un extrait dont les fichiers locaux ont
+  expiré (orphee/docs/storage.md). Ignore max_height/prefer_h264.
 
   faststart : si True, demande à yt-dlp/ffmpeg de placer l'index du fichier
   (moov atom) au début dès l'assemblage, pour un streaming progressif
@@ -210,7 +215,10 @@ async def download(job_id: str, url: str, output_dir: str,
 
   output_template = os.path.join(output_dir, "%(title)s.%(ext)s")
 
-  format_selector = _build_clipper_format(audio_language, max_height) if prefer_h264 else _build_format(audio_language)
+  if audio_only:
+    format_selector = (f"bestaudio[language={audio_language}]/bestaudio/best" if audio_language else "bestaudio/best")
+  else:
+    format_selector = _build_clipper_format(audio_language, max_height) if prefer_h264 else _build_format(audio_language)
   base_cmd = [
     "yt-dlp",
     "-v",
@@ -238,7 +246,9 @@ async def download(job_id: str, url: str, output_dir: str,
     "--force-ipv4",
     "--output", output_template,
   ]
-  if prefer_h264:
+  if audio_only:
+    base_cmd += ["--extract-audio", "--audio-format", "mp3", "--audio-quality", "5"]
+  elif prefer_h264:
     base_cmd += ["--format-sort", _CLIPPER_FORMAT_SORT]
 
   proxy = os.getenv("YTDLP_PROXY", "") if apply_proxy else ""
@@ -287,9 +297,10 @@ async def download(job_id: str, url: str, output_dir: str,
     error = output.decode().strip().splitlines()[-1] if output else "Erreur inconnue"
     raise RuntimeError(f"yt-dlp a échoué : {error}")
 
-  files = [f for f in os.listdir(output_dir) if f.endswith(".mp4")]
+  extension = ".mp3" if audio_only else ".mp4"
+  files = [f for f in os.listdir(output_dir) if f.endswith(extension)]
   if not files:
-    raise RuntimeError("yt-dlp n'a produit aucun fichier mp4.")
+    raise RuntimeError(f"yt-dlp n'a produit aucun fichier {extension[1:]}.")
 
   result_path = os.path.join(output_dir, files[0])
   # Brief phase A, résistance, 2026-11-18 : yt-dlp ne vérifie que la

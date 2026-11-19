@@ -3,6 +3,7 @@
 partagé par les jobs de téléchargement et « Mes vidéos »."""
 import os
 import re
+import unicodedata
 import urllib.parse
 
 from fastapi import HTTPException, Request
@@ -28,6 +29,9 @@ def _iter_file_range(path: str, start: int, end: int, chunk_size: int = RANGE_CH
 def serve_video(request: Request, path: str, filename: str, inline: bool, title: str):
   """`inline` : lecture dans le navigateur ; sinon téléchargement forcé.
   `title` est renvoyé encodé URL dans X-Job-Title (decodeURIComponent côté front)."""
+  # En-tête HTTP = latin-1 : un titre accentué (« vidéo ») le rendrait illisible
+  # ou invalide selon le client. Nom replié en ASCII, titre complet dans X-Job-Title.
+  filename = unicodedata.normalize("NFKD", filename).encode("ascii", "ignore").decode() or "video.mp4"
   disposition = f"{'inline' if inline else 'attachment'}; filename=\"{filename}\""
   headers = {"Content-Disposition": disposition, "Accept-Ranges": "bytes", "X-Job-Title": urllib.parse.quote(title)}
   file_size = os.path.getsize(path)

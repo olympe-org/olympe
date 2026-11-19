@@ -13,11 +13,10 @@ BackgroundTasks). Progression en direct et annulation réelle (brief, suite
 tâche 6, 2026-11-18) : voir job_store.set_progress_reporter et
 TASK_CANCEL_HOOKS ci-dessous — plus aucune régression par rapport à
 l'ancien comportement BackgroundTasks."""
-import os
-import shutil
-
 from . import job_store, task_queue
-from .config import PI_CIRCUIT_BREAKER_OPEN_SECONDS, RESOURCE_CONTENTION_RETRY_SECONDS, STORAGE_ROOT
+from .storage import fsops, paths, reservations
+from .storage.settings import load_policy
+from .config import PI_CIRCUIT_BREAKER_OPEN_SECONDS, RESOURCE_CONTENTION_RETRY_SECONDS
 from .routers.video import _run_download_pipeline
 from .services.pi_circuit_breaker import record_pi_download_outcome
 
@@ -26,6 +25,15 @@ TASK_TYPE = "video_download"
 
 
 async def handle_video_download(task: dict, lease: task_queue.TaskLease) -> None:
+  payload = task["payload"]
+
+  minutes = (payload.get("duration") or payload.get("source_duration") or 0) / 60 or None
+  needed = reservations.estimate_download(await load_policy(), minutes)
+  async with reservations.reservation(lease, reservations.KIND_DOWNLOAD, needed):
+    await _run_video_download(task, lease)
+
+
+async def _run_video_download(task: dict, lease: task_queue.TaskLease) -> None:
   payload = task["payload"]
   job_id = payload["job_id"]
 
@@ -87,9 +95,7 @@ async def handle_video_download_cancelled(task: dict) -> None:
   payload = task["payload"]
   job_id, user_id = payload["job_id"], payload["user_id"]
   await job_store.db_update_job_status(job_id, job_store.CANCELLED)
-  job_dir = os.path.join(STORAGE_ROOT, user_id, job_id)
-  if os.path.isdir(job_dir):
-    shutil.rmtree(job_dir, ignore_errors=True)
+  fsops.delete_quietly(paths.job_dir(user_id, job_id), "téléchargement annulé")
 
 
 TASK_HANDLERS = {

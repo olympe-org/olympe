@@ -384,3 +384,96 @@ async def send_montage_batch_report(user_id: str, batch_title: str, renders: lis
       "html": montage_batch_email_html(batch_title, renders),
     },
   )
+
+
+# ── Stockage : rétention des vidéos ─────────────────────────────────────────
+
+def _fmt_date_fr(value: datetime) -> str:
+  return value.astimezone(timezone.utc).strftime("%d/%m/%Y")
+
+
+def render_expiry_notice_email_html(renders: list[dict]) -> str:
+  """Corps du mail « vidéos bientôt retirées du serveur » (fonction pure)."""
+  items = "".join(
+    f"<li><strong>{html.escape(r.get('title') or 'Vidéo')}</strong> — "
+    f"retirée du serveur le {_fmt_date_fr(r['expires_at'])}</li>"
+    for r in renders
+  )
+  body = (
+    f"<p>{'Cette vidéo sera retirée' if len(renders) == 1 else 'Ces vidéos seront retirées'} du serveur dans quelques jours :</p>"
+    f"<ul>{items}</ul>"
+    "<p>Télécharge-les d'ici là si tu veux les garder. Elles restent dans « Mes vidéos » avec leur scène, "
+    "et tu peux les <strong>régénérer à tout moment</strong> depuis l'app.</p>"
+  )
+  return _clipper_wrap("Tes vidéos vont être retirées du serveur", body)
+
+
+async def send_render_expiry_notice(user_id: str, renders: list[dict]) -> None:
+  if not RESEND_API_KEY or not renders:
+    return
+  email_addr = await _get_user_email(user_id)
+  if not email_addr:
+    return
+  resend.api_key = RESEND_API_KEY
+  await asyncio.to_thread(
+    resend.Emails.send,
+    {
+      "from": RESEND_FROM,
+      "to": [email_addr],
+      "subject": f"⏳ {len(renders)} vidéo(s) bientôt retirée(s) du serveur",
+      "html": render_expiry_notice_email_html(renders),
+    },
+  )
+
+
+def render_eviction_email_html(count: int) -> str:
+  body = (
+    f"<p>{count} ancienne(s) vidéo(s) {'a été retirée' if count == 1 else 'ont été retirées'} du serveur pour faire de la place, "
+    "<strong>régénérable(s) à tout moment</strong>.</p>"
+    "<p>Elles restent dans « Mes vidéos » avec leur scène : un clic sur « Régénérer » relance le rendu.</p>"
+  )
+  return _clipper_wrap("Anciennes vidéos retirées du serveur", body)
+
+
+async def send_render_eviction_notice(user_id: str, count: int) -> None:
+  if not RESEND_API_KEY or count <= 0:
+    return
+  email_addr = await _get_user_email(user_id)
+  if not email_addr:
+    return
+  resend.api_key = RESEND_API_KEY
+  await asyncio.to_thread(
+    resend.Emails.send,
+    {
+      "from": RESEND_FROM,
+      "to": [email_addr],
+      "subject": f"📦 {count} ancienne(s) vidéo(s) retirée(s) du serveur — régénérables à tout moment",
+      "html": render_eviction_email_html(count),
+    },
+  )
+
+
+async def send_storage_alert(percent_used: float, free_bytes: int) -> None:
+  """Alerte admin : disque trop plein, les nouvelles tâches attendent (la
+  déduplication est assurée par l'appelant, storage/reservations.py)."""
+  if not RESEND_API_KEY:
+    return
+  admin_emails = await _get_admin_emails()
+  if not admin_emails:
+    return
+  body = (
+    f"<p>Le disque de stockage est rempli à {percent_used:.0f} % ({free_bytes / 1024 ** 3:.1f} Go libres) : "
+    "les <strong>nouvelles tâches attendent</strong> (remises en file sans consommer de tentative) ; "
+    "celles déjà en cours vont au bout. Le nettoyeur purge en priorité ce qui est expirable.</p>"
+    "<p>Si ça persiste : purge manuelle (proxys, rendus expirés…) depuis les outils admin de stockage.</p>"
+  )
+  resend.api_key = RESEND_API_KEY
+  await asyncio.to_thread(
+    resend.Emails.send,
+    {
+      "from": RESEND_FROM,
+      "to": admin_emails,
+      "subject": f"🚨 Disque plein à {percent_used:.0f} % — nouvelles tâches en attente",
+      "html": _clipper_wrap("Disque de stockage presque plein", body),
+    },
+  )

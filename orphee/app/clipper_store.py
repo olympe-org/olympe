@@ -1,4 +1,3 @@
-import os
 import uuid
 from datetime import date, datetime, timezone
 from typing import Optional
@@ -9,7 +8,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from .config import DATABASE_URL, STORAGE_ROOT
+from .config import DATABASE_URL
 
 PENDING     = "pending"
 DOWNLOADING = "downloading"
@@ -43,41 +42,6 @@ ALL_STEPS = (
 # job_store est réutilisé tel quel pour le clipper : il est déjà générique
 # (clé = n'importe quel id), pas la peine d'en dupliquer un.
 _sources: dict[str, dict] = {}
-
-
-# ── Chemins sur disque ────────────────────────────────────────────────────────
-
-def source_dir(user_id: str, source_id: str) -> str:
-  return os.path.join(STORAGE_ROOT, user_id, "clipper", source_id)
-
-def raw_path(user_id: str, source_id: str) -> str:
-  return os.path.join(source_dir(user_id, source_id), "raw.mp4")
-
-def proxy_path(user_id: str, source_id: str) -> str:
-  return os.path.join(source_dir(user_id, source_id), "proxy.mp4")
-
-def lowres_path(user_id: str, source_id: str) -> str:
-  return os.path.join(source_dir(user_id, source_id), "lowres.mp4")
-
-def audio_path(user_id: str, source_id: str) -> str:
-  return os.path.join(source_dir(user_id, source_id), "audio.mp3")
-
-def thumbnails_dir(user_id: str, source_id: str) -> str:
-  return os.path.join(source_dir(user_id, source_id), "thumbnails")
-
-
-def purge_source_dir(user_id: str, source_id: str) -> bool:
-  """Supprime le dossier brut/dérivés d'une source. Retourne si la
-  suppression a réellement réussi — `shutil.rmtree(ignore_errors=True)` ne
-  lève jamais, donc sans ce check `purged_at` pouvait être posé en base alors
-  que les fichiers étaient toujours là (ex. disque read-only, incident
-  fa203897) : l'appelant ne doit marquer purged_at que si True."""
-  import shutil
-  d = source_dir(user_id, source_id)
-  if not os.path.isdir(d):
-    return True
-  shutil.rmtree(d, ignore_errors=True)
-  return not os.path.isdir(d)
 
 
 # ── État en mémoire (SSE + check actif) ─────────────────────────────────────
@@ -298,7 +262,6 @@ async def create_source(
     )
     await conn.commit()
 
-  os.makedirs(source_dir(user_id, source_id), exist_ok=True)
 
   source = {
     "source_id": source_id,
@@ -374,34 +337,6 @@ async def db_list_active_sources() -> list[dict]:
     async with conn.cursor() as cur:
       await cur.execute(
         "SELECT * FROM orphee_clipper_sources WHERE status IN ('pending','downloading','analyzing')"
-      )
-      rows = await cur.fetchall()
-  return [dict(r) for r in rows]
-
-
-async def db_list_expirable_sources(raw_retention_days: int, raw_grace_hours: int) -> list[dict]:
-  """Sources analysées dont le brut doit être purgé (rétention ou grâce écoulées)."""
-  async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
-    async with conn.cursor() as cur:
-      await cur.execute(
-        """
-        SELECT * FROM orphee_clipper_sources
-        WHERE purged_at IS NULL
-          AND raw_path IS NOT NULL
-          AND status IN ('analyzed', 'failed')
-          AND (
-            created_at < now() - (%s || ' days')::interval
-            OR (
-              last_render_at IS NULL
-              AND updated_at < now() - (%s || ' hours')::interval
-            )
-            OR (
-              last_render_at IS NOT NULL
-              AND last_render_at < now() - (%s || ' hours')::interval
-            )
-          )
-        """,
-        (raw_retention_days, raw_grace_hours, raw_grace_hours),
       )
       rows = await cur.fetchall()
   return [dict(r) for r in rows]
@@ -583,7 +518,7 @@ async def db_get_moment_for_transcription(moment_id: str) -> Optional[dict]:
         SELECT
           m.id AS moment_id, m.segments,
           s.id AS source_id, s.user_id, s.purged_at,
-          s.raw_path, s.lowres_path, s.audio_path,
+          s.proxy_path, s.audio_path, s.url, s.source_webpage_url, s.platform,
           s.requested_start_seconds, s.audio_language_used
         FROM orphee_clipper_moments m JOIN orphee_clipper_sources s ON s.id = m.source_id
         WHERE m.id = %s
@@ -1320,7 +1255,7 @@ async def db_list_history(user_id: str, limit: int = 20, offset: int = 0) -> lis
       await cur.execute(
         """
         SELECT
-          s.id, s.url, s.title, s.platform, s.status, s.created_at, s.purged_at,
+          s.id, s.url, s.title, s.platform, s.status, s.created_at, s.purged_at, s.restore_requested_at,
           s.transcribe, s.warnings, s.requested_start_seconds, s.requested_end_seconds,
           s.prompt_version, s.gemini_model, s.gemini_input_tokens, s.gemini_output_tokens,
           s.gemini_thinking_tokens, s.cost_estimate, s.error_code,

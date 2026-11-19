@@ -9,7 +9,8 @@ import subprocess
 import pytest
 
 from app import admin_settings, clipper_store, montage_task_handler, task_queue
-from app.montage import render_job, source_prep
+from app.montage import source_prep
+from app.storage import paths
 from app.montage.segments import Segment, SegmentRequest, plan_segments
 from app.services import email as email_service
 from app.services.clipper_errors import ClipperError
@@ -147,8 +148,7 @@ def source_video(tmp_path_factory) -> str:
   return path
 
 
-async def test_full_render_with_local_raw_and_merged_url_segment(store, mails, monkeypatch, tmp_path, source_video):
-  monkeypatch.setattr(render_job, "STORAGE_ROOT", str(tmp_path / "storage"))
+async def test_full_render_downloads_each_segment_and_merges_close_url_extracts(store, mails, monkeypatch, tmp_path, source_video):
   downloads = []
 
   async def fake_download(job_id, url, out_dir, **kw):
@@ -167,7 +167,7 @@ async def test_full_render_with_local_raw_and_merged_url_segment(store, mails, m
   monkeypatch.setattr(task_queue, "release_resource_slot", _async(None))
   monkeypatch.setattr(clipper_store, "db_get_moment_for_montage", _async({
     "id": "m1", "user_id": "u1", "source_id": "s1", "url": "https://youtu.be/abc", "platform": "youtube",
-    "channel_name": "Chaîne clipper", "raw_path": source_video, "requested_start_seconds": 100.0,
+    "channel_name": "Chaîne clipper", "proxy_path": source_video, "requested_start_seconds": 100.0,
     "requested_end_seconds": 112.0, "purged_at": None, "audio_language_used": "fr", "publish_title": "Titre Gemini",
     "publish_description": "Desc", "publish_hashtags": ["#a"], "verify_status": None,
   }))
@@ -185,15 +185,17 @@ async def test_full_render_with_local_raw_and_merged_url_segment(store, mails, m
 
   row = store.renders[render["id"]]
   assert row["status"] == "done", row
-  assert len(downloads) == 1  # les deux extraits url proches : un seul segment
+  # Aucun brut local : l'extrait du moment est téléchargé (1080p, son propre segment) ;
+  # les deux extraits url proches, eux, partagent un seul segment.
+  assert len(downloads) == 2
   assert slots == [task_queue.RESOURCE_FFMPEG_CPU]  # le créneau ffmpeg_cpu est enfin consommé
   assert os.path.isfile(row["output_path"]) and os.path.isfile(row["thumbnail_path"])
   assert (row["width"], row["height"]) == (1080, 1920)
   assert float(row["duration_seconds"]) == pytest.approx(4.0)
   assert row["credits"] == [{"channel": "Chaîne clipper", "url": "https://youtu.be/abc"},
                             {"channel": "Chaîne web", "url": "https://www.youtube.com/watch?v=abc"}]
-  work_dir = os.path.dirname(row["output_path"])
-  assert not os.path.exists(os.path.join(work_dir, "clips"))  # intermédiaires nettoyés
+  assert row["output_path"] == paths.render_final_path(render["id"])  # rangé sous renders/{id}/
+  assert not os.path.exists(paths.tmp_dir(LEASE.task_id))  # intermédiaires nettoyés (dossier temporaire supprimé)
   assert mails == [("u1", "Bout en bout", ["done"])]
 
 

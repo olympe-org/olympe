@@ -103,6 +103,7 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-72}
       CORS_ORIGINS: ${CORS_ORIGINS}
+      STORAGE_BASE: /storage
       STORAGE_ROOT: /storage/jobs
       YTDLP_PROXY: ${YTDLP_PROXY:-}
       FFMPEG_HTTP_PROXY: http://privoxy:8118
@@ -117,8 +118,6 @@ services:
       CLIPPER_MAX_ANALYSIS_SECONDS: ${CLIPPER_MAX_ANALYSIS_SECONDS:-3600}
       CLIPPER_TRANSCRIBE_DEFAULT: ${CLIPPER_TRANSCRIBE_DEFAULT:-true}
       CLIPPER_PROXY_FFMPEG_THREADS: ${CLIPPER_PROXY_FFMPEG_THREADS:-2}
-      RAW_GRACE_HOURS: ${RAW_GRACE_HOURS:-48}
-      RAW_RETENTION_DAYS: ${RAW_RETENTION_DAYS:-7}
       # "-" et non ":-" : une valeur vide dans .env (désactivation volontaire en
       # dev) doit rester vide, pas retomber sur le défaut comme ":-" le ferait.
       YTDLP_PROXY_PLATFORMS: ${YTDLP_PROXY_PLATFORMS-youtube,instagram,tiktok}
@@ -149,6 +148,7 @@ services:
     environment:
       ROLE: worker
       DATABASE_URL: ${DATABASE_URL}
+      STORAGE_BASE: /storage
       STORAGE_ROOT: /storage/jobs
       YTDLP_PROXY: ${YTDLP_PROXY:-}
       FFMPEG_HTTP_PROXY: http://privoxy:8118

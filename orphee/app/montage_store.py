@@ -109,9 +109,12 @@ async def list_videos(user_id: Optional[str], limit: int, offset: int) -> list[d
   """Rendus prêts, du plus récent au plus ancien (user_id None = tous, admin)."""
   return await fetch_all(
     """
-    SELECT * FROM orphee_montage_renders
-    WHERE status = 'done' AND (%(user)s::uuid IS NULL OR user_id = %(user)s::uuid)
-    ORDER BY finished_at DESC NULLS LAST LIMIT %(limit)s OFFSET %(offset)s
+    SELECT r.*,
+      (SELECT n.id FROM orphee_montage_renders n WHERE n.previous_render_id = r.id ORDER BY n.created_at DESC LIMIT 1)
+        AS regenerated_render_id
+    FROM orphee_montage_renders r
+    WHERE r.status = 'done' AND (%(user)s::uuid IS NULL OR r.user_id = %(user)s::uuid)
+    ORDER BY r.finished_at DESC NULLS LAST LIMIT %(limit)s OFFSET %(offset)s
     """,
     {"user": user_id, "limit": limit, "offset": offset},
   )

@@ -74,7 +74,7 @@ def db(monkeypatch, tmp_path):
   database = FakeDatabase()
   source_file = tmp_path / "audio.mp3"
   source_file.write_bytes(b"x")
-  moment = {"purged_at": None, "audio_language_used": "en", "start_seconds": 849.0, "end_seconds": 895.0,
+  moment = {"source_id": "s1", "purged_at": None, "audio_language_used": "en", "start_seconds": 849.0, "end_seconds": 895.0,
             "requested_start_seconds": 0.0, "audio_path": str(source_file)}
 
   async def fake_moment(moment_id):

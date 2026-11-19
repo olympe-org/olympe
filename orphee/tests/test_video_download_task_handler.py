@@ -142,9 +142,8 @@ def _cancel_task(job_id: str = "job-1", user_id: str = "u1") -> dict:
   return {"id": "task-1", "payload": {"job_id": job_id, "user_id": user_id}}
 
 
-async def test_cancel_hook_marks_job_cancelled_and_removes_the_job_dir(monkeypatch, tmp_path):
-  monkeypatch.setattr(handler, "STORAGE_ROOT", str(tmp_path))
-  job_dir = tmp_path / "u1" / "job-1"
+async def test_cancel_hook_marks_job_cancelled_and_removes_the_job_dir(monkeypatch, storage_base):
+  job_dir = storage_base / "jobs" / "u1" / "job-1"
   job_dir.mkdir(parents=True)
   (job_dir / "raw.mp4").write_bytes(b"partial")
 
@@ -157,8 +156,7 @@ async def test_cancel_hook_marks_job_cancelled_and_removes_the_job_dir(monkeypat
   assert not job_dir.exists()
 
 
-async def test_cancel_hook_does_not_fail_when_the_job_dir_is_already_gone(monkeypatch, tmp_path):
-  monkeypatch.setattr(handler, "STORAGE_ROOT", str(tmp_path))
+async def test_cancel_hook_does_not_fail_when_the_job_dir_is_already_gone(monkeypatch):
   monkeypatch.setattr(job_store, "db_update_job_status", _async_value(None))
 
   await handler.handle_video_download_cancelled(_cancel_task())  # ne doit pas lever

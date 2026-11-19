@@ -18,6 +18,9 @@ from .config import RESOURCE_CONTENTION_RETRY_SECONDS
 from .services.clipper_errors import ClipperError, error_kind_for_code
 from .services.clipper_extract_transcribe import transcribe_extract
 from .services.clipper_pipeline import run_analysis
+from .services.source_restore import restore_source_files
+from .storage import reservations, retention
+from .storage.settings import load_policy
 
 QUEUE_NAME = "clipper"
 TASK_TYPE = "clipper_analysis"
@@ -29,17 +32,56 @@ TASK_TYPE = "clipper_analysis"
 # tâche 2) pour ne jamais saturer l'API Whisper avec les deux usages combinés.
 EXTRACT_TRANSCRIBE_TASK_TYPE = "clipper_transcribe_extract"
 
+# Fichiers d'une source expirés (rétention 48 h) : retéléchargés quand
+# l'utilisateur revient — jamais de nouvel appel payant (voir
+# services/source_restore.py).
+RESTORE_TASK_TYPE = "clipper_source_restore"
+RESTORE_ENTITY_TYPE = "clipper_source_restore"
+
 
 async def handle_clipper_transcribe_extract(task: dict, lease: task_queue.TaskLease) -> None:
   payload = task["payload"]
   try:
-    await transcribe_extract(payload["moment_id"], lease=lease)
+    needed = reservations.estimate_transcribe(await load_policy(), minutes=2.0)
+    async with reservations.reservation(lease, reservations.KIND_TRANSCRIBE, needed):
+      await transcribe_extract(payload["moment_id"], lease=lease)
+  except task_queue.TaskRequeueWithoutAttempt:
+    raise
   except Exception as e:
     code = e.code if isinstance(e, ClipperError) else "INTERNAL"
     raise task_queue.TaskBusinessFailure(str(e), error_kind=error_kind_for_code(code))
 
 
+async def handle_clipper_restore(task: dict, lease: task_queue.TaskLease) -> None:
+  source_id = task["payload"]["source_id"]
+  try:
+    source = await clipper_store.db_get_source(source_id) or {}
+    minutes = (float(source.get("requested_end_seconds") or 0) - float(source.get("requested_start_seconds") or 0)) / 60
+    needed = reservations.estimate_restore(await load_policy(), minutes, source.get("platform") == "youtube")
+    async with reservations.reservation(lease, reservations.KIND_RESTORE, needed):
+      async with task_queue.resource_slot(task_queue.RESOURCE_DOWNLOAD, lease, RESOURCE_CONTENTION_RETRY_SECONDS):
+        await restore_source_files(source_id, lease)
+  except task_queue.TaskRequeueWithoutAttempt:
+    raise
+  except Exception as e:
+    code = e.code if isinstance(e, ClipperError) else "INTERNAL"
+    kind = error_kind_for_code(code)
+    if kind == task_queue.PERMANENT or task["attempt"] >= task["max_attempts"]:
+      await retention.clear_restore_request(source_id)  # la préparation n'est plus « en cours » : on peut la redemander
+    raise task_queue.TaskBusinessFailure(f"{code}: {e}", error_kind=kind)
+
+
 async def handle_clipper_analysis(task: dict, lease: task_queue.TaskLease) -> None:
+  payload = task["payload"]
+  # Espace disque d'abord : une analyse qui risquerait de remplir le disque
+  # attend (remise en file sans tentative consommée) au lieu de démarrer.
+  minutes = (float(payload["requested_end"]) - float(payload["requested_start"])) / 60
+  needed = reservations.estimate_analysis(await load_policy(), minutes, payload["platform"] == "youtube")
+  async with reservations.reservation(lease, reservations.KIND_ANALYSIS, needed):
+    await _run_clipper_analysis(task, lease)
+
+
+async def _run_clipper_analysis(task: dict, lease: task_queue.TaskLease) -> None:
   payload = task["payload"]
   source_id = payload["source_id"]
 
@@ -100,6 +142,7 @@ async def handle_clipper_analysis_cancelled(task: dict) -> None:
 TASK_HANDLERS = {
   TASK_TYPE: handle_clipper_analysis,
   EXTRACT_TRANSCRIBE_TASK_TYPE: handle_clipper_transcribe_extract,
+  RESTORE_TASK_TYPE: handle_clipper_restore,
 }
 
 TASK_CANCEL_HOOKS = {

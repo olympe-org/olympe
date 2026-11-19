@@ -329,6 +329,46 @@ def test_video_file_by_share_token_supports_range(env, tmp_path):
   assert TestClient(app).get(f"/montage/videos/{render_id}/file?token=faux").status_code == 403
 
 
+def test_video_play_url_is_signed_bound_to_user_and_resource_and_supports_range(env, tmp_path, monkeypatch):
+  from app import media_tokens
+  store, state, client = env
+  r1 = client.post("/montage/renders", json={"scene": _moment_scene()}).json()["id"]
+  r2 = client.post("/montage/renders", json={"scene": _moment_scene()}).json()["id"]
+  _done(store, r1, tmp_path)
+  _done(store, r2, tmp_path)
+  touched = []
+  monkeypatch.setattr("app.routers.montage_renders.retention.touch_render_download", lambda rid: touched.append(rid) or _async(None)())
+  users = {"u1": {"id": "u1", "token_version": 0, "is_admin": False}, "u2": {"id": "u2", "token_version": 0, "is_admin": False}}
+
+  async def load_user(token):
+    from jose import jwt
+    return users[jwt.get_unverified_claims(token)["sub"]]
+  monkeypatch.setattr(media_tokens, "load_token_user", load_user)
+
+  signed = client.post(f"/montage/videos/{r1}/play-url").json()
+  token = signed["url"].split("token=")[1]
+  assert signed["url"].startswith(f"/montage/videos/{r1}/file?token=")
+  anonymous = TestClient(app)                       # aucun en-tête Authorization : comme un <video src>
+  app.dependency_overrides.clear()
+  part = anonymous.get(signed["url"], headers={"Range": "bytes=2-5"})
+  assert part.status_code == 206 and part.content == b"2345" and touched == [r1]
+
+  other_resource = anonymous.get(f"/montage/videos/{r2}/file?token={token}")        # jeton de la vidéo r1
+  assert other_resource.status_code == 403
+  stranger, _ = media_tokens.create_media_token("u2", media_tokens.KIND_RENDER_FILE, r1, 1)
+  assert anonymous.get(f"/montage/videos/{r1}/file?token={stranger}").status_code == 403   # r1 est à u1
+  expired, _ = media_tokens.create_media_token("u1", media_tokens.KIND_RENDER_FILE, r1, -1)
+  assert anonymous.get(f"/montage/videos/{r1}/file?token={expired}").status_code == 403
+
+
+def test_video_play_url_of_another_account_is_a_404(env, tmp_path):
+  store, state, client = env
+  render_id = client.post("/montage/renders", json={"scene": _moment_scene()}).json()["id"]
+  _done(store, render_id, tmp_path)
+  state["user"] = OTHER
+  assert client.post(f"/montage/videos/{render_id}/play-url").status_code == 404
+
+
 # ── Visibilité : jamais de coût ni de token pour un non-admin ────────────────
 # Une ligne « empoisonnée » (colonnes de coût/jetons + valeurs repères) est
 # injectée dans le store : si une vue laisse fuir une colonne brute, le

@@ -19,9 +19,7 @@ from decimal import ROUND_HALF_UP, Decimal
 import pytest
 
 from app import clipper_store
-from app.montage import source_prep
 from app.montage.captions import TimedWord, words_from_transcript
-from app.montage.scene import MomentSource
 from app.services import clipper_extract_transcribe as extract_module
 from app.services.clipper_chunking import _cached_chunk_is_reusable
 
@@ -69,7 +67,7 @@ async def test_transcript_write_and_read_use_the_same_millisecond_key(monkeypatc
     return [{"word": "a", "start": 0.0, "end": 0.2}]
 
   monkeypatch.setattr(clipper_store, "db_get_moment_for_transcription", lambda m: asyncio.sleep(0, {
-    "purged_at": None, "audio_language_used": "en", "start_seconds": 0, "end_seconds": 1,
+    "source_id": "s1", "purged_at": None, "audio_language_used": "en", "start_seconds": 0, "end_seconds": 1,
     "requested_start_seconds": 0.0, "audio_path": str(audio)}))
   monkeypatch.setattr(clipper_store, "db_get_extract_transcript", get)
   monkeypatch.setattr(clipper_store, "db_create_extract_transcript_pending", create)
@@ -136,30 +134,6 @@ async def test_gemini_chunk_stored_in_numeric_3_is_reused_for_unrounded_bounds()
   cached = _chunk(Decimal("599.988"), Decimal("1199.123"))   # ce que NUMERIC(10,3) renvoie
   assert _cached_chunk_is_reusable(cached, real_start, real_end, "m", "p", "LOW", "en")
   assert not _cached_chunk_is_reusable(_chunk(Decimal("600.100"), Decimal("1199.123")), real_start, real_end, "m", "p", "LOW", "en")
-
-
-# ── Brut local de l'analyse réutilisé par le montage ────────────────────────
-
-@pytest.fixture
-def valid_files(monkeypatch):
-  monkeypatch.setattr(source_prep, "_is_valid", lambda path: asyncio.sleep(0, True))
-
-
-def _moment(start, end):
-  return {"raw_path": "/storage/raw.mp4", "requested_start_seconds": Decimal(start), "requested_end_seconds": Decimal(end),
-          "purged_at": None}
-
-
-async def test_local_raw_covers_a_clip_whose_bounds_were_rounded_by_the_database(valid_files):
-  # Analyse demandée de 849.0168 à 894.5174 → stockée 849.017 / 894.517 ; l'extrait garde les valeurs exactes.
-  source = MomentSource(moment_id="m", start=849.0168, end=894.5174)
-  found = await source_prep._local_raw(_moment("849.017", "894.517"), source)
-  assert found == ("/storage/raw.mp4", 0.0)   # pas de re-téléchargement, décalage jamais négatif
-
-
-async def test_local_raw_still_refuses_a_clip_really_outside_the_range(valid_files):
-  assert await source_prep._local_raw(_moment("849.017", "894.517"), MomentSource(moment_id="m", start=848.0, end=860.0)) is None
-  assert await source_prep._local_raw(_moment("849.017", "894.517"), MomentSource(moment_id="m", start=850.0, end=895.0)) is None
 
 
 # ── Mots d'une transcription en cache ───────────────────────────────────────

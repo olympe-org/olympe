@@ -142,3 +142,23 @@ def test_allow_full_fallback_true_retries_without_sections(tmp_path, monkeypatch
   assert len(calls) == 2
   assert sections_used is False
   assert path.endswith("video.mp4")
+
+
+def test_audio_only_asks_for_the_audio_track_as_mp3_and_a_section(tmp_path, monkeypatch):
+  calls = []
+
+  async def fake_run_ytdlp(cmd, job_id, label=None):
+    calls.append(cmd)
+    open(os.path.join(str(tmp_path), "seg.mp3"), "w").close()
+    return 0, b""
+  monkeypatch.setattr(yt_dlp, "_run_ytdlp", fake_run_ytdlp)
+
+  import asyncio
+  path, used = asyncio.run(yt_dlp.download("j", "https://x", str(tmp_path), start_time="100.000", duration=30,
+                                           audio_only=True, audio_language="fr", allow_full_fallback=False))
+  cmd = calls[0]
+  assert path.endswith("seg.mp3") and used
+  assert cmd[cmd.index("--format") + 1] == "bestaudio[language=fr]/bestaudio/best"
+  assert "--extract-audio" in cmd and cmd[cmd.index("--audio-format") + 1] == "mp3"
+  assert "--format-sort" not in cmd                      # aucun critère vidéo
+  assert any(a.startswith("*00:01:40.000-") for a in cmd)  # seule la plage demandée

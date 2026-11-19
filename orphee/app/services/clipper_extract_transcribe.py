@@ -1,9 +1,10 @@
 """Transcription Whisper PAR EXTRAIT sélectionné (phase C, tâche 5,
 2026-11-18) — distincte de la transcription PLEINE VIDÉO faite pendant
 l'analyse principale (clipper_pipeline._detect_and_transcribe, qui alimente
-le recalage des bornes). Ici : un extrait précis (un `moment`), audio
-extrait localement depuis un fichier DÉJÀ sur disque (jamais de
-retéléchargement), timestamps recalés sur la timeline SOURCE, persistés
+le recalage des bornes). Ici : un extrait précis (un `moment`), audio pris
+dans l'ordre : l'audio local, le proxy local, puis — fichiers expirés — le
+téléchargement du SEUL segment audio nécessaire (quelques Mo). Timestamps
+recalés sur la timeline SOURCE, persistés
 immédiatement, jamais rejoués si déjà faits avec la même config (brief
 phase A, résistance — même esprit que les tranches Gemini).
 
@@ -15,7 +16,8 @@ import tempfile
 
 from .. import clipper_store, task_queue
 from ..config import RESOURCE_CONTENTION_RETRY_SECONDS, TRANSCRIBE_MODEL, WHISPER_PRICE_PER_MINUTE
-from . import budget, ffmpeg
+from ..storage import fsops, paths, retention
+from . import budget, ffmpeg, source_audio
 from . import transcribe as transcribe_service
 from .clipper_errors import ClipperError
 from .clipper_timeline import offset_words
@@ -30,12 +32,13 @@ _ORIGINAL_LANGUAGE = None
 def _pick_local_source_file(moment: dict) -> str | None:
   """Priorité au fichier le plus léger déjà valide (brief : "aucun
   retéléchargement si valide") — audio.mp3 (déjà juste l'audio, le plus
-  rapide à couper) puis lowres.mp4, puis raw.mp4 en dernier recours.
+  rapide à couper) puis le proxy 720p. Sans fichier local, l'appelant
+  télécharge le seul segment audio nécessaire.
   L'existence du FICHIER est vérifiée ici ; son intégrité réelle (via
   ffmpeg.ensure_valid_media) est à la charge de l'appelant au moment de
   l'extraction — cohérent avec le reste du pipeline (brief phase A,
   résistance), pas revalidé deux fois."""
-  for path in (moment.get("audio_path"), moment.get("lowres_path"), moment.get("raw_path")):
+  for path in (moment.get("audio_path"), moment.get("proxy_path")):
     if path and os.path.exists(path):
       return path
   return None
@@ -54,12 +57,7 @@ async def transcribe_extract(
   moment = await clipper_store.db_get_moment_for_transcription(moment_id)
   if moment is None:
     raise ClipperError("INTERNAL", "Moment introuvable.")
-  if moment.get("purged_at"):
-    raise ClipperError(
-      "SOURCE_FILE_CORRUPT",
-      "Les fichiers de cette analyse ont été purgés — relance l'analyse avant de transcrire un extrait.",
-      action="Relance l'analyse (/retry).",
-    )
+  await retention.touch_source(str(moment["source_id"]))  # dernier accès : garde le proxy/audio 48 h de plus
 
   original_language = moment.get("audio_language_used")
   start_abs = float(start if start is not None else moment["start_seconds"])
@@ -84,26 +82,26 @@ async def transcribe_extract(
   )
 
   source_file = _pick_local_source_file(moment)
-  if source_file is None:
-    err = ClipperError(
-      "SOURCE_FILE_CORRUPT",
-      "Aucun fichier local pour cette source — relance l'analyse avant de transcrire un extrait.",
-      action="Relance l'analyse (/retry).",
-    )
-    await clipper_store.db_fail_extract_transcript(record_id, err.message, err.code)
-    raise err
-
   work_dir = tempfile.mkdtemp(prefix="clipper_extract_audio_")
   try:
-    try:
-      await ffmpeg.ensure_valid_media(source_file)
-    except ClipperError as e:
-      await clipper_store.db_fail_extract_transcript(record_id, e.message, e.code)
-      raise
-
     audio_segment = os.path.join(work_dir, "segment.mp3")
+    if source_file is not None:
+      try:
+        await ffmpeg.ensure_valid_media(source_file)
+      except ClipperError as e:
+        await clipper_store.db_fail_extract_transcript(record_id, e.message, e.code)
+        raise
     try:
-      await ffmpeg.extract_audio_segment_mono(moment_id, source_file, file_start, file_end, audio_segment)
+      if source_file is not None:
+        await ffmpeg.extract_audio_segment_mono(moment_id, source_file, file_start, file_end, audio_segment)
+      else:
+        # Fichiers expirés (ou jamais produits) : seul le segment audio utile
+        # est téléchargé — jamais la vidéo, jamais d'attente d'une restauration.
+        audio_segment = await source_audio.download_audio_segment(
+          moment_id, moment.get("source_webpage_url") or moment["url"], moment.get("platform") or "",
+          start_abs, end_abs, paths.tmp_dir(lease.task_id if lease is not None else f"extract-{moment_id}"),
+          audio_language=original_language, lease=lease,
+        )
       # Créneau global "transcription" (brief phase B, tâche 2) — attend un
       # créneau libre plutôt que de lancer Whisper sans borne de concurrence
       # réelle, tous workers confondus. Sans objet hors contexte de file
@@ -117,6 +115,8 @@ async def transcribe_extract(
         words_relative = await transcribe_service.transcribe_words(
           audio_segment, language=to_whisper_language(original_language),
         )
+    except task_queue.TaskRequeueWithoutAttempt:
+      raise  # contention passagère (créneau plein, disjoncteur ouvert) : ni échec ni transcription ratée
     except Exception as e:
       err = e if isinstance(e, ClipperError) else ClipperError("INTERNAL", str(e) or "Erreur interne inattendue.")
       await clipper_store.db_fail_extract_transcript(record_id, err.message, err.code)
@@ -125,6 +125,9 @@ async def transcribe_extract(
       raise err
   finally:
     shutil.rmtree(work_dir, ignore_errors=True)
+    if source_file is None:
+      fsops.delete_quietly(paths.tmp_dir(lease.task_id if lease is not None else f"extract-{moment_id}"),
+                           "transcription d'extrait terminée : segment audio temporaire")
 
   words_absolute = offset_words(words_relative, start_abs)
   minutes_transcribed = (end_abs - start_abs) / 60
