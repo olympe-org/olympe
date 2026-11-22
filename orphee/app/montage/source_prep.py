@@ -123,7 +123,7 @@ async def _prepared(scene: Scene, index: int, moment: Optional[dict], work_dir: 
   media = await clip_media(clip_path(work_dir, index))
   if moment is not None:
     url = moment.get("source_webpage_url") or moment.get("url")
-    title = (await moment_texts_in(moment, language))["title"]
+    title = (await moment_texts_in(moment, language, edited=False))["title"]   # {{title}} : jamais le titre de publication modifié
     channel, platform, audio = moment.get("channel_name") or "", moment.get("platform"), moment.get("audio_language_used")
   else:
     url = scene.timeline[index].source.url

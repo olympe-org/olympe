@@ -7,7 +7,7 @@ textes d'un contenu (titre, description...) dans la langue des sous-titres.
   un 402 arme le disjoncteur de facturation existant."""
 from typing import Optional
 
-from .. import admin_settings, clipper_store, translation_store
+from .. import admin_settings, clipper_store, publication_store, translation_store
 from ..config import GEMINI_TRANSLATE_MODEL
 from ..services import budget
 from ..services.clipper_contents import normalize_hashtags
@@ -70,9 +70,24 @@ async def translated_phrases(
 _TEXT_FIELDS = ("title", "hook", "description")
 
 
-async def moment_texts_in(moment: dict, language: Optional[str]) -> dict:
+async def moment_texts_in(moment: dict, language: Optional[str], edited: bool = True) -> dict:
   """Titre/accroche/description/hashtags du contenu dans `language` (langue
-  de publication d'origine si None ou identique)."""
+  de publication d'origine si None ou identique). `edited` : applique les
+  modifications de l'utilisateur (titre, description, hashtags de publication)
+  par-dessus la proposition ; `False` = la proposition seule (traduite si besoin)."""
+  proposal = await proposed_texts_in(moment, language)
+  if not edited:
+    return proposal
+  edit = await publication_store.get_current(str(moment["id"]), language or "")
+  if edit is None:
+    return proposal
+  return {**proposal, "title": edit["title"] or proposal["title"], "description": edit["description"] or "",
+          "hashtags": list(edit["hashtags"] or [])}
+
+
+async def proposed_texts_in(moment: dict, language: Optional[str]) -> dict:
+  """La proposition IA (corrections de vérification comprises), traduite si la
+  langue demandée diffère de la langue d'origine — jamais les modifications de l'utilisateur."""
   texts = effective_texts(moment)
   original = {
     "title": texts["publish_title"] or "", "hook": texts["publish_hook"] or "",

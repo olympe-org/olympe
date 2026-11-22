@@ -1,7 +1,7 @@
 # Bump à chaque changement de fond du prompt — stocké avec chaque analyse
 # (orphee_clipper_sources.prompt_version) pour pouvoir comparer les résultats
 # entre versions plus tard.
-PROMPT_VERSION = "contents-v4"
+PROMPT_VERSION = "contents-v5"
 
 # Catégories fermées — clé DB (orphee_clipper_moments.category) -> libellé
 # montré à Gemini et renvoyé tel quel dans sa réponse JSON.
@@ -474,8 +474,8 @@ Deux langues différentes :
 - `display_description` : 1 à 2 phrases, factuelles, pour l'historique (peut tout dévoiler, contrairement à `publish_description`).
 - `publish_title` : 40 à 70 caractères, accrocheur, sans clickbait mensonger.
 - `publish_hook` : phrase affichée pendant les 3 premières secondes (10 mots max).
-- `publish_description` : 1 à 2 phrases, sans tout dévoiler.
-- `publish_hashtags` : 3 à 6 hashtags pertinents, CHACUN préfixé par "#" sans espace (ex. "#clutch", jamais "clutch"), sans "#fyp" ni "#viral".
+- `publish_description` : 2 à 4 phrases accrocheuses qui donnent envie de regarder, sans tout dévoiler, 1 500 caractères maximum. N'y mets NI hashtag, NI lien, NI crédit de la source : le serveur ajoute les hashtags puis les crédits (chaîne et lien) à la fin.
+- `publish_hashtags` : 3 à 8 hashtags pertinents, CHACUN préfixé par "#" sans espace (ex. "#clutch", jamais "clutch"), sans "#fyp" ni "#viral".
 - `reason` : une phrase qui explique pourquoi ce contenu a une vraie valeur et pourquoi ce format (debug, non affiché à l'utilisateur).
 
 # Format de sortie

@@ -56,6 +56,18 @@ def normalize_hashtags(tags: list | None) -> list[str]:
   return seen
 
 
+def _publish_body(text: str) -> str:
+  """Description de publication bornée (GENERATED_BODY_MAX) : le modèle suit rarement
+  une limite de longueur à la lettre ; la place restante sert aux hashtags et aux crédits."""
+  from ..publication import GENERATED_BODY_MAX, fit_text   # import tardif : publication.py dépend de ce module
+  return fit_text(text, GENERATED_BODY_MAX)
+
+
+def _max_hashtags() -> int:
+  from ..publication import MAX_HASHTAGS
+  return MAX_HASHTAGS
+
+
 def parse_contents_response(raw_text: str, range_duration: float) -> list[dict] | None:
   """Parse et valide la réponse Gemini (nouveau schéma `{"contents": [...]}`).
 
@@ -141,8 +153,8 @@ def _validate_content(item, range_duration: float) -> dict | None:
     "display_description": clean_model_text(str(item["display_description"])),
     "publish_title": clean_model_text(str(item["publish_title"])),
     "publish_hook": clean_model_text(str(item["publish_hook"])),
-    "publish_description": clean_model_text(str(item["publish_description"])),
-    "publish_hashtags": normalize_hashtags(item.get("publish_hashtags", [])),
+    "publish_description": _publish_body(clean_model_text(str(item["publish_description"]))),
+    "publish_hashtags": normalize_hashtags(item.get("publish_hashtags", []))[:_max_hashtags()],
     "score": score,
     "reason": clean_model_text(item.get("reason")),
     "monetizable": total_duration > MONETIZABLE_MIN_SECONDS,
