@@ -75,3 +75,25 @@ RANKED_LIST_SLIDE_SECONDS = 0.4
 VARIABLES: tuple[str, ...] = ("title", "channel", "rank", "index", "source_url")
 
 MAX_AUDIO_VOLUME = 4.0
+
+# ── Video margin, watermark, per-clip ranking ────────────────────────────────
+
+# Side margin of the video (canvas px): left and right only, and only with a colour background
+# (over the blurred background the video would just spill onto blur).
+MAX_VIDEO_MARGIN_PX = 540
+# Minimum width (px) a layer keeps once the margins are applied.
+MIN_SLOT_WIDTH_PX = 16
+
+# The scene watermark (always bottom-left). Every value is a fraction of the frame, so the front
+# applies them as they are to its 9:16 preview.
+WATERMARK_FONT = "montserrat"
+WATERMARK_SIZE = 0.01875  # font height / canvas height
+WATERMARK_MARGIN_X = 0.03  # distance to the left edge / canvas width
+WATERMARK_MARGIN_BOTTOM = 0.03  # distance to the bottom edge / canvas height
+WATERMARK_MAX_WIDTH = 0.6  # max text width / canvas width
+WATERMARK_DEFAULT_OPACITY_PCT = 70.0
+MAX_WATERMARK_LENGTH = 100
+
+# Default ranking marker of an extract: "3." (the place followed by a dot).
+DEFAULT_RANK_MARKER_SUFFIX = "."
+MAX_RANK_MARKER_LENGTH = 16

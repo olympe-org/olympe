@@ -8,11 +8,12 @@ from typing import Iterator, Optional
 
 from pydantic import ValidationError
 
-from .constants import CROP_ASPECT_TOLERANCE, DEFAULT_SOURCE_ASPECT, DEST_ASPECT_TOLERANCE, SHAPE_RATIOS
+from .constants import CROP_ASPECT_TOLERANCE, DEFAULT_SOURCE_ASPECT, DEST_ASPECT_TOLERANCE, MIN_SLOT_WIDTH_PX, SHAPE_RATIOS
 from .errors import SceneIssue, SceneValidationError
 from .fonts import FONTS
 from .limits import SceneLimits
 from .pydantic_errors import issues_from_validation_error
+from .geometry import apply_side_margins, rect_px
 from .scene import Canvas, Clip, RankedList, Rect, Scene, SubtitleTrack, TextDest, TextElement, UrlSource
 from .timing import clip_duration, total_duration, transition_seconds
 from .variables import literal_length, unknown_variables
@@ -46,6 +47,8 @@ def validate_scene(
   issues += _check_limits(scene, limits)
   issues += list(_check_texts("texts", scene.texts, limits, clip=None))
   issues += _check_subtitles(scene)
+  issues += _check_video_margin(scene)
+  issues += _check_watermark(scene)
   for index, clip in enumerate(scene.timeline):
     issues += list(_check_clip(f"timeline[{index}]", index, clip, scene, limits, aspects.get(index)))
   for index, component in enumerate(scene.components):
@@ -80,6 +83,34 @@ def _check_limits(scene: Scene, limits: SceneLimits) -> list[SceneIssue]:
         "timeline", f"Vidéo trop longue ({duration:.1f} s, maximum {limits.max_total_seconds:.0f} s).",
       ))
   return issues
+
+
+# ── Video margin and watermark ───────────────────────────────────────────────
+
+def _check_video_margin(scene: Scene) -> list[SceneIssue]:
+  margin, canvas = scene.video_margin, scene.canvas
+  if not (margin.left or margin.right):
+    return []
+  if scene.background.type != "color":
+    return [SceneIssue(
+      "video_margin", "La marge de la vidéo n'est possible qu'avec un fond de couleur (le fond est flou). "
+                      "Choisis un fond de couleur ou remets les marges à 0.",
+    )]
+  if margin.left + margin.right >= canvas.width:
+    return [SceneIssue("video_margin", f"Les marges (gauche + droite) doivent rester inférieures à la largeur du canevas ({canvas.width} px).")]
+  issues = []
+  for index, clip in enumerate(scene.timeline):
+    for slot_index, slot in enumerate(clip.slots):
+      dest = rect_px(slot.dest, canvas, even=True)
+      if apply_side_margins(dest, canvas.width, margin.left, margin.right, slot.shape).w < MIN_SLOT_WIDTH_PX:
+        issues.append(SceneIssue(f"timeline[{index}].slots[{slot_index}].dest", "Les marges ne laissent plus de place à la vidéo."))
+  return issues
+
+
+def _check_watermark(scene: Scene) -> list[SceneIssue]:
+  if scene.watermark.enabled and not scene.watermark.text.strip():
+    return [SceneIssue("watermark.text", "Le filigrane est activé : indique son texte.")]
+  return []
 
 
 # ── Géométrie ───────────────────────────────────────────────────────────────
@@ -231,6 +262,10 @@ def _check_clip(
   yield from _check_texts(f"{path}.texts", clip.texts, limits, clip=clip)
   yield from _check_clip_subtitles(path, clip, scene)
   yield from _check_transition(path, index, clip, scene)
+  for field in ("title", "subtitle"):
+    value = getattr(clip, field)
+    if value:
+      yield from _check_text_content(f"{path}.{field}", value, limits)
 
 
 def _check_clip_subtitles(path: str, clip: Clip, scene: Scene) -> Iterator[SceneIssue]:
@@ -245,15 +280,21 @@ def _check_clip_subtitles(path: str, clip: Clip, scene: Scene) -> Iterator[Scene
 
 
 def _check_transition(path: str, index: int, clip: Clip, scene: Scene) -> Iterator[SceneIssue]:
-  if clip.transition_in is None or clip.transition_in.type == "cut":
+  explicit = clip.transition_in is not None
+  if explicit and clip.transition_in.type == "cut":
     return
   if index == 0:
-    yield SceneIssue(f"{path}.transition_in", "Le premier clip ne peut pas avoir de transition d'entrée.")
+    if explicit:
+      yield SceneIssue(f"{path}.transition_in", "Le premier clip ne peut pas avoir de transition d'entrée.")
     return
-  overlap = transition_seconds(clip, is_first=False)
+  overlap = transition_seconds(clip, is_first=False, scene_transition=scene.transition)
+  if overlap <= 0:
+    return
   previous = scene.timeline[index - 1]
   if overlap >= clip_duration(clip) or overlap >= clip_duration(previous):
-    yield SceneIssue(f"{path}.transition_in", "Le fondu est plus long que l'un des deux clips qu'il relie.")
+    # A scene-level fade: the error points at the setting to fix, not at a clip that has none of its own.
+    yield SceneIssue(f"{path}.transition_in" if explicit else "transition.duration",
+                     "Le fondu est plus long que l'un des deux clips qu'il relie.")
 
 
 # ── Ranked list ─────────────────────────────────────────────────────────────
@@ -267,9 +308,11 @@ def _check_ranked_list(path: str, component: RankedList, scene: Scene, limits: S
     if style is not None:
       yield from _check_font(f"{path}.{style_name}.font", style.font)
 
+  if component.from_clips and component.items:
+    yield SceneIssue(f"{path}.items", "Avec from_clips, les items sont déduits des extraits : laisse la liste vide.")
   linked: set[int] = set()
   teasers = 0
-  for item_index, item in enumerate(component.items):
+  for item_index, item in enumerate([] if component.from_clips else component.items):
     item_path = f"{path}.items[{item_index}]"
     for field in ("rank", "title", "subtitle"):
       value = getattr(item, field)

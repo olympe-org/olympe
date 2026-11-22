@@ -69,3 +69,18 @@ def cover_scale(crop: Rect, source_w: int, source_h: int, dest: PixelRect) -> fl
   """Facteur d'agrandissement appliqué au crop pour couvrir `dest`."""
   crop_w, crop_h = crop.w * source_w, crop.h * source_h
   return max(dest.w / crop_w, dest.h / crop_h)
+
+
+def apply_side_margins(dest: PixelRect, canvas_width: int, left: int, right: int, shape: str) -> PixelRect:
+  """Apply the video's side margins (px): the layer stays at least `left` px from the left edge and
+  `right` px from the right one.
+
+  If it has to shrink, its height follows (the shape's ratio is kept) and it stays centred in its
+  original zone; a layer that already clears the margins is returned unchanged, never enlarged."""
+  new_left = max(dest.x, left)
+  new_right = min(dest.x + dest.w, canvas_width - right)
+  new_w = _even(max(new_right - new_left, 2))
+  if new_w >= dest.w:
+    return dest
+  new_h = _even(new_w / SHAPE_RATIOS[shape])
+  return PixelRect(new_left, dest.y + (dest.h - new_h) // 2, new_w, new_h)

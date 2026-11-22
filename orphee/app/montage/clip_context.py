@@ -12,7 +12,10 @@ def clip_ranks(scene: Scene) -> list[str]:
   sa position (1-based) dans la timeline."""
   ranks = [str(index + 1) for index in range(len(scene.timeline))]
   for component in scene.components:
-    if isinstance(component, RankedList):
+    if isinstance(component, RankedList) and component.from_clips:
+      for index in range(len(ranks)):          # `{{rank}}` is the place number, without the marker
+        ranks[index] = str(len(ranks) - index)
+    elif isinstance(component, RankedList):
       for item in component.items:
         if item.clip is not None:
           ranks[item.clip] = item.rank

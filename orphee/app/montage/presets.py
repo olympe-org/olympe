@@ -13,7 +13,7 @@ from pydantic import Field
 from .constants import MAX_SLOTS_PER_CLIP, MAX_SUBTITLE_TRACKS
 from .scene import (
   Audio, Background, BackgroundBlur, Canvas, ClipSource, Clip, Component, RankedItem, RankedList, Scene,
-  Slot, SubtitleTrack, TextElement, Transition, _Model,
+  SceneTransition, Slot, SubtitleTrack, TextElement, Transition, VideoMargin, Watermark, _Model,
 )
 
 PRESETS_DIR = os.path.join(os.path.dirname(__file__), "presets")
@@ -21,6 +21,10 @@ PRESETS_DIR = os.path.join(os.path.dirname(__file__), "presets")
 # Libellé des items générés pour une ranked_list vide (variable résolue par
 # le clip lié à l'item).
 AUTO_ITEM_TITLE = "{{title}}"
+
+
+# Fields that belong to ONE extract: never part of a template.
+_PER_CLIP_FIELDS = {"source", "title", "subtitle", "rank_marker"}
 
 
 class ClipTemplate(_Model):
@@ -35,6 +39,9 @@ class SceneTemplate(_Model):
   version: Literal[1] = 1
   canvas: Canvas
   background: Background = BackgroundBlur()
+  video_margin: VideoMargin = VideoMargin()
+  transition: SceneTransition = SceneTransition()
+  watermark: Watermark = Watermark()
   texts: list[TextElement] = []
   subtitles: Annotated[list[SubtitleTrack], Field(max_length=MAX_SUBTITLE_TRACKS)] = []
   components: list[Component] = []
@@ -59,7 +66,7 @@ def _countdown_items(clip_count: int) -> list[RankedItem]:
 
 
 def _fill_component(component: Component, clip_count: int) -> Component:
-  if isinstance(component, RankedList) and not component.items:
+  if isinstance(component, RankedList) and not component.items and not component.from_clips:
     return component.model_copy(update={"items": _countdown_items(clip_count)})
   return component
 
@@ -72,6 +79,7 @@ def scene_from_preset(preset: ScenePreset, sources: list[ClipSource]) -> Scene:
   timeline = [Clip.model_validate({**clip_fields, "source": source.model_dump()}) for source in sources]
   return Scene(
     version=template.version, canvas=template.canvas, background=template.background,
+    video_margin=template.video_margin, transition=template.transition, watermark=template.watermark,
     texts=template.texts, subtitles=template.subtitles,
     components=[_fill_component(c, len(sources)) for c in template.components],
     timeline=timeline,
@@ -95,11 +103,12 @@ def get_preset(preset_id: str) -> Optional[ScenePreset]:
 def template_from_scene(scene: Scene) -> SceneTemplate:
   """Preset personnel : la scène SANS ses sources — gabarit de clip = le 1er
   clip (sans source), ranked_list vidées (leurs items citent des clips)."""
-  clip_template = ClipTemplate.model_validate(scene.timeline[0].model_dump(exclude={"source"}))
+  clip_template = ClipTemplate.model_validate(scene.timeline[0].model_dump(exclude=_PER_CLIP_FIELDS))
   components = [
     c.model_copy(update={"items": []}) if isinstance(c, RankedList) else c for c in scene.components
   ]
   return SceneTemplate(
-    version=scene.version, canvas=scene.canvas, background=scene.background, texts=scene.texts,
+    version=scene.version, canvas=scene.canvas, background=scene.background, video_margin=scene.video_margin,
+    transition=scene.transition, watermark=scene.watermark, texts=scene.texts,
     subtitles=scene.subtitles, components=components, clip_template=clip_template,
   )

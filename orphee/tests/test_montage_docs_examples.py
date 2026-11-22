@@ -1,6 +1,5 @@
-"""Les scènes d'exemple de la documentation du front
-(orphee/docs/montage_scene_v1.md, blocs précédés de `<!-- scene-example -->`)
-doivent toujours être acceptées par la validation."""
+"""The example scenes of the front's documentation (orphee/docs/montage_scene_v1.md, blocks preceded by
+`<!-- scene-example -->`) must always be accepted by the validation."""
 import json
 import os
 import re
@@ -19,11 +18,11 @@ def _examples() -> list[str]:
     return _BLOCK.findall(f.read())
 
 
-def test_doc_has_the_six_scene_examples():
-  assert len(_examples()) == 6
+def test_doc_has_the_seven_scene_examples():
+  assert len(_examples()) == 7
 
 
-@pytest.mark.parametrize("index", range(6))
+@pytest.mark.parametrize("index", range(7))
 def test_doc_example_is_a_valid_scene(index):
   parse_scene(json.loads(_examples()[index]), SceneLimits())
 

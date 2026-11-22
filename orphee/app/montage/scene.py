@@ -19,6 +19,7 @@ from .constants import (
   COLOR_PATTERN, MAX_AUDIO_VOLUME, MAX_SLOTS_PER_CLIP, MAX_SUBTITLE_TRACKS, MAX_TRANSITION_SECONDS,
   MAX_BOX_PADDING, MAX_BOX_RADIUS, MAX_SHADOW_OFFSET, MAX_WORDS_PER_GROUP, MAX_WORDS_PER_LINE_LIMIT,
   ACTIVE_SCALE_MAX, ACTIVE_SCALE_MIN, DEFAULT_ACTIVE_SCALE,
+  DEFAULT_FADE_SECONDS, MAX_RANK_MARKER_LENGTH, MAX_VIDEO_MARGIN_PX, MAX_WATERMARK_LENGTH, WATERMARK_DEFAULT_OPACITY_PCT,
   Align, AnimationType, HighlightType, Shape, SubtitleMode,
 )
 from .fonts import DEFAULT_FONT_KEY
@@ -204,6 +205,10 @@ class RankedList(_Model):
   # None = MONTAGE_RANKED_LIST_VISIBLE_ITEMS ; au-delà, fenêtre glissante.
   visible_items: Optional[Annotated[int, Field(ge=1, le=20)]] = None
   teaser_seconds: Optional[Annotated[float, Field(gt=0.0)]] = None
+  # true: the items are DERIVED from the extracts (each clip's title, subtitle and marker) and `items`
+  # must stay empty. Place 1 is at the top and plays last: the timeline goes from the last place to the
+  # 1st. A place not played yet only shows its marker.
+  from_clips: bool = False
 
 
 Component = Annotated[Union[RankedList], Field(discriminator="type")]
@@ -249,6 +254,11 @@ class Audio(_Model):
 
 class Clip(_Model):
   source: ClipSource
+  # Ranking texts (ranked_list `from_clips`): title, optional subtitle, free marker
+  # (emoji allowed; default "3." = the place and a dot).
+  title: Optional[Annotated[str, Field(max_length=300)]] = None
+  subtitle: Optional[Annotated[str, Field(max_length=300)]] = None
+  rank_marker: Optional[Annotated[str, Field(max_length=MAX_RANK_MARKER_LENGTH)]] = None
   slots: Annotated[list[Slot], Field(min_length=1, max_length=MAX_SLOTS_PER_CLIP)]
   texts: list[TextElement] = []
   subtitles_enabled: bool = False
@@ -264,10 +274,33 @@ class Canvas(_Model):
   fps: Annotated[int, Field(gt=0)]
 
 
+class VideoMargin(_Model):
+  """The video's margin in canvas pixels, left and right only. Valid with a colour background only."""
+  left: Annotated[int, Field(ge=0, le=MAX_VIDEO_MARGIN_PX)] = 0
+  right: Annotated[int, Field(ge=0, le=MAX_VIDEO_MARGIN_PX)] = 0
+
+
+class SceneTransition(_Model):
+  """A cross-fade between all clips (a clip's own explicit `transition_in` wins)."""
+  enabled: bool = False
+  duration: Annotated[float, Field(gt=0.0, le=MAX_TRANSITION_SECONDS)] = DEFAULT_FADE_SECONDS
+
+
+class Watermark(_Model):
+  """Watermark: always bottom-left, in Montserrat (fixed position and size)."""
+  enabled: bool = False
+  text: Annotated[str, Field(max_length=MAX_WATERMARK_LENGTH)] = ""
+  color: Color = DEFAULT_TEXT_COLOR
+  opacity_pct: Annotated[float, Field(ge=0.0, le=100.0)] = WATERMARK_DEFAULT_OPACITY_PCT
+
+
 class Scene(_Model):
   version: Literal[1] = 1
   canvas: Canvas
   background: Background = BackgroundBlur()
+  video_margin: VideoMargin = VideoMargin()
+  transition: SceneTransition = SceneTransition()
+  watermark: Watermark = Watermark()
   texts: list[TextElement] = []
   subtitles: Annotated[list[SubtitleTrack], Field(max_length=MAX_SUBTITLE_TRACKS)] = []
   components: list[Component] = []

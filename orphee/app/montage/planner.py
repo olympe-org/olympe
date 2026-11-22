@@ -6,13 +6,17 @@ excessif d'une couche, recadrage corrigé, typewriter trop long) sont
 renvoyés dans le plan, jamais levés comme des erreurs."""
 from typing import Optional
 
-from .constants import CROP_ASPECT_TOLERANCE, SHAPE_RATIOS, UPSCALE_WARNING_FACTOR
-from .geometry import cover_scale, crop_aspect, fit_crop_to_shape, rect_px
+from .constants import (
+  CROP_ASPECT_TOLERANCE, SHAPE_RATIOS, UPSCALE_WARNING_FACTOR, WATERMARK_FONT, WATERMARK_MARGIN_BOTTOM,
+  WATERMARK_MARGIN_X, WATERMARK_MAX_WIDTH, WATERMARK_SIZE,
+)
+from .geometry import apply_side_margins, cover_scale, crop_aspect, fit_crop_to_shape, height_px, rect_px, x_px
 from .limits import SceneLimits
 from .plan import BackgroundPlan, ClipMedia, ClipPlan, RenderPlan, SlotLayer, TextOverlay
 from .ranked_list import build_group
-from .scene import Animation, Clip, Scene, TextElement
-from .text_layers import PngNamer, TextPlacement, text_overlays
+from .ranking import resolved_component
+from .scene import Animation, Clip, Scene, TextElement, TextStyle
+from .text_layers import PngNamer, TextPlacement, png_spec, text_overlays
 from .timing import clip_duration, clip_windows, display_windows, total_duration
 from .variables import ClipVariables, has_variables, resolve
 
@@ -32,7 +36,7 @@ def build_plan(
     for index, clip in enumerate(scene.timeline)
   )
   groups = tuple(
-    build_group(component, scene.canvas, rect_px(component.zone, scene.canvas), shown, variables, total,
+    build_group(resolved_component(scene, component), scene.canvas, rect_px(component.zone, scene.canvas), shown, variables, total,
                 limits.ranked_list_visible_items, namer)
     for component in scene.components
   )
@@ -44,6 +48,8 @@ def build_plan(
       overlays += _placed(text, resolve(text.text, variables[index]), window, scene, namer, limits, path, warnings)
   for text_index, text in enumerate(scene.texts):
     overlays += _global_text(text, f"texts[{text_index}]", scene, shown, variables, total, namer, limits, warnings)
+
+  overlays += _watermark(scene, namer)
 
   background = (
     BackgroundPlan(blur=True) if scene.background.type == "blur"
@@ -69,6 +75,8 @@ def _clip_plan(index: int, clip: Clip, media: ClipMedia, scene: Scene, fade_in: 
       crop = fit_crop_to_shape(crop, slot.shape, source_aspect)
       warnings.append(f"{path}.crop : recadrage ajusté au ratio {slot.shape} de la source réelle.")
     dest = rect_px(slot.dest, scene.canvas, even=True)
+    if scene.video_margin.left or scene.video_margin.right:
+      dest = apply_side_margins(dest, scene.canvas.width, scene.video_margin.left, scene.video_margin.right, slot.shape)
     scale = cover_scale(crop, media.width, media.height, dest)
     if media.path is not None and scale > UPSCALE_WARNING_FACTOR:
       warnings.append(f"{path} : agrandissement x{scale:.1f} (qualité dégradée au-delà de x{UPSCALE_WARNING_FACTOR:.0f}).")
@@ -121,3 +129,20 @@ def _placed(text: TextElement, resolved: str, window: tuple[float, float], scene
     text=resolved, dest=text.dest, style=text.style, animation=animation, start=window[0], end=window[1],
   )
   return text_overlays(placement, scene.canvas, namer)
+
+
+# ── Watermark ────────────────────────────────────────────────────────────────
+
+def _watermark(scene: Scene, namer: PngNamer) -> list[TextOverlay]:
+  """The scene watermark: bottom-left, Montserrat, for the whole video.
+
+  Position and size are fractions of the frame (the WATERMARK_* constants), identical to the front's preview."""
+  mark = scene.watermark
+  if not mark.enabled or not mark.text.strip():
+    return []
+  canvas = scene.canvas
+  style = TextStyle(font=WATERMARK_FONT, size=WATERMARK_SIZE, color=mark.color, border=0.0, opacity=mark.opacity_pct / 100)
+  png = png_spec(namer, mark.text, style, canvas, x_px(WATERMARK_MAX_WIDTH, canvas), "left")
+  bottom = height_px(WATERMARK_MARGIN_BOTTOM, canvas)
+  return [TextOverlay(png=png, x=str(x_px(WATERMARK_MARGIN_X, canvas)), y=f"{canvas.height - bottom}-overlay_h",
+                      enable=None, opacity=style.opacity)]
