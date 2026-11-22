@@ -386,6 +386,10 @@ async def get_source_info(url: str, apply_proxy: bool = True) -> dict:
     thumbnail = info["thumbnails"][-1].get("url")
 
   return {
+    "id":               info.get("id"),
+    "view_count":       info.get("view_count"),
+    "upload_date":      info.get("upload_date"),
+    "timestamp":        info.get("timestamp"),
     "title":           info.get("title"),
     "duration":         info.get("duration"),
     "thumbnail":        thumbnail,
@@ -469,60 +473,29 @@ def list_audio_tracks(info: dict) -> list[dict]:
   ]
 
 
-def _fmt_view_count(count) -> str | None:
-  if not isinstance(count, (int, float)) or count <= 0:
-    return None
-  if count >= 1_000_000_000:
-    return f"{count / 1_000_000_000:.1f}B views"
-  if count >= 1_000_000:
-    return f"{count / 1_000_000:.1f}M views"
-  if count >= 1_000:
-    return f"{count / 1_000:.1f}K views"
-  return f"{int(count)} views"
+async def search_entries(query: str, count: int, timeout: float) -> list[dict]:
+  """The first `count` YouTube results for `query`, as yt-dlp returns them (`ytsearch`, flat listing:
+  nothing is downloaded), through the Pi's proxy when YTDLP_PROXY is set.
 
-
-async def search(query: str, limit: int = 10) -> list[dict]:
-  """Cherche des vidéos YouTube via yt-dlp (pas de téléchargement)."""
-  cmd = [
-    "yt-dlp",
-    f"ytsearch{limit}:{query}",
-    "--flat-playlist",
-    "--dump-json",
-    "--no-warnings",
-  ]
+  Raises RuntimeError (with yt-dlp's message) on failure or after `timeout` seconds."""
+  cmd = ["yt-dlp", f"ytsearch{count}:{query}", "--flat-playlist", "--dump-json", "--no-warnings"]
 
   proxy = os.getenv("YTDLP_PROXY", "")
   if proxy:
     cmd += ["--proxy", proxy]
 
   process = await asyncio.create_subprocess_exec(
-    *cmd,
-    stdout=asyncio.subprocess.PIPE,
-    stderr=asyncio.subprocess.PIPE,
+    *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
   )
-  stdout, stderr = await process.communicate()
+  try:
+    stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+  except asyncio.TimeoutError:
+    process.kill()
+    await process.wait()
+    raise RuntimeError(f"yt-dlp search a dépassé {timeout:.0f} s (timed out)")
 
   if process.returncode != 0:
     error = stderr.decode().strip().splitlines()[-1] if stderr else "Erreur inconnue"
     raise RuntimeError(f"yt-dlp search a échoué : {error}")
 
-  results = []
-  for line in stdout.decode().strip().splitlines():
-    if not line:
-      continue
-    entry = json.loads(line)
-    # Format aligné sur Invidious : le front n'a qu'un seul schéma à gérer,
-    # que la recherche vienne de ce backend ou d'une instance Invidious.
-    item = {
-      "type": "video",
-      "videoId": entry.get("id"),
-      "title": entry.get("title"),
-      "author": entry.get("channel") or entry.get("uploader"),
-      "lengthSeconds": entry.get("duration"),
-    }
-    view_count_text = _fmt_view_count(entry.get("view_count"))
-    if view_count_text:
-      item["viewCountText"] = view_count_text
-    results.append(item)
-
-  return results
+  return [json.loads(line) for line in stdout.decode().splitlines() if line.strip()]
