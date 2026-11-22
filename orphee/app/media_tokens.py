@@ -3,6 +3,7 @@ Authorization). Le jeton est lié à l'utilisateur ET à la ressource (type + id
 expire après `storage_media_url_ttl_hours` (réglable par l'admin) et ne sert
 qu'à lire : il n'ouvre aucun autre endpoint. Les lectures par ce jeton
 acceptent les requêtes Range (206) et comptent comme un accès."""
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -16,15 +17,50 @@ MEDIA_TOKEN_TYPE = "media"
 KIND_SOURCE_PROXY = "source_proxy"
 KIND_RENDER_FILE = "render_file"
 KIND_JOB_FILE = "job_file"
+KIND_RENDER_THUMBNAIL = "render_thumbnail"
+KIND_MOMENT_THUMBNAIL = "moment_thumbnail"
+
+
+def _encode(user_id: str, kind: str, resource_id: str, token_version: Optional[int], expires_at: datetime) -> str:
+  return jwt.encode(
+    {"type": MEDIA_TOKEN_TYPE, "sub": str(user_id), "kind": kind, "res": str(resource_id), "tv": token_version, "exp": expires_at},
+    JWT_SECRET, algorithm="HS256",
+  )
 
 
 def create_media_token(user_id: str, kind: str, resource_id: str, ttl_hours: float, token_version: Optional[int] = None) -> tuple[str, datetime]:
   expires_at = datetime.now(timezone.utc) + timedelta(hours=ttl_hours)
-  token = jwt.encode(
-    {"type": MEDIA_TOKEN_TYPE, "sub": str(user_id), "kind": kind, "res": str(resource_id), "tv": token_version, "exp": expires_at},
-    JWT_SECRET, algorithm="HS256",
-  )
-  return token, expires_at
+  return _encode(user_id, kind, resource_id, token_version, expires_at), expires_at
+
+
+@dataclass(frozen=True)
+class MediaSigner:
+  """Signs, in a row, the image URLs of one response (a list's thumbnails) for ONE user.
+
+  One expiry date for the whole response (`expires_at`, to send back to the front) and no extra call
+  per thumbnail. Same token and guarantees as the video playback URLs."""
+  user_id: str
+  token_version: Optional[int]
+  expires_at: datetime
+
+  @classmethod
+  def create(cls, user: dict, ttl_hours: float) -> "MediaSigner":
+    return cls(str(user["id"]), user.get("token_version"), datetime.now(timezone.utc) + timedelta(hours=ttl_hours))
+
+  def url(self, kind: str, resource_id: str, url_path: str) -> str:
+    return f"{url_path}?token={_encode(self.user_id, kind, resource_id, self.token_version, self.expires_at)}"
+
+  def render_thumbnail(self, render_id: str) -> str:
+    return self.url(KIND_RENDER_THUMBNAIL, render_id, f"/montage/videos/{render_id}/thumbnail")
+
+  def moment_thumbnail(self, moment_id: str) -> str:
+    return self.url(KIND_MOMENT_THUMBNAIL, moment_id, f"/clipper/moments/{moment_id}/thumbnail")
+
+
+async def signer_for(user: dict) -> MediaSigner:
+  """A signer for the current user; the lifetime is the `storage_media_url_ttl_hours` setting."""
+  from .storage.settings import load_policy
+  return MediaSigner.create(user, (await load_policy()).media_url_ttl_hours)
 
 
 def verify_media_token(token: str, kind: str, resource_id: str) -> Optional[dict]:

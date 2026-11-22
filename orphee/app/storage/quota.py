@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from ..pg import fetch_all, fetch_one
+from ..pg import fetch_one
 from ..services import email
 from ..services.clipper_errors import ClipperError
 from . import retention
@@ -169,25 +169,6 @@ async def assert_within_daily_limit(user: dict, requested: int = 1, now: Optiona
   used = await renders_today(str(user["id"]), now)
   if used + requested > limit:
     raise RenderLimitReached(limit, used, requested, day_bounds(now)[1])
-
-
-# ── Vue utilisateur ──────────────────────────────────────────────────────────
-
-async def list_user_videos(user_id: str, limit: int, offset: int) -> list[dict]:
-  """Mes vidéos terminées : rendus (`kind` = render) ET téléchargements simples
-  (`kind` = download), du plus récent au plus ancien."""
-  return await fetch_all(
-    """
-    SELECT * FROM (
-      SELECT id, 'render' AS kind, title, file_size_bytes, file_state, finished_at, file_deleted_at, file_deleted_reason, duration_seconds
-      FROM orphee_montage_renders WHERE user_id = %(u)s AND status = 'done'
-      UNION ALL
-      SELECT id, 'download' AS kind, title, file_size_bytes, file_state, finished_at, file_deleted_at, file_deleted_reason, duration_seconds
-      FROM orphee_jobs WHERE user_id = %(u)s AND status = 'done'
-    ) v ORDER BY finished_at DESC NULLS LAST LIMIT %(limit)s OFFSET %(offset)s
-    """,
-    {"u": user_id, "limit": limit, "offset": offset},
-  )
 
 
 async def set_user_limits(user_id: str, quota_gb: Optional[float], daily_limit: Optional[int],

@@ -1,26 +1,34 @@
-"""Suivi unifié — UN seul mécanisme pour le front, quel que soit le travail :
-téléchargement simple (`download`), analyse clipper (`analysis`), rendu de
-montage (`render`).
+"""Unified tracking: ONE mechanism for the front whatever the work: a plain download (`download`), a
+clipper analysis (`analysis`), a montage render (`render`), or preparing an expired source (`source_files`).
 
-- GET /tracking/{kind}/{id}         : état courant (polling) ;
-- GET /tracking/{kind}/{id}/stream  : SSE, un événement à chaque changement,
-  fermé après l'état terminal.
+- GET /tracking/{kind}/{id}         current state (polling);
+- GET /tracking/{kind}/{id}/stream  SSE, one event per change, closed after the final state;
+- GET /tracking/active              MY active and recent (24 h) tasks, every kind, with the title,
+                                    `project_id` and `result_url` on top;
+- GET /tracking/stream              ONE SSE stream for all my tasks (creation, progress, end), with the
+                                    same envelope as `/active`.
 
-Même enveloppe partout (voir orphee/docs/montage_scene_v1.md) :
-{kind, id, status, phase, progress, message, error, updated_at, data}
-- status : queued | running | done | failed | cancelled (commun) ;
-- phase  : statut détaillé propre au type (ex. "downloading", "rendering") ;
-- data   : vue complète propre au type (analyse : contenus détectés...).
-Un id d'un autre compte renvoie 404 (on ne révèle pas son existence)."""
+Stream authentication: the front reads SSE with `fetch` + `ReadableStream` and an
+`Authorization: Bearer <JWT>` header (NOT `EventSource`, which cannot send headers). There is no token in the URL.
+
+The same envelope everywhere (see orphee/docs/montage_scene_v1.md):
+{kind, id, status, phase, progress, message, error, updated_at, step, queue, eta_seconds, data}
+- status: queued | running | done | failed | cancelled (common to all kinds);
+- phase:  the kind's own detailed status (e.g. "downloading", "rendering");
+- step, queue, eta_seconds: a readable step, the queue position and a time estimate (tracking_progress.py);
+- data:   the kind's own full view (analysis: the detected contents...).
+An id from another account is a 404 (its existence is not revealed)."""
 import json
+import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import AsyncGenerator, Awaitable, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 
-from .. import clipper_store, montage_store, task_queue
+from .. import clipper_store, config, media_tokens, montage_store, task_queue, tracking_feed, tracking_progress
 from ..auth import require_auth
 from ..montage.views import render_view
 from ..montage_task_handler import RELATED_ENTITY_TYPE as RENDER_ENTITY
@@ -75,7 +83,7 @@ def analysis_progress(steps: dict) -> Optional[float]:
   return round(finished / len(clipper_store.ALL_STEPS), 3)
 
 
-async def _download(item_id: str, is_admin: bool) -> Optional[Snapshot]:
+async def _download(item_id: str, user: dict, signer: Optional[media_tokens.MediaSigner]) -> Optional[Snapshot]:
   job = await current_job(item_id)
   if job is None:
     return None
@@ -83,8 +91,8 @@ async def _download(item_id: str, is_admin: bool) -> Optional[Snapshot]:
   return Snapshot(str(job["user_id"]), job["status"], None, job.get("message"), error, job.get("updated_at"), job_view(job))
 
 
-async def _analysis(item_id: str, is_admin: bool) -> Optional[Snapshot]:
-  found = await current_source_view(item_id, is_admin)
+async def _analysis(item_id: str, user: dict, signer: Optional[media_tokens.MediaSigner]) -> Optional[Snapshot]:
+  found = await current_source_view(item_id, user["is_admin"], signer)
   if found is None:
     return None
   source, view = found
@@ -93,17 +101,17 @@ async def _analysis(item_id: str, is_admin: bool) -> Optional[Snapshot]:
                   source.get("message"), error, source.get("updated_at"), view)
 
 
-async def _render(item_id: str, is_admin: bool) -> Optional[Snapshot]:
+async def _render(item_id: str, user: dict, signer: Optional[media_tokens.MediaSigner]) -> Optional[Snapshot]:
   render = await montage_store.get_render(item_id)
   if render is None:
     return None
-  task = await task_queue.get_latest_task_for_entity(RENDER_ENTITY, item_id) if is_admin else None
-  view = render_view(render, is_admin, task)
+  task = await task_queue.get_latest_task_for_entity(RENDER_ENTITY, item_id) if user["is_admin"] else None
+  view = render_view(render, user["is_admin"], task, signer=signer)
   return Snapshot(str(render["user_id"]), render["status"], view["progress"], render.get("message"), view["error"],
                   render.get("updated_at"), view)
 
 
-async def _source_files(item_id: str, is_admin: bool) -> Optional[Snapshot]:
+async def _source_files(item_id: str, user: dict, signer: Optional[media_tokens.MediaSigner]) -> Optional[Snapshot]:
   source = await clipper_store.db_get_source_json_safe(item_id)
   if source is None:
     return None
@@ -115,19 +123,104 @@ async def _source_files(item_id: str, is_admin: bool) -> Optional[Snapshot]:
   return Snapshot(str(source["user_id"]), state, None, message, error, source.get("updated_at"), data)
 
 
-_LOADERS: dict[str, Callable[[str, bool], Awaitable[Optional[Snapshot]]]] = {
+_LOADERS: dict[str, Callable[[str, dict, Optional[media_tokens.MediaSigner]], Awaitable[Optional[Snapshot]]]] = {
   "download": _download, "analysis": _analysis, "render": _render, "source_files": _source_files,
 }
+_KINDS_WITH_THUMBNAILS = ("analysis", "render")
 
 
-async def load(kind: str, item_id: str, user: dict) -> dict:
+async def load(kind: str, item_id: str, user: dict, signer: Optional[media_tokens.MediaSigner] = None) -> dict:
+  """The tracking envelope. `signer` signs thumbnails (created here for the kinds that have them, if missing)."""
   loader = _LOADERS.get(kind)
   if loader is None:
     raise HTTPException(status_code=404, detail=f"Type de suivi inconnu : '{kind}' (download, analysis, render, source_files).")
-  snapshot = await loader(item_id, user["is_admin"])
+  if signer is None and kind in _KINDS_WITH_THUMBNAILS:
+    signer = await media_tokens.signer_for(user)
+  snapshot = await loader(item_id, user, signer)
   if snapshot is None or (snapshot.owner_id != str(user["id"]) and not user["is_admin"]):
     raise HTTPException(status_code=404, detail="Élément introuvable.")
-  return jsonable_encoder(envelope(kind, item_id, snapshot))
+  extras = await tracking_progress.describe(
+    kind, item_id, common_status(kind, snapshot.phase), snapshot.phase, snapshot.progress, snapshot.data)
+  return jsonable_encoder({**envelope(kind, item_id, snapshot), **extras})
+
+
+# ── My tasks (every kind) ────────────────────────────────────────────────────
+
+async def _feed_envelope(item: dict, user: dict, signer: media_tokens.MediaSigner) -> Optional[dict]:
+  """The item's tracking envelope plus `title`, `project_id` and `result_url`; None if it vanished
+  between the listing and the read."""
+  try:
+    envelope = await load(item["kind"], str(item["id"]), user, signer)
+  except HTTPException:
+    return None
+  project_id = str(item["project_id"]) if item.get("project_id") else None
+  return {
+    **envelope, "title": item.get("title"), "project_id": project_id,
+    "result_url": tracking_feed.result_url(item["kind"], envelope["id"], project_id, envelope["status"]),
+  }
+
+
+async def _feed(user: dict, since: datetime) -> list[dict]:
+  items = await tracking_feed.list_items(str(user["id"]), since, config.TRACKING_ACTIVE_MAX_ITEMS)
+  signer = await media_tokens.signer_for(user)
+  envelopes = [await _feed_envelope(item, user, signer) for item in items]
+  return [e for e in envelopes if e is not None]
+
+
+@router.get("/active")
+async def get_active_tasks(user: dict = Depends(require_auth)):
+  """My active tasks and those finished less than `recent_hours` (24 h) ago, every kind (`download`,
+  `analysis`, `render`, `source_files`), active ones first.
+
+  Each item is the envelope of `GET /tracking/{kind}/{id}` plus `title`, `project_id` and `result_url`
+  (a front link to the result once the task succeeded)."""
+  now = datetime.now(timezone.utc)
+  return {
+    "items": await _feed(user, now - timedelta(hours=config.TRACKING_RECENT_HOURS)),
+    "recent_hours": config.TRACKING_RECENT_HOURS, "server_time": now,
+  }
+
+
+FEED_KEEPALIVE_SECONDS = 15.0
+FEED_CLOCK_MARGIN = timedelta(seconds=5)  # a row written just before the previous read is never missed
+
+
+def _sse(events: AsyncGenerator[str, None]) -> StreamingResponse:
+  return StreamingResponse(events, media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+async def _feed_events(user: dict) -> AsyncGenerator[str, None]:
+  """A `data: {envelope}` event for each active task on connection, then for each creation, progress or end.
+
+  A task is only sent again when its envelope changed; an SSE comment every ~15 s keeps the connection open through proxies."""
+  last: dict[tuple[str, str], dict] = {}
+  since = datetime.now(timezone.utc)
+  last_sent = time.monotonic()
+  yield ": connected\n\n"
+  while True:
+    tick = datetime.now(timezone.utc)
+    seen: set[tuple[str, str]] = set()
+    for envelope in await _feed(user, since - FEED_CLOCK_MARGIN):
+      key = (envelope["kind"], envelope["id"])
+      seen.add(key)
+      if last.get(key) != envelope:
+        last[key] = envelope
+        last_sent = time.monotonic()
+        yield f"data: {json.dumps(envelope, ensure_ascii=False)}\n\n"
+    for gone in set(last) - seen:  # left the window: stop talking about them
+      del last[gone]
+    since = tick
+    if time.monotonic() - last_sent >= FEED_KEEPALIVE_SECONDS:
+      last_sent = time.monotonic()
+      yield ": keepalive\n\n"
+    await task_event_bus.wait_for_change()
+
+
+@router.get("/stream")
+async def stream_tasks(user: dict = Depends(require_auth)):
+  """ONE SSE stream for all my tasks: my active ones on connection, then each creation, progress and end,
+  with the same envelope as `GET /tracking/active`. Read with `fetch` + `Authorization` (see the module docstring)."""
+  return _sse(_feed_events(user))
 
 
 @router.get("/{kind}/{item_id}")
@@ -153,8 +246,5 @@ async def _events(kind: str, item_id: str, user: dict) -> AsyncGenerator[str, No
 
 @router.get("/{kind}/{item_id}/stream")
 async def stream_tracking(kind: str, item_id: str, user: dict = Depends(require_auth)):
-  await load(kind, item_id, user)  # 404 immédiat plutôt qu'un flux vide
-  return StreamingResponse(
-    _events(kind, item_id, user), media_type="text/event-stream",
-    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-  )
+  await load(kind, item_id, user)  # an immediate 404 rather than an empty stream
+  return _sse(_events(kind, item_id, user))

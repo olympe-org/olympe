@@ -1,5 +1,4 @@
-"""Nettoyeur périodique : enchaînement des règles, annonce unique avant
-expiration, verrou consultatif (un seul nettoyeur actif)."""
+"""The periodic cleaner: the chain of rules, a single notice before expiry, and the advisory lock (a single active cleaner)."""
 import uuid
 
 import psycopg
@@ -102,7 +101,7 @@ async def test_a_pass_applies_every_rule_with_the_configured_durations(steps):
   assert steps[0] == ("find_sources", 48) and ("find_renders", 30) in steps
   assert ("find_tmp", (48, 24)) in steps and ("find_orphans", (24,)) in steps
   assert ("purge_renders", "expired") in steps
-  assert ("find_jobs", 30) in steps and ("purge_jobs", "expired") in steps     # téléchargements simples : mêmes 30 jours
+  assert ("find_jobs", 30) in steps and ("purge_jobs", "expired") in steps     # plain downloads: the same 30 days
   assert report.result.freed_bytes == 1100 and report.notified_renders == 2
   assert "1100" not in report.summary() and "2 vidéo(s) annoncée(s)" in report.summary()
 
@@ -128,7 +127,7 @@ async def test_expiry_notice_is_one_mail_per_user_and_each_video_is_announced_on
   policy = await load_policy()
   assert await cleaner.notify_expiring_renders(policy) == 3
   assert sent == [("u1", ["r1", "r2"]), ("u2", ["r3"])]
-  assert await cleaner.notify_expiring_renders(policy) == 0 and len(sent) == 2      # rien de renvoyé au passage suivant
+  assert await cleaner.notify_expiring_renders(policy) == 0 and len(sent) == 2      # nothing sent again on the next pass
 
 
 async def test_expiring_downloads_are_announced_once_in_the_same_mail_as_renders(monkeypatch):
@@ -151,7 +150,7 @@ async def test_expiring_downloads_are_announced_once_in_the_same_mail_as_renders
   monkeypatch.setattr(retention, "claim_job_expiry_notice", claim)
   monkeypatch.setattr(email, "send_render_expiry_notice", lambda uid, rows: sent.append((uid, [r["id"] for r in rows])) or _async(None)())
   assert await cleaner.notify_expiring_renders(await load_policy()) == 2
-  assert sent == [("u1", ["r1", "j1"])] and seen_notice_days == [(30, 3)]      # un seul mail, J-3, 30 jours
+  assert sent == [("u1", ["r1", "j1"])] and seen_notice_days == [(30, 3)]      # a single email, D-3, 30 days
 
 
 async def test_a_failing_mail_never_stops_the_cleanup(monkeypatch):
@@ -175,8 +174,9 @@ async def test_notice_can_be_disabled(monkeypatch):
 
 def test_expiry_email_is_in_french_and_lists_each_video():
   from datetime import datetime, timezone
-  html = email.render_expiry_notice_email_html([{"title": "Super clip", "expires_at": datetime(2026, 12, 1, tzinfo=timezone.utc)}])
+  html = email.render_expiry_notice_email_html([{"id": "vid-1", "title": "Super clip", "expires_at": datetime(2026, 12, 1, tzinfo=timezone.utc)}])
   assert "Super clip" in html and "01/12/2026" in html and "régénérer" in html.lower()
+  assert "https://vexia.studio/videos/vid-1" in html and "épingle" in html.lower()   # deep link plus an invitation to pin
 
 
 async def test_only_one_cleaner_runs_at_a_time(monkeypatch):
@@ -184,7 +184,7 @@ async def test_only_one_cleaner_runs_at_a_time(monkeypatch):
     holder = await psycopg.AsyncConnection.connect(DATABASE_URL, autocommit=True, connect_timeout=2)
   except Exception:
     pytest.skip("Pas de PostgreSQL réel joignable.")
-  key = 900_000_000 + uuid.uuid4().int % 1_000_000          # clé de test : jamais celle du vrai nettoyeur
+  key = 900_000_000 + uuid.uuid4().int % 1_000_000          # a test key: never the real cleaner's
   monkeypatch.setattr(cleaner, "CLEANER_LOCK_KEY", key)
   ran = []
   async def fake_cleanup():
@@ -193,7 +193,7 @@ async def test_only_one_cleaner_runs_at_a_time(monkeypatch):
   monkeypatch.setattr(cleaner, "run_cleanup", fake_cleanup)
   async with holder:
     await holder.execute("SELECT pg_advisory_lock(%s)", (key,))
-    assert await cleaner.run_cleanup_locked() is None and ran == []          # un autre nettoyeur travaille
+    assert await cleaner.run_cleanup_locked() is None and ran == []          # another cleaner is working
     await holder.execute("SELECT pg_advisory_unlock(%s)", (key,))
     assert await cleaner.run_cleanup_locked() == "report" and ran == [1]
-    assert await cleaner.run_cleanup_locked() == "report"                   # le verrou a bien été relâché
+    assert await cleaner.run_cleanup_locked() == "report"                   # the lock was released

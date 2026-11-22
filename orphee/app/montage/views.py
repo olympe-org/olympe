@@ -5,6 +5,8 @@ from datetime import timedelta
 from typing import Optional
 
 from .. import montage_store
+from ..media_tokens import MediaSigner
+from ..videos.constants import FILE_STATE_TO_STATUS
 
 TERMINAL = montage_store.TERMINAL_STATUSES
 
@@ -35,26 +37,37 @@ def file_summary(render: dict, ttl_days: Optional[float] = None) -> dict:
   file_state = render.get("file_state") or FILE_AVAILABLE
   available = file_state == FILE_AVAILABLE
   finished = render.get("finished_at")
+  pinned = render.get("pinned_at") is not None
   return {
     "file_status": file_state,
     "file_status_label": FILE_STATE_LABELS.get(file_state),
     "file_available": available,
     "can_regenerate": not available,
-    "expires_at": (finished + timedelta(days=ttl_days)) if (available and finished and ttl_days) else None,
+    # A pinned video never expires.
+    "expires_at": (finished + timedelta(days=ttl_days)) if (available and finished and ttl_days and not pinned) else None,
   }
 
 
-def video_view(render: dict, ttl_days: Optional[float] = None) -> dict:
+def video_view(render: dict, ttl_days: Optional[float] = None, signer: Optional[MediaSigner] = None) -> dict:
+  """The video of a finished render (the `video` block of a render).
+
+  `signer` gives the thumbnail as a signed URL usable in `<img>` (else the bare path, JWT required).
+  The full "My videos" list (`GET /videos`) has its own, unified view."""
   render_id = str(render["id"])
   summary = file_summary(render, ttl_days)
+  thumbnail = signer.render_thumbnail(render_id) if signer else f"/montage/videos/{render_id}/thumbnail"
   return {
     "id": render_id,
+    "kind": "render",
+    "status": FILE_STATE_TO_STATUS.get(summary["file_status"], "ready"),
+    "pinned": render.get("pinned_at") is not None,
+    "project_id": str(render["project_id"]) if render.get("project_id") else None,
     "file_url": f"/montage/videos/{render_id}/file" if summary["file_available"] else None,
     **summary,
     "file_deleted_at": render.get("file_deleted_at"),
     "regenerated_render_id": str(render["regenerated_render_id"]) if render.get("regenerated_render_id") else None,
     # La miniature (≈ 100 Ko) survit à l'expiration du fichier vidéo : l'historique reste illustré.
-    "thumbnail_url": f"/montage/videos/{render_id}/thumbnail" if render.get("thumbnail_path") else None,
+    "thumbnail_url": thumbnail if render.get("thumbnail_path") else None,
     "duration_seconds": float(render["duration_seconds"]) if render.get("duration_seconds") is not None else None,
     "width": render.get("width"),
     "height": render.get("height"),
@@ -71,7 +84,8 @@ def video_view(render: dict, ttl_days: Optional[float] = None) -> dict:
   }
 
 
-def render_view(render: dict, is_admin: bool, task: Optional[dict] = None, ttl_days: Optional[float] = None) -> dict:
+def render_view(render: dict, is_admin: bool, task: Optional[dict] = None, ttl_days: Optional[float] = None,
+                signer: Optional[MediaSigner] = None) -> dict:
   view = {
     "id": str(render["id"]),
     "batch_id": str(render["batch_id"]),
@@ -85,7 +99,8 @@ def render_view(render: dict, is_admin: bool, task: Optional[dict] = None, ttl_d
     "warnings": render.get("warnings") or [],
     "created_at": render.get("created_at"),
     "updated_at": render.get("updated_at"),
-    "video": video_view(render, ttl_days) if render["status"] == montage_store.DONE else None,
+    "project_id": str(render["project_id"]) if render.get("project_id") else None,
+    "video": video_view(render, ttl_days, signer) if render["status"] == montage_store.DONE else None,
   }
   if is_admin:
     view["user_id"] = str(render["user_id"])
@@ -108,9 +123,10 @@ def batch_status(renders: list[dict]) -> str:
   return "failed" if done == 0 else "partial"
 
 
-def batch_view(batch: dict, renders: list[dict], is_admin: bool) -> dict:
+def batch_view(batch: dict, renders: list[dict], is_admin: bool, signer: Optional[MediaSigner] = None) -> dict:
   return {
     "id": str(batch["id"]),
+    "project_id": str(batch["project_id"]) if batch.get("project_id") else None,
     "source_id": str(batch["source_id"]) if batch.get("source_id") else None,
     "title": batch.get("title"),
     "status": batch_status(renders),
@@ -119,7 +135,7 @@ def batch_view(batch: dict, renders: list[dict], is_admin: bool) -> dict:
                               montage_store.DONE, montage_store.FAILED, montage_store.CANCELLED)},
     "email_sent": batch.get("email_sent_at") is not None,
     "created_at": batch.get("created_at"),
-    "renders": [render_view(r, is_admin) for r in renders],
+    "renders": [render_view(r, is_admin, signer=signer) for r in renders],
   }
 
 

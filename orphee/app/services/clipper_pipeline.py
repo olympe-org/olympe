@@ -564,7 +564,7 @@ async def run_analysis(
     fsops.delete_quietly(lowres, "analyse terminée : 360p Gemini inutile")
     await clipper_store.update_source(source_id, lowres_path=None)
     if not already_analyzed:
-      await send_clipper_moments_ready(user_id, source_id, source_row.get("title"), contents)
+      await send_clipper_moments_ready(user_id, source_id, source_row.get("title"), contents, await _project_id_of(source_id))
 
   except asyncio.CancelledError:
     # Le téléchargement de repli, le proxy et verify continueraient sinon en
@@ -1452,7 +1452,18 @@ async def _handle_failure(source_id: str, user_id: str, err: ClipperError, attem
   # (_raw_purge_loop, main.py) s'en charge une fois le délai écoulé.
 
   source = clipper_store.get_source(source_id) or {}
-  await send_clipper_analysis_failed(user_id, source_id, source.get("title"), err.message)
+  await send_clipper_analysis_failed(user_id, source_id, source.get("title"), err.message, await _project_id_of(source_id))
+
+
+async def _project_id_of(source_id: str) -> str | None:
+  """The project the analysis was launched from (for the emails' deep link), read from the database:
+  the source's in-memory copy does not carry it."""
+  try:
+    row = await clipper_store.db_get_source(source_id)
+  except Exception as e:  # an email link is never a reason to make the analysis fail
+    print(f"[clipper] source={source_id} projet introuvable pour le lien du mail : {e!r}")
+    return None
+  return str(row["project_id"]) if row and row.get("project_id") else None
 
 
 def _now_iso() -> str:

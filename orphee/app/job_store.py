@@ -184,14 +184,16 @@ def was_cancelled(job_id: str) -> bool:
 
 async def db_insert_job(job_id: str, user_id: str, title: str, source_url: Optional[str] = None,
                         start_time: Optional[str] = None, duration: Optional[int] = None,
-                        previous_job_id: Optional[str] = None) -> None:
+                        previous_job_id: Optional[str] = None, project_id: Optional[str] = None,
+                        thumbnail_url: Optional[str] = None) -> None:
   """`source_url`/`start_time`/`duration` : ce qui a été demandé, gardé pour
-  pouvoir régénérer le téléchargement quand son fichier a expiré."""
+  pouvoir régénérer le téléchargement quand son fichier a expiré.
+  `project_id`: the project it starts from; `thumbnail_url`: the platform's thumbnail."""
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     await conn.execute(
-      "INSERT INTO orphee_jobs (id, user_id, title, status, source_url, dl_start_time, dl_duration, previous_job_id) "
-      "VALUES (%s, %s, %s, 'pending', %s, %s, %s, %s)",
-      (job_id, user_id, title, source_url, start_time, duration, previous_job_id),
+      "INSERT INTO orphee_jobs (id, user_id, title, status, source_url, dl_start_time, dl_duration, previous_job_id, "
+      "project_id, thumbnail_url) VALUES (%s, %s, %s, 'pending', %s, %s, %s, %s, %s, %s)",
+      (job_id, user_id, title, source_url, start_time, duration, previous_job_id, project_id, thumbnail_url),
     )
 
 async def db_update_job_status(job_id: str, status: str, error: Optional[str] = None, file_size_bytes: Optional[int] = None, duration_seconds: Optional[int] = None) -> None:
@@ -258,7 +260,9 @@ async def db_cleanup_max_jobs(user_id: str, max_jobs: int) -> None:
   rows = await retention.list_available_jobs(user_id)            # les plus anciens d'abord
   excess = len(rows) - max_jobs
   if excess > 0:
-    await retention.purge_job_files(rows[:excess], "max_jobs", "evicted")
+    # A pinned video counts toward the total but is never removed.
+    removable = [row for row in rows if row["pinned_at"] is None]
+    await retention.purge_job_files(removable[:excess], "max_jobs", "evicted")
 
 
 async def db_increment_user_metrics(user_id: str, duration_seconds: int, clips_used: int) -> None:

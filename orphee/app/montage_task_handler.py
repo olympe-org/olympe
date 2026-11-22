@@ -38,7 +38,8 @@ async def finalize_batch_if_complete(batch_id: str) -> None:
   if not await montage_store.claim_batch_email(batch_id):
     return
   batch = await montage_store.get_batch(batch_id)
-  await send_montage_batch_report(str(batch["user_id"]), batch.get("title") or DEFAULT_BATCH_TITLE, renders)
+  await send_montage_batch_report(str(batch["user_id"]), batch.get("title") or DEFAULT_BATCH_TITLE, renders,
+                                 str(batch["project_id"]) if batch.get("project_id") else None)
   # Lot terminé : le quota de l'utilisateur est vérifié UNE fois (un seul
   # passage d'éviction, un seul mail), jamais pendant que les rendus tournent.
   try:

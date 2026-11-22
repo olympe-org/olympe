@@ -204,15 +204,18 @@ async def clear_restore_request(source_id: str) -> None:
 # ── Rendus finaux ────────────────────────────────────────────────────────────
 
 async def find_expired_renders(ttl_days: float, user_id: Optional[str] = None, only_before_age_hours: float = 0.0,
-                               limit: Optional[int] = None) -> list[dict]:
-  """Rendus dont le fichier est encore là, plus vieux que `ttl_days` (0 = sans
-  condition de durée), jamais plus récents que `only_before_age_hours`, jamais
-  lus par l'utilisateur à l'instant. Les plus proches de l'expiration d'abord."""
+                               limit: Optional[int] = None, include_pinned: bool = False) -> list[dict]:
+  """Renders whose file is still there and older than `ttl_days` (0 = no age condition), never newer than
+  `only_before_age_hours`, never being read by the user right now. Closest to expiry first.
+
+  A PINNED video never expires and is never evicted: it is excluded, unless `include_pinned` (an explicit
+  admin purge of an account)."""
   return await fetch_all(
     """
     SELECT id, user_id, finished_at, file_size_bytes, title
     FROM orphee_montage_renders r
     WHERE r.status = 'done' AND r.file_state = 'available'
+      AND (%(pinned)s OR r.pinned_at IS NULL)
       AND (%(user)s::uuid IS NULL OR r.user_id = %(user)s::uuid)
       AND r.finished_at < now() - make_interval(secs => %(ttl)s)
       AND r.finished_at < now() - make_interval(secs => %(min_age)s)
@@ -221,7 +224,7 @@ async def find_expired_renders(ttl_days: float, user_id: Optional[str] = None, o
     LIMIT %(limit)s
     """,
     {"user": user_id, "ttl": ttl_days * 86400, "min_age": only_before_age_hours * 3600,
-     "protect": DOWNLOAD_PROTECTION_MINUTES, "limit": limit},
+     "protect": DOWNLOAD_PROTECTION_MINUTES, "limit": limit, "pinned": include_pinned},
   )
 
 
@@ -253,7 +256,7 @@ async def mark_render_file_deleted(render_id: str, state: str, reason: str) -> N
   await fetch_one(
     """
     UPDATE orphee_montage_renders
-    SET file_state = %s, file_deleted_at = now(), file_deleted_reason = %s, output_path = NULL
+    SET file_state = %s, file_deleted_at = now(), file_deleted_reason = %s, output_path = NULL, pinned_at = NULL
     WHERE id = %s RETURNING id
     """,
     (state, reason, render_id),
@@ -271,7 +274,7 @@ async def find_renders_to_notify(ttl_days: float, notice_days: float) -> list[di
     """
     SELECT r.id, r.user_id, r.title, r.finished_at, r.finished_at + make_interval(secs => %(ttl)s) AS expires_at
     FROM orphee_montage_renders r
-    WHERE r.status = 'done' AND r.file_state = 'available' AND r.expiry_notice_sent_at IS NULL
+    WHERE r.status = 'done' AND r.file_state = 'available' AND r.expiry_notice_sent_at IS NULL AND r.pinned_at IS NULL
       AND r.finished_at + make_interval(secs => %(ttl)s) < now() + make_interval(secs => %(notice)s)
     ORDER BY r.user_id, r.finished_at
     """,
@@ -299,13 +302,14 @@ def render_expires_at(render: dict, ttl_days: float) -> Optional[datetime]:
 # les mêmes chemins du nettoyeur et du quota.
 
 async def find_expired_jobs(ttl_days: float, user_id: Optional[str] = None, only_before_age_hours: float = 0.0,
-                            limit: Optional[int] = None) -> list[dict]:
+                            limit: Optional[int] = None, include_pinned: bool = False) -> list[dict]:
   """Équivalent de find_expired_renders pour les téléchargements simples."""
   return await fetch_all(
     """
     SELECT id, user_id, finished_at, file_size_bytes, title
     FROM orphee_jobs j
     WHERE j.status = 'done' AND j.file_state = 'available' AND j.finished_at IS NOT NULL
+      AND (%(pinned)s OR j.pinned_at IS NULL)
       AND (%(user)s::uuid IS NULL OR j.user_id = %(user)s::uuid)
       AND j.finished_at < now() - make_interval(secs => %(ttl)s)
       AND j.finished_at < now() - make_interval(secs => %(min_age)s)
@@ -314,14 +318,16 @@ async def find_expired_jobs(ttl_days: float, user_id: Optional[str] = None, only
     LIMIT %(limit)s
     """,
     {"user": user_id, "ttl": ttl_days * 86400, "min_age": only_before_age_hours * 3600,
-     "protect": DOWNLOAD_PROTECTION_MINUTES, "limit": limit},
+     "protect": DOWNLOAD_PROTECTION_MINUTES, "limit": limit, "pinned": include_pinned},
   )
 
 
 async def list_available_jobs(user_id: str) -> list[dict]:
-  """Téléchargements terminés dont le fichier est là, les plus anciens d'abord."""
+  """Finished downloads whose file is there, oldest first.
+
+  Pinned ones are included (they count, but `pinned_at` lets callers never remove them)."""
   return await fetch_all(
-    "SELECT id, user_id, title, finished_at, file_size_bytes FROM orphee_jobs "
+    "SELECT id, user_id, title, finished_at, file_size_bytes, pinned_at FROM orphee_jobs "
     "WHERE user_id = %s AND status = 'done' AND file_state = 'available' ORDER BY finished_at ASC NULLS FIRST",
     (user_id,),
   )
@@ -354,7 +360,8 @@ async def purge_job_files(rows: list[dict], reason: str, state: str = "expired",
 
 async def mark_job_file_deleted(job_id: str, state: str, reason: str) -> None:
   await fetch_one(
-    "UPDATE orphee_jobs SET file_state = %s, file_deleted_at = now(), file_deleted_reason = %s WHERE id = %s RETURNING id",
+    "UPDATE orphee_jobs SET file_state = %s, file_deleted_at = now(), file_deleted_reason = %s, pinned_at = NULL "
+    "WHERE id = %s RETURNING id",
     (state, reason, job_id),
   )
 
@@ -369,7 +376,7 @@ async def find_jobs_to_notify(ttl_days: float, notice_days: float) -> list[dict]
     SELECT j.id, j.user_id, j.title, j.finished_at, j.finished_at + make_interval(secs => %(ttl)s) AS expires_at
     FROM orphee_jobs j
     WHERE j.status = 'done' AND j.file_state = 'available' AND j.expiry_notice_sent_at IS NULL AND j.finished_at IS NOT NULL
-      AND j.finished_at + make_interval(secs => %(ttl)s) < now() + make_interval(secs => %(notice)s)
+      AND j.pinned_at IS NULL AND j.finished_at + make_interval(secs => %(ttl)s) < now() + make_interval(secs => %(notice)s)
     ORDER BY j.user_id, j.finished_at
     """,
     {"ttl": ttl_days * 86400, "notice": notice_days * 86400},

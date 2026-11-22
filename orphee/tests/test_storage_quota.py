@@ -1,6 +1,5 @@
-"""Quota d'espace (éviction des plus anciens, jamais de blocage) et limite
-quotidienne de rendus. SQL réel pour l'éviction (lignes de test supprimées en
-fin de test) ; limite quotidienne testée en logique pure + via l'API."""
+"""The space quota (evicting the oldest, never blocking) and the daily render limit. Real SQL for eviction
+(test rows deleted at the end); the daily limit is tested as pure logic and through the API."""
 import uuid
 from datetime import datetime, timezone
 
@@ -100,10 +99,10 @@ async def test_under_quota_nothing_is_evicted(user, mails):
 async def test_oldest_videos_go_first_until_back_under_the_quota(user, mails):
   oldest, old, newer, newest = [await _render(user["id"], 100, h) for h in (500, 400, 300, 200)]   # 400 Mo, quota 250
   result = await quota.evict_for_user(_with_quota(user, 250), [])
-  assert result.evicted == [oldest, old]                       # 400 → 200 Mo : repassé sous 250, on s'arrête
+  assert result.evicted == [oldest, old]                       # 400 -> 200 MB: back under 250, we stop
   assert (await _state(oldest))["file_state"] == "evicted" and (await _state(old))["file_deleted_reason"] == "quota"
   assert (await _state(newer))["file_state"] == "available" and (await _state(newest))["file_state"] == "available"
-  assert (await _state(oldest))["status"] == "done"             # l'historique reste (métadonnées conservées)
+  assert (await _state(oldest))["status"] == "done"             # the history stays (metadata kept)
   assert await quota.used_bytes(user["id"]) == 200 * MB
 
 
@@ -112,7 +111,7 @@ async def test_a_video_younger_than_24_hours_is_never_evicted(user, mails):
   old = await _render(user["id"], 100, age_hours=300)
   result = await quota.evict_for_user(_with_quota(user, 200), [])
   assert result.evicted == [old] and (await _state(young))["file_state"] == "available"
-  assert result.over_quota_bytes > 0                          # dépassement toléré : aucun autre candidat
+  assert result.over_quota_bytes > 0                          # overshoot tolerated: no other candidate
 
 
 async def test_the_render_that_just_finished_is_never_evicted_even_if_old_enough(user, mails):
@@ -140,7 +139,7 @@ async def test_one_summary_mail_per_eviction(user, mails):
   for hours in (500, 400, 300):
     await _render(user["id"], 100, hours)
   result = await quota.evict_for_user(_with_quota(user, 100), [])
-  assert len(result.evicted) == 2 and mails == [(user["id"], 2)]       # un mail, avec le total
+  assert len(result.evicted) == 2 and mails == [(user["id"], 2)]       # one email, with the total
 
 
 async def test_a_failing_mail_never_cancels_the_eviction(user, monkeypatch):
@@ -168,16 +167,16 @@ async def test_a_finished_batch_triggers_one_eviction_pass_protecting_its_own_re
   mine = await _render(user["id"], 300, 30)
   batch_id = str((await _execute("SELECT batch_id FROM orphee_montage_renders WHERE id = %s", (mine,)))[0]["batch_id"])
   monkeypatch.setattr(montage_task_handler, "send_montage_batch_report", _async(None))
-  # le lot « fini » ne contient que `mine` : l'ancienne vidéo est évincée, jamais celle du lot
+  # the "finished" batch only holds `mine`: the old video is evicted, never the batch's own
   await _execute("UPDATE orphee_users SET storage_quota_bytes = %s WHERE id = %s", (350 * MB, user["id"]))
   await montage_task_handler.finalize_batch_if_complete(batch_id)
   assert (await _state(old))["file_state"] == "evicted" and (await _state(mine))["file_state"] == "available"
   assert mails == [(user["id"], 1)]
-  await montage_task_handler.finalize_batch_if_complete(batch_id)     # lot déjà clôturé : ni second mail ni seconde éviction
+  await montage_task_handler.finalize_batch_if_complete(batch_id)     # batch already closed: no second email and no second eviction
   assert mails == [(user["id"], 1)]
 
 
-# ── Téléchargements simples : comptés et évincés comme les rendus ───────────
+# ── Plain downloads: counted and evicted like renders ────────────────────────
 
 async def _job(user_id, size_mb, age_hours, file_state="available"):
   job_id = str(uuid.uuid4())
@@ -201,9 +200,9 @@ async def test_eviction_takes_the_oldest_of_renders_and_downloads_together(user,
   old_render = await _render(user["id"], 100, 400)
   new_job = await _job(user["id"], 100, 300)
   result = await quota.evict_for_user(_with_quota(user, 150), [])
-  assert result.evicted == [old_job, old_render]                         # 300 → 100 Mo, ordre d'ancienneté
+  assert result.evicted == [old_job, old_render]                         # 300 -> 100 MB, oldest first
   row = (await _execute("SELECT file_state, file_deleted_reason, status FROM orphee_jobs WHERE id = %s", (old_job,)))[0]
-  assert (row["file_state"], row["file_deleted_reason"], row["status"]) == ("evicted", "quota", "done")   # la ligne reste
+  assert (row["file_state"], row["file_deleted_reason"], row["status"]) == ("evicted", "quota", "done")   # the row stays
   assert (await _execute("SELECT file_state FROM orphee_jobs WHERE id = %s", (new_job,)))[0]["file_state"] == "available"
   assert mails == [(user["id"], 2)]
 
@@ -219,13 +218,6 @@ async def test_the_download_that_just_finished_is_protected(user, mails):
   other = await _job(user["id"], 100, 40)
   result = await quota.evict_for_user(_with_quota(user, 300), [just_done])
   assert result.evicted == [other]
-
-
-async def test_my_videos_list_mixes_renders_and_downloads(user):
-  render = await _render(user["id"], 10, 10)
-  job = await _job(user["id"], 10, 5)
-  rows = await quota.list_user_videos(user["id"], 10, 0)
-  assert [(r["kind"], str(r["id"])) for r in rows] == [("download", job), ("render", render)]
 
 
 # ── Limite quotidienne ──────────────────────────────────────────────────────
@@ -256,14 +248,14 @@ async def test_beyond_the_limit_is_refused_with_a_clear_message_and_the_reset_ti
   detail = exc.value.to_dict()
   assert detail["code"] == "RENDER_LIMIT_REACHED" and detail["limit"] == 5 and detail["used"] == 5
   assert "00:00" in detail["message"] and "heure de Paris" in detail["message"]
-  assert detail["resets_at"] == "2026-11-19T23:00:00+00:00"        # minuit à Paris (UTC+1 en novembre)
+  assert detail["resets_at"] == "2026-11-19T23:00:00+00:00"        # midnight in Paris (UTC+1 in November)
 
 
 async def test_a_batch_is_all_or_nothing(user, monkeypatch):
   _limited(monkeypatch, 5, 3)
-  await quota.assert_within_daily_limit(user, 2, NOON)             # 3 + 2 = 5 : accepté
+  await quota.assert_within_daily_limit(user, 2, NOON)             # 3 + 2 = 5: accepted
   with pytest.raises(quota.RenderLimitReached) as exc:
-    await quota.assert_within_daily_limit(user, 3, NOON)           # 3 + 3 = 6 : le lot ENTIER est refusé
+    await quota.assert_within_daily_limit(user, 3, NOON)           # 3 + 3 = 6: the WHOLE batch is refused
   assert exc.value.requested == 3 and "2 rendu(s)" in exc.value.action
 
 
@@ -271,7 +263,7 @@ async def test_a_per_user_override_wins_over_the_global_limit_even_to_unlock(use
   _limited(monkeypatch, 2, 10)
   with pytest.raises(quota.RenderLimitReached):
     await quota.assert_within_daily_limit(user, 1, NOON)
-  await quota.assert_within_daily_limit({**user, "render_daily_limit": 0}, 1, NOON)        # 0 = illimité pour lui
+  await quota.assert_within_daily_limit({**user, "render_daily_limit": 0}, 1, NOON)        # 0 = unlimited for them
   await quota.assert_within_daily_limit({**user, "render_daily_limit": 50}, 1, NOON)
 
 
@@ -281,7 +273,7 @@ async def test_admin_accounts_are_exempt(user, monkeypatch):
 
 
 def test_the_day_follows_paris_time_across_the_daylight_saving_change():
-  start, end = quota.day_bounds(datetime(2026, 3, 29, 12, 0, tzinfo=timezone.utc))   # jour du passage à l'heure d'été
+  start, end = quota.day_bounds(datetime(2026, 3, 29, 12, 0, tzinfo=timezone.utc))   # the day of the switch to daylight saving time
   assert (end - start).total_seconds() == 23 * 3600
   start, end = quota.day_bounds(datetime(2026, 7, 1, 12, 0, tzinfo=timezone.utc))
   assert start.isoformat() == "2026-06-30T22:00:00+00:00"
@@ -291,7 +283,7 @@ async def test_renders_of_the_day_are_counted_in_the_database(user):
   for _ in range(3):
     await _render(user["id"], 1, 0)
   assert await quota.renders_today(user["id"]) == 3
-  assert await quota.renders_today(user["id"], datetime(2030, 1, 1, tzinfo=timezone.utc)) == 0   # jour suivant : remis à zéro
+  assert await quota.renders_today(user["id"], datetime(2030, 1, 1, tzinfo=timezone.utc)) == 0   # the next day: back to zero
 
 
 async def test_user_limits_can_be_set_and_reset(user):

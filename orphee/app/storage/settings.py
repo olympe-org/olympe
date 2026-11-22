@@ -28,6 +28,7 @@ SETTINGS: dict[str, tuple[str, Any]] = {
   "storage_user_quota_gb":                 ("non_negative", config.STORAGE_USER_QUOTA_GB),         # 0 = pas de quota
   "storage_eviction_min_age_hours":        ("non_negative", config.STORAGE_EVICTION_MIN_AGE_HOURS),
   "render_daily_limit":                    ("non_negative", config.RENDER_DAILY_LIMIT),            # 0 = illimité
+  "storage_max_pinned_videos":             ("non_negative", config.STORAGE_MAX_PINNED_VIDEOS),     # 0 = pinning disabled
   "storage_mb_per_min_render":             ("positive",     config.STORAGE_MB_PER_MIN_RENDER),
   "storage_mb_per_min_proxy_720p":         ("positive",     config.STORAGE_MB_PER_MIN_PROXY_720P),
   "storage_mb_per_min_lowres_360p":        ("positive",     config.STORAGE_MB_PER_MIN_LOWRES_360P),
@@ -51,6 +52,7 @@ class Policy:
   user_quota_bytes: int          # 0 = pas de quota
   eviction_min_age_hours: float
   render_daily_limit: int        # 0 = illimité
+  max_pinned_videos: int         # 0 = pinning disabled
   mb_per_min_render: float
   mb_per_min_proxy_720p: float
   mb_per_min_lowres_360p: float
@@ -79,6 +81,7 @@ async def load_policy() -> Policy:
     user_quota_bytes=int(float(v["storage_user_quota_gb"]) * GB),
     eviction_min_age_hours=float(v["storage_eviction_min_age_hours"]),
     render_daily_limit=int(v["render_daily_limit"]),
+    max_pinned_videos=int(v["storage_max_pinned_videos"]),
     mb_per_min_render=float(v["storage_mb_per_min_render"]),
     mb_per_min_proxy_720p=float(v["storage_mb_per_min_proxy_720p"]),
     mb_per_min_lowres_360p=float(v["storage_mb_per_min_lowres_360p"]),

@@ -1,5 +1,4 @@
-"""Store montage en mémoire (remplace app.montage_store dans les tests) —
-aucune base réelle n'est touchée."""
+"""An in-memory montage store (replaces app.montage_store in tests): no real database is touched."""
 import uuid
 from datetime import datetime, timezone
 
@@ -28,8 +27,8 @@ class FakeMontageStore:
   async def list_scene_versions(self, lineage_id):
     return sorted((s for s in self.scenes.values() if s["lineage_id"] == lineage_id), key=lambda s: s["version"])
 
-  async def create_batch(self, user_id, source_id, title):
-    row = {"id": str(uuid.uuid4()), "user_id": user_id, "source_id": source_id, "title": title,
+  async def create_batch(self, user_id, source_id, title, project_id=None):
+    row = {"id": str(uuid.uuid4()), "user_id": user_id, "source_id": source_id, "title": title, "project_id": project_id,
            "email_sent_at": None, "created_at": self._now()}
     self.batches[row["id"]] = row
     return row
@@ -43,9 +42,9 @@ class FakeMontageStore:
     self.batches[batch_id]["email_sent_at"] = self._now()
     return True
 
-  async def create_render(self, user_id, batch_id, scene_id, moment_id, language, previous_render_id=None):
+  async def create_render(self, user_id, batch_id, scene_id, moment_id, language, previous_render_id=None, project_id=None):
     row = {"id": str(uuid.uuid4()), "user_id": user_id, "batch_id": batch_id, "scene_id": scene_id,
-           "moment_id": moment_id, "previous_render_id": previous_render_id, "language": language,
+           "moment_id": moment_id, "previous_render_id": previous_render_id, "language": language, "project_id": project_id,
            "status": "queued", "progress": None, "message": "En file d'attente.", "error": None, "error_code": None,
            "error_action": None, "warnings": [], "hashtags": [], "credits": [], "created_at": self._now(),
            "updated_at": self._now(), "finished_at": None}
@@ -62,13 +61,6 @@ class FakeMontageStore:
     unknown = set(fields) - montage_store._UPDATABLE_COLUMNS
     assert not unknown, unknown
     self.renders[render_id].update(fields, updated_at=self._now())
-
-  async def list_videos(self, user_id, limit, offset):
-    rows = [r for r in self.renders.values() if r["status"] == "done" and (user_id is None or r["user_id"] == user_id)]
-    return rows[offset: offset + limit]
-
-  async def count_videos(self, user_id):
-    return len(await self.list_videos(user_id, 10_000, 0))
 
   async def create_user_preset(self, user_id, name, description, template):
     row = {"id": str(uuid.uuid4()), "user_id": user_id, "name": name, "description": description,
@@ -97,7 +89,7 @@ class FakeMontageStore:
 def install(monkeypatch) -> FakeMontageStore:
   fake = FakeMontageStore()
   for name in ("create_scene", "get_scene", "list_scene_versions", "create_batch", "get_batch", "claim_batch_email",
-               "create_render", "get_render", "list_batch_renders", "update_render", "list_videos", "count_videos",
+               "create_render", "get_render", "list_batch_renders", "update_render",
                "create_user_preset", "list_user_presets", "get_user_preset", "add_channel_crops", "latest_channel_crops"):
     monkeypatch.setattr(montage_store, name, getattr(fake, name))
   return fake

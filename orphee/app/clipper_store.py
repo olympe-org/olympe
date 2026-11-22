@@ -241,7 +241,7 @@ async def create_source(
   title: Optional[str], duration_seconds: Optional[int], thumbnail_url: Optional[str],
   channel_id: Optional[str], channel_name: Optional[str],
   requested_start_seconds: Optional[float], requested_end_seconds: Optional[float],
-  transcribe: bool = True,
+  transcribe: bool = True, project_id: Optional[str] = None,
 ) -> dict:
   source_id = str(uuid.uuid4())
   now = datetime.now(timezone.utc).isoformat()
@@ -253,12 +253,12 @@ async def create_source(
       INSERT INTO orphee_clipper_sources (
         id, user_id, url, source_webpage_url, platform, channel_id, channel_name,
         title, duration_seconds, thumbnail_url, requested_start_seconds, requested_end_seconds,
-        status, transcribe, steps
-      ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', %s, %s)
+        status, transcribe, steps, project_id
+      ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', %s, %s, %s)
       """,
       (source_id, user_id, url, source_webpage_url, platform, channel_id, channel_name,
        title, duration_seconds, thumbnail_url, requested_start_seconds, requested_end_seconds,
-       transcribe, Jsonb(steps)),
+       transcribe, Jsonb(steps), project_id),
     )
     await conn.commit()
 

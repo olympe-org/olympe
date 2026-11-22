@@ -1,9 +1,10 @@
-"""Montage — rendus (lancer, suivre, annuler, relancer), envoi groupé depuis
-le clipper, scènes versionnées, presets personnels, recadrages mémorisés et
-« Mes vidéos ». Le suivi en direct passe par /tracking/render/{id}.
+"""Montage: renders (launch, follow, cancel, relaunch), batches from the clipper, versioned scenes,
+personal presets, remembered crops, and video files (playback, download, thumbnail, regeneration).
 
-Accès : propriétaire ou admin ; un élément d'un autre compte renvoie 404.
-Jamais de coût ni de token dans ces réponses."""
+The "My videos" LIST, pinning and sharing are in routers/videos.py. Live tracking goes through
+/tracking/render/{id}.
+
+Access: the owner or an admin; another account's item is a 404. Responses never carry costs or tokens."""
 import os
 from typing import Optional
 
@@ -16,18 +17,20 @@ from .. import media_tokens, montage_store, task_queue
 from ..auth import require_auth
 from ..db import get_db
 from ..file_serving import serve_video
+from ..media_access import authorize_file_request
 from ..montage.errors import SCENE_INVALID, SceneValidationError
 from ..montage.launch import ValidatedScene, assert_renders_enabled, enqueue_render, validate_for_launch
 from ..montage.limits import load_limits
 from ..montage.moments import load_owned_moment
 from ..montage.presets import template_from_scene
 from ..montage.validation import parse_scene
-from ..montage.views import FILE_AVAILABLE, batch_view, file_summary, render_view, scene_view, user_preset_view, video_view
+from ..montage.views import FILE_AVAILABLE, batch_view, render_view, scene_view, user_preset_view
 from ..montage_task_handler import RELATED_ENTITY_TYPE
+from ..projects.launch import launch_project
 from ..services.clipper_errors import ClipperError
-from ..services.email import build_montage_file_link, verify_download_token
 from ..storage import quota, retention
 from ..storage.settings import load_policy
+from ..videos import store as videos_store
 from .montage import raise_montage_error
 
 router = APIRouter()
@@ -43,6 +46,7 @@ NAME_MAX_LENGTH = 100
 class RenderRequest(BaseModel):
   scene: dict
   title: Optional[str] = Field(None, max_length=NAME_MAX_LENGTH)
+  project_id: Optional[str] = Field(None, description="The project the render starts from (optional)")
 
 
 class RetryRequest(BaseModel):
@@ -57,6 +61,7 @@ class BatchItem(BaseModel):
 class BatchRequest(BaseModel):
   source_id: str
   title: Optional[str] = Field(None, max_length=NAME_MAX_LENGTH)
+  project_id: Optional[str] = Field(None, description="The project the batch starts from (optional)")
   items: list[BatchItem] = Field(min_length=1, max_length=MAX_BATCH_ITEMS)
 
 
@@ -88,6 +93,12 @@ async def _launch_guard(user: Optional[dict] = None, count: int = 1) -> None:
     raise_montage_error(e)
 
 
+async def _launch_project_id(user: dict, project_id: Optional[str]) -> Optional[str]:
+  """A launch's checked `project_id` (the user's, not archived), BEFORE any write."""
+  project = await launch_project(user, project_id)
+  return str(project["id"]) if project else None
+
+
 async def _validated(user: dict, payload: dict, source_id: Optional[str] = None) -> ValidatedScene:
   try:
     return await validate_for_launch(user, payload, await load_limits(), expected_source_id=source_id)
@@ -100,10 +111,11 @@ async def _validated(user: dict, payload: dict, source_id: Optional[str] = None)
 @router.post("/renders", status_code=201)
 async def create_render(body: RenderRequest, user: dict = Depends(require_auth)):
   """Lance le rendu d'une scène (lot d'un seul rendu, un mail à la fin)."""
+  project_id = await _launch_project_id(user, body.project_id)
   await _launch_guard(user)
   validated = await _validated(user, body.scene)
-  batch = await montage_store.create_batch(str(user["id"]), None, body.title)
-  render = await enqueue_render(user, validated, str(batch["id"]))
+  batch = await montage_store.create_batch(str(user["id"]), None, body.title, project_id)
+  render = await enqueue_render(user, validated, str(batch["id"]), project_id=project_id)
   return render_view(render, user["is_admin"])
 
 
@@ -111,7 +123,7 @@ async def create_render(body: RenderRequest, user: dict = Depends(require_auth))
 async def get_render(render_id: str, user: dict = Depends(require_auth)):
   render = await _owned_render(render_id, user)
   task = await task_queue.get_latest_task_for_entity(RELATED_ENTITY_TYPE, render_id) if user["is_admin"] else None
-  return render_view(render, user["is_admin"], task)
+  return render_view(render, user["is_admin"], task, signer=await media_tokens.signer_for(user))
 
 
 @router.post("/renders/{render_id}/cancel")
@@ -143,11 +155,12 @@ async def _relaunch(previous: dict, scene_override: Optional[dict], user: dict) 
   batch_row = await montage_store.get_batch(str(previous["batch_id"]))
   validated = await _validated(owner, scene_override if scene_override is not None else scene_row["scene"],
                                str(batch_row["source_id"]) if batch_row.get("source_id") else None)
-  batch = await montage_store.create_batch(owner["id"], batch_row.get("source_id"), batch_row.get("title"))
+  project_id = str(previous["project_id"]) if previous.get("project_id") else None  # a relaunch stays in the original project
+  batch = await montage_store.create_batch(owner["id"], batch_row.get("source_id"), batch_row.get("title"), project_id)
   render = await enqueue_render(
     owner, validated, str(batch["id"]), moment_id=previous.get("moment_id") and str(previous["moment_id"]),
     lineage_id=str(scene_row["lineage_id"]), previous_render_id=render_id,
-    existing_scene_id=None if scene_override is not None else str(scene_row["id"]),
+    existing_scene_id=None if scene_override is not None else str(scene_row["id"]), project_id=project_id,
   )
   return render_view(render, user["is_admin"])
 
@@ -159,6 +172,7 @@ async def create_batch(body: BatchRequest, user: dict = Depends(require_auth)):
   """Un rendu par extrait choisi, chacun avec sa scène. TOUT le lot est
   validé avant de lancer quoi que ce soit (erreurs par extrait) ; ensuite
   chaque rendu est indépendant (un échec n'arrête pas les autres)."""
+  project_id = await _launch_project_id(user, body.project_id)
   await _launch_guard(user, len(body.items))      # limite du jour : le lot entier, ou rien
   limits = await load_limits()
   validated, item_errors = [], []
@@ -179,9 +193,9 @@ async def create_batch(body: BatchRequest, user: dict = Depends(require_auth)):
       "code": SCENE_INVALID, "message": f"{len(item_errors)} extrait(s) invalide(s) : rien n'a été lancé.",
       "action": "Corrige les extraits indiqués puis renvoie le lot.", "items": item_errors,
     })
-  batch = await montage_store.create_batch(str(user["id"]), body.source_id, body.title)
+  batch = await montage_store.create_batch(str(user["id"]), body.source_id, body.title, project_id)
   renders = [
-    await enqueue_render(user, v, str(batch["id"]), moment_id=item.moment_id)
+    await enqueue_render(user, v, str(batch["id"]), moment_id=item.moment_id, project_id=project_id)
     for v, item in zip(validated, body.items)
   ]
   return batch_view(batch, renders, user["is_admin"])
@@ -190,7 +204,7 @@ async def create_batch(body: BatchRequest, user: dict = Depends(require_auth)):
 @router.get("/batches/{batch_id}")
 async def get_batch(batch_id: str, user: dict = Depends(require_auth)):
   batch = _owned(await montage_store.get_batch(batch_id), user, "Lot")
-  return batch_view(batch, await montage_store.list_batch_renders(batch_id), user["is_admin"])
+  return batch_view(batch, await montage_store.list_batch_renders(batch_id), user["is_admin"], await media_tokens.signer_for(user))
 
 
 # ── Scènes, presets personnels, recadrages ──────────────────────────────────
@@ -239,28 +253,7 @@ async def get_channel_crops(moment_id: str = Query(...), user: dict = Depends(re
   }
 
 
-# ── Mes vidéos ──────────────────────────────────────────────────────────────
-
-@router.get("/videos")
-async def list_videos(
-  limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0),
-  user_id: Optional[str] = Query(None, description="Admin uniquement : vidéos d'un compte (toutes si absent)"),
-  user: dict = Depends(require_auth),
-):
-  """Toutes les vidéos prêtes (clipper et montage classique), plus récentes d'abord."""
-  if user_id and not user["is_admin"]:
-    raise HTTPException(status_code=403, detail="Accès refusé.")
-  target = user_id if user["is_admin"] else str(user["id"])
-  rows = await montage_store.list_videos(target, limit, offset)
-  ttl_days = (await load_policy()).render_ttl_days
-  items = []
-  for row in rows:
-    item = video_view(row, ttl_days)
-    if user["is_admin"]:
-      item["user_id"] = str(row["user_id"])
-    items.append(item)
-  return {"total": await montage_store.count_videos(target), "items": items}
-
+# ── Video files ──────────────────────────────────────────────────────────────
 
 VIDEO_FILE_EXPIRED = "VIDEO_FILE_EXPIRED"
 
@@ -282,54 +275,21 @@ def _assert_file_available(render: dict) -> None:
     raise HTTPException(status_code=404, detail="Vidéo indisponible.")
 
 
-async def _ready_video(render_id: str, user: dict) -> dict:
-  render = await _owned_render(render_id, user)
-  _assert_file_available(render)
-  return render
-
-
-@router.get("/videos/{render_id}")
-async def get_video(render_id: str, user: dict = Depends(require_auth)):
-  render = _owned(await montage_store.get_render(render_id), user, "Vidéo")
-  if render["status"] != montage_store.DONE:
-    raise HTTPException(status_code=404, detail="Vidéo indisponible.")
-  # Une vidéo expirée reste consultable (métadonnées, scène, bouton Régénérer) :
-  # seul son fichier n'existe plus.
-  ttl_days = (await load_policy()).render_ttl_days
-  view = video_view(render, ttl_days)
-  view["render"] = render_view(render, user["is_admin"], ttl_days=ttl_days)
-  return view
-
-
 @router.get("/storage")
-async def get_my_storage(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
-                         user: dict = Depends(require_auth)):
-  """Espace utilisé par MES rendus conservés sur le serveur, mon quota, et mes
-  vidéos (taille, statut du fichier, date d'expiration). Jamais l'espace ni
-  les coûts d'un autre utilisateur — cette vue ne lit que le compte appelant."""
+async def get_my_storage(user: dict = Depends(require_auth)):
+  """My space: bytes used by MY videos kept on the server (renders AND downloads, pinned ones included),
+  my quota, my daily limit and my pinned videos. The list of my videos is `GET /videos`.
+
+  Never another user's space or costs: this view only reads the calling account."""
   policy = await load_policy()
   quota_bytes = quota.effective_quota_bytes(user, policy)
   used = await quota.used_bytes(str(user["id"]))
-  rows = await quota.list_user_videos(str(user["id"]), limit, offset)
-  videos = []
-  for row in rows:
-    view = file_summary(row, policy.render_ttl_days)
-    is_download = row.get("kind") == "download"
-    videos.append({
-      "id": str(row["id"]), "kind": row.get("kind", "render"), "title": row.get("title"), "file_size_bytes": row.get("file_size_bytes"),
-      "file_status": view["file_status"], "file_status_label": view["file_status_label"],
-      "expires_at": view["expires_at"], "finished_at": row.get("finished_at"),
-      "file_deleted_at": row.get("file_deleted_at"), "can_regenerate": view["can_regenerate"],
-      "thumbnail_url": None if is_download else f"/montage/videos/{row['id']}/thumbnail",
-      "file_url": (f"/jobs/{row['id']}/download" if is_download else f"/montage/videos/{row['id']}/file") if view["file_available"] else None,
-      "regenerate_url": (f"/jobs/{row['id']}/regenerate" if is_download else f"/montage/videos/{row['id']}/regenerate") if view["can_regenerate"] else None,
-    })
   return {
     "used_bytes": used, "quota_bytes": quota_bytes or None, "quota_exceeded": bool(quota_bytes and used > quota_bytes),
     "retention_days": policy.render_ttl_days,
     "daily_render_limit": quota.effective_daily_limit(user, policy) or None,
     "renders_today": await quota.renders_today(str(user["id"])),
-    "videos": videos,
+    "pinned_count": await videos_store.count_pinned(str(user["id"])), "pinned_max": policy.max_pinned_videos,
   }
 
 
@@ -363,64 +323,34 @@ async def regenerate_video(render_id: str, user: dict = Depends(require_auth)):
   return await _relaunch(previous, None, user)
 
 
-async def _file_access(render_id: str, token: Optional[str], credentials, conn) -> tuple[dict, bool]:
-  """(rendu, accès par jeton) — jeton de lien (lecture inline) ou JWT."""
-  if token:
-    render = await montage_store.get_render(render_id)
-    if media_tokens.verify_media_token(token, media_tokens.KIND_RENDER_FILE, render_id) is not None:
-      # URL signée de lecture (liée à l'utilisateur) : propriétaire (ou admin) re-vérifié.
-      if render is None:
-        raise HTTPException(status_code=404, detail="Vidéo indisponible.")
-      media_tokens.authorize_media_token(
-        token, media_tokens.KIND_RENDER_FILE, render_id, render["user_id"], await media_tokens.load_token_user(token))
-    elif verify_download_token(token) != render_id:  # lien de partage (mail) : non lié à un compte
-      raise HTTPException(status_code=403, detail="Lien invalide ou expiré.")
-    if render is None or render["status"] != montage_store.DONE:
-      raise HTTPException(status_code=404, detail="Vidéo indisponible.")
-    return render, True
-  if not credentials:
-    raise HTTPException(status_code=401, detail="Authentification requise.")
-  user = await require_auth(credentials, conn)
-  return await _ready_video(render_id, user), False
-
-
 @router.get("/videos/{render_id}/file")
-async def get_video_file(render_id: str, request: Request, token: Optional[str] = None,
+async def get_video_file(render_id: str, request: Request, token: Optional[str] = None, download: bool = False,
                          credentials: Optional[HTTPAuthorizationCredentials] = Depends(HTTPBearer(auto_error=False)),
                          conn=Depends(get_db)):
-  """Lecture (jeton) ou téléchargement (JWT), requêtes Range acceptées."""
-  render, by_token = await _file_access(render_id, token, credentials, conn)
+  """Inline playback with a signed URL (`?token=`, from `POST /videos/{id}/play-url`); `&download=1` forces
+  a download with the same URL; with a JWT it downloads. Range requests are accepted."""
+  render = await montage_store.get_render(render_id)
+  if render is None or render["status"] != montage_store.DONE:
+    raise HTTPException(status_code=404, detail="Vidéo indisponible.")
+  by_token = await authorize_file_request(token, credentials, conn, media_tokens.KIND_RENDER_FILE, render_id, render["user_id"])
   _assert_file_available(render)
   await retention.touch_render_download(render_id)  # protège ce fichier de l'expiration pendant la lecture
   title = render.get("title") or "video"
-  return serve_video(request, render["output_path"], f"{title[:NAME_MAX_LENGTH]}_{render_id[:8]}.mp4", inline=by_token, title=title)
+  return serve_video(request, render["output_path"], f"{title[:NAME_MAX_LENGTH]}_{render_id[:8]}.mp4",
+                     inline=by_token and not download, title=title)
 
 
 @router.get("/videos/{render_id}/thumbnail")
 async def get_video_thumbnail(render_id: str, token: Optional[str] = None,
                               credentials: Optional[HTTPAuthorizationCredentials] = Depends(HTTPBearer(auto_error=False)),
                               conn=Depends(get_db)):
-  render, _ = await _file_access(render_id, token, credentials, conn)
+  """JPEG thumbnail: a signed URL (the lists' `thumbnail_url`, usable in `<img>`) or a JWT.
+  It outlives the video file's expiry."""
+  render = await montage_store.get_render(render_id)
+  if render is None or render["status"] != montage_store.DONE:
+    raise HTTPException(status_code=404, detail="Vidéo indisponible.")
+  await authorize_file_request(token, credentials, conn, media_tokens.KIND_RENDER_THUMBNAIL, render_id, render["user_id"])
   path = render.get("thumbnail_path")
   if not path or not os.path.isfile(path):
     raise HTTPException(status_code=404, detail="Miniature indisponible.")
   return FileResponse(path, media_type=THUMBNAIL_MEDIA_TYPE)
-
-
-@router.post("/videos/{render_id}/play-url")
-async def get_video_play_url(render_id: str, user: dict = Depends(require_auth)):
-  """URL signée de lecture pour `<video src>` : liée à cet utilisateur et à cette
-  vidéo, valable `storage_media_url_ttl_hours`. Contrairement à /share-link (lien
-  de partage de 48 h, utilisable par n'importe qui), elle ne sort pas du compte."""
-  await _ready_video(render_id, user)
-  policy = await load_policy()
-  token, expires_at = media_tokens.create_media_token(
-    str(user["id"]), media_tokens.KIND_RENDER_FILE, render_id, policy.media_url_ttl_hours, user.get("token_version"))
-  return media_tokens.media_url_response(f"/montage/videos/{render_id}/file", token, expires_at)
-
-
-@router.get("/videos/{render_id}/share-link")
-async def get_video_share_link(render_id: str, user: dict = Depends(require_auth)):
-  await _ready_video(render_id, user)
-  url, expires_at = build_montage_file_link(render_id)
-  return {"url": url, "expires_at": expires_at.isoformat()}

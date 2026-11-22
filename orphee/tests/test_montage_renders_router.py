@@ -1,7 +1,6 @@
-"""routers/montage_renders.py — lancer, suivre, annuler, relancer, lots,
-scènes versionnées, presets personnels, recadrages, Mes vidéos. Store en
-mémoire, file simulée : aucune base, aucun rendu réel ici. Chaque endpoint
-a un test de visibilité (jamais de coût ni de token)."""
+"""routers/montage_renders.py: launch, follow, cancel, relaunch, batches, versioned scenes, personal presets,
+crops, My videos. In-memory store, simulated queue: no database and no real render here.
+Each endpoint has a visibility test (never a cost or a token)."""
 import json
 
 import pytest
@@ -78,7 +77,7 @@ def test_create_render_enqueues_one_task_and_versions_the_scene(env):
   assert state["enqueued"][0]["task_type"] == "montage_render"
   assert state["enqueued"][0]["payload"] == {"render_id": body["id"]}
   assert store.scenes[body["scene_id"]]["version"] == 1
-  assert store.crops and store.crops[0]["channel_id"] == "UC1"  # recadrage mémorisé par chaîne
+  assert store.crops and store.crops[0]["channel_id"] == "UC1"  # crop remembered per channel
 
 
 def test_render_launch_does_not_touch_credits(env, monkeypatch):
@@ -103,7 +102,7 @@ def test_invalid_scene_is_rejected_before_any_write(env):
 
 
 def _wrong_ratio_scene():
-  """Forme 16:9 mais zone = tout le canevas 9:16 (le moteur rognerait au centre)."""
+  """A 16:9 shape but the zone is the whole 9:16 canvas (the engine would crop in the centre)."""
   return scene(clips=[clip(10, 20, source_type="moment", slots=[{**slot("16:9"), "dest": {"x": 0, "y": 0, "w": 1, "h": 1}}])])
 
 
@@ -115,7 +114,7 @@ def test_launch_refuses_a_layer_whose_zone_does_not_have_the_shape_ratio(env):
   assert detail["code"] == "SCENE_INVALID"
   assert detail["errors"][0]["path"] == "timeline[0].slots[0].dest"
   assert "ratio de la forme 16:9" in detail["errors"][0]["message"]
-  assert store.renders == {} and store.scenes == {} and state["enqueued"] == []  # rien n'est écrit ni mis en file
+  assert store.renders == {} and store.scenes == {} and state["enqueued"] == []  # nothing is written or queued
 
 
 def test_batch_refuses_everything_when_one_extract_has_a_wrong_zone(env):
@@ -204,7 +203,7 @@ def test_retry_with_a_modified_scene_creates_a_new_version_and_keeps_the_old_ren
   assert retried["previous_render_id"] == first["id"] and retried["id"] != first["id"]
   old_scene, new_scene = store.scenes[first["scene_id"]], store.scenes[retried["scene_id"]]
   assert (old_scene["lineage_id"], old_scene["version"], new_scene["version"]) == (new_scene["lineage_id"], 1, 2)
-  assert store.renders[first["id"]]["status"] == "failed"  # ancien rendu conservé tel quel
+  assert store.renders[first["id"]]["status"] == "failed"  # the old render is kept as is
   _assert_no_cost(retried)
 
 
@@ -257,7 +256,7 @@ def test_batch_rejects_extracts_from_another_analysis(env):
   assert response.status_code == 422
 
 
-# ── Scènes, presets, recadrages ─────────────────────────────────────────────
+# ── Scenes, presets, crops ───────────────────────────────────────────────────
 
 def test_scene_versions_endpoint(env):
   _, state, client = env
@@ -286,7 +285,7 @@ def test_channel_crops_are_proposed_for_the_next_render(env):
   _assert_no_cost(body)
 
 
-# ── Mes vidéos ──────────────────────────────────────────────────────────────
+# ── Video files (the "My videos" list is in test_videos_api.py) ─────────────────────────
 
 def _done(store, render_id, tmp_path):
   video = tmp_path / "final.mp4"
@@ -295,41 +294,23 @@ def _done(store, render_id, tmp_path):
                                   height=1920, title="Titre", description="Desc", credits=[{"channel": "C", "url": "u"}])
 
 
-def test_videos_list_and_detail(env, tmp_path):
-  store, state, client = env
-  render_id = client.post("/montage/renders", json={"scene": _moment_scene()}).json()["id"]
-  client.post("/montage/renders", json={"scene": _moment_scene()})  # encore en file : pas listée
-  _done(store, render_id, tmp_path)
-  listing = client.get("/montage/videos").json()
-  assert listing["total"] == 1 and listing["items"][0]["title"] == "Titre"
-  assert listing["items"][0]["credits"] == [{"channel": "C", "url": "u"}]
-  _assert_no_cost(listing)
-  detail = client.get(f"/montage/videos/{render_id}").json()
-  assert detail["width"] == 1080 and detail["file_url"] == f"/montage/videos/{render_id}/file"
-  _assert_no_cost(detail)
-  state["user"] = OTHER
-  assert client.get(f"/montage/videos/{render_id}").status_code == 404
-  assert client.get("/montage/videos?user_id=u1").status_code == 403
-  state["user"] = ADMIN
-  admin_listing = client.get("/montage/videos").json()
-  assert admin_listing["items"][0]["user_id"] == "u1"
-  _assert_no_cost(admin_listing)
+@pytest.fixture
+def media_users(monkeypatch):
+  """The accounts the tokens point to (reloaded on every read, as in production)."""
+  from jose import jwt
+  from app import media_tokens
+  users = {"u1": {"id": "u1", "token_version": 0, "is_admin": False}, "u2": {"id": "u2", "token_version": 0, "is_admin": False}}
+
+  async def load_user(token):
+    try:
+      return users.get(jwt.get_unverified_claims(token).get("sub"))
+    except Exception:     # jeton illisible : aucun compte (comme media_tokens.load_token_user)
+      return None
+  monkeypatch.setattr(media_tokens, "load_token_user", load_user)
+  return users
 
 
-def test_video_file_by_share_token_supports_range(env, tmp_path):
-  store, _, client = env
-  render_id = client.post("/montage/renders", json={"scene": _moment_scene()}).json()["id"]
-  _done(store, render_id, tmp_path)
-  link = client.get(f"/montage/videos/{render_id}/share-link").json()
-  _assert_no_cost({"keys": list(link)})
-  token = link["url"].split("token=")[1]
-  app.dependency_overrides.clear()
-  response = TestClient(app).get(f"/montage/videos/{render_id}/file?token={token}", headers={"Range": "bytes=2-5"})
-  assert response.status_code == 206 and response.content == b"2345"
-  assert TestClient(app).get(f"/montage/videos/{render_id}/file?token=faux").status_code == 403
-
-
-def test_video_play_url_is_signed_bound_to_user_and_resource_and_supports_range(env, tmp_path, monkeypatch):
+def test_video_file_by_signed_url_supports_range_and_is_bound_to_user_and_resource(env, tmp_path, monkeypatch, media_users):
   from app import media_tokens
   store, state, client = env
   r1 = client.post("/montage/renders", json={"scene": _moment_scene()}).json()["id"]
@@ -338,41 +319,59 @@ def test_video_play_url_is_signed_bound_to_user_and_resource_and_supports_range(
   _done(store, r2, tmp_path)
   touched = []
   monkeypatch.setattr("app.routers.montage_renders.retention.touch_render_download", lambda rid: touched.append(rid) or _async(None)())
-  users = {"u1": {"id": "u1", "token_version": 0, "is_admin": False}, "u2": {"id": "u2", "token_version": 0, "is_admin": False}}
 
-  async def load_user(token):
-    from jose import jwt
-    return users[jwt.get_unverified_claims(token)["sub"]]
-  monkeypatch.setattr(media_tokens, "load_token_user", load_user)
-
-  signed = client.post(f"/montage/videos/{r1}/play-url").json()
-  token = signed["url"].split("token=")[1]
-  assert signed["url"].startswith(f"/montage/videos/{r1}/file?token=")
-  anonymous = TestClient(app)                       # aucun en-tête Authorization : comme un <video src>
+  token, _ = media_tokens.create_media_token("u1", media_tokens.KIND_RENDER_FILE, r1, 1, 0)
   app.dependency_overrides.clear()
-  part = anonymous.get(signed["url"], headers={"Range": "bytes=2-5"})
+  anonymous = TestClient(app)                       # no Authorization header: like a <video src>
+  part = anonymous.get(f"/montage/videos/{r1}/file?token={token}", headers={"Range": "bytes=2-5"})
   assert part.status_code == 206 and part.content == b"2345" and touched == [r1]
+  assert part.headers["content-disposition"].startswith("inline")
+  assert anonymous.get(f"/montage/videos/{r1}/file?token={token}&download=1").headers["content-disposition"].startswith("attachment")
 
-  other_resource = anonymous.get(f"/montage/videos/{r2}/file?token={token}")        # jeton de la vidéo r1
-  assert other_resource.status_code == 403
-  stranger, _ = media_tokens.create_media_token("u2", media_tokens.KIND_RENDER_FILE, r1, 1)
-  assert anonymous.get(f"/montage/videos/{r1}/file?token={stranger}").status_code == 403   # r1 est à u1
-  expired, _ = media_tokens.create_media_token("u1", media_tokens.KIND_RENDER_FILE, r1, -1)
+  assert anonymous.get(f"/montage/videos/{r2}/file?token={token}").status_code == 403           # r1's token
+  stranger, _ = media_tokens.create_media_token("u2", media_tokens.KIND_RENDER_FILE, r1, 1, 0)
+  assert anonymous.get(f"/montage/videos/{r1}/file?token={stranger}").status_code == 403        # r1 belongs to u1
+  expired, _ = media_tokens.create_media_token("u1", media_tokens.KIND_RENDER_FILE, r1, -1, 0)
   assert anonymous.get(f"/montage/videos/{r1}/file?token={expired}").status_code == 403
+  assert anonymous.get(f"/montage/videos/{r1}/file?token=faux").status_code == 403
+  thumbnail_token, _ = media_tokens.create_media_token("u1", media_tokens.KIND_RENDER_THUMBNAIL, r1, 1, 0)
+  assert anonymous.get(f"/montage/videos/{r1}/file?token={thumbnail_token}").status_code == 403  # a thumbnail token does not read the video
+  assert anonymous.get(f"/montage/videos/{r1}/file").status_code == 401                          # ni jeton ni JWT
 
 
-def test_video_play_url_of_another_account_is_a_404(env, tmp_path):
-  store, state, client = env
+def test_the_old_stateless_share_link_is_no_longer_accepted(env, tmp_path, media_users):
+  """The old 48-hour signed link could not be revoked: it opens nothing any more (sharing is /videos/{id}/share)."""
+  from jose import jwt
+  from app.config import JWT_SECRET
+  store, _, client = env
   render_id = client.post("/montage/renders", json={"scene": _moment_scene()}).json()["id"]
   _done(store, render_id, tmp_path)
-  state["user"] = OTHER
-  assert client.post(f"/montage/videos/{render_id}/play-url").status_code == 404
+  legacy = jwt.encode({"job_id": render_id, "type": "dl"}, JWT_SECRET, algorithm="HS256")
+  app.dependency_overrides.clear()
+  assert TestClient(app).get(f"/montage/videos/{render_id}/file?token={legacy}").status_code == 403
+  assert client.get(f"/montage/videos/{render_id}/share-link").status_code in (404, 405)
 
 
-# ── Visibilité : jamais de coût ni de token pour un non-admin ────────────────
-# Une ligne « empoisonnée » (colonnes de coût/jetons + valeurs repères) est
-# injectée dans le store : si une vue laisse fuir une colonne brute, le
-# repère apparaît dans la réponse et le test échoue.
+def test_thumbnail_by_signed_url_only_with_its_own_kind_of_token(env, tmp_path, media_users):
+  from app import media_tokens
+  store, _, client = env
+  render_id = client.post("/montage/renders", json={"scene": _moment_scene()}).json()["id"]
+  _done(store, render_id, tmp_path)
+  jpeg = tmp_path / "thumbnail.jpg"
+  jpeg.write_bytes(b"\xff\xd8\xff")
+  store.renders[render_id]["thumbnail_path"] = str(jpeg)
+  signed = media_tokens.MediaSigner.create({"id": "u1", "token_version": 0}, 1).render_thumbnail(render_id)
+  app.dependency_overrides.clear()
+  anonymous = TestClient(app)
+  ok = anonymous.get(signed)
+  assert ok.status_code == 200 and ok.headers["content-type"] == "image/jpeg"
+  video_token, _ = media_tokens.create_media_token("u1", media_tokens.KIND_RENDER_FILE, render_id, 1, 0)
+  assert anonymous.get(f"/montage/videos/{render_id}/thumbnail?token={video_token}").status_code == 403
+
+
+# ── Visibility: never a cost or a token for a non-admin ──────────────────────
+# A "poisoned" row (cost/token columns plus marker values) is injected into the store: if a view leaks
+# a raw column, the marker shows up in the response and the test fails.
 
 POISON = {"cost_estimate": 987654.321, "translate_cost": 987654.322, "gemini_input_tokens": 987655,
           "output_tokens": 987656, "thinking_tokens": 987657, "price_per_token": 987658}
@@ -390,7 +389,7 @@ def _keys(payload):
 
 
 def _assert_clean(payload) -> None:
-  """Aucune clé de coût/jeton, aucune valeur repère du poison, quel que soit le niveau d'imbrication."""
+  """No cost/token key and no poison marker value, however deeply nested."""
   leaked_keys = [k for k in _keys(payload) if any(part in k.lower() for part in FORBIDDEN_KEY_PARTS)]
   assert not leaked_keys, f"clés de coût/jeton exposées : {leaked_keys}"
   dumped = json.dumps(payload, default=str)
@@ -406,7 +405,7 @@ def _poison_store(store) -> None:
 
 
 def _launched(client, store, **render_fields):
-  """Un rendu lancé par USER (+ lignes empoisonnées) ; `render_fields` l'adapte (ex. terminé)."""
+  """A render launched by USER (plus poisoned rows); `render_fields` adapts it (e.g. finished)."""
   render = client.post("/montage/renders", json={"scene": _moment_scene()}).json()
   store.renders[render["id"]].update(render_fields)
   _poison_store(store)
@@ -424,7 +423,7 @@ def test_batches_never_expose_cost_or_tokens_to_a_non_admin(env):
   fetched = client.get(f"/montage/batches/{created.json()['id']}")
   assert fetched.status_code == 200 and len(fetched.json()["renders"]) == 2
   _assert_clean(fetched.json())
-  # un lot terminé en échec (message d'erreur inclus) reste propre lui aussi
+  # a batch finished in failure (error message included) stays clean too
   for render in store.renders.values():
     render.update(status="failed", error="Échec", error_code="RENDER_FAILED")
   _assert_clean(client.get(f"/montage/batches/{created.json()['id']}").json())
@@ -473,5 +472,5 @@ def test_tracking_stream_never_exposes_cost_or_tokens_to_a_non_admin(env, tmp_pa
   assert events and events[-1]["status"] == "done" and events[-1]["data"]["video"]
   for event in events:
     _assert_clean(event)
-    assert "task" not in event["data"] and "user_id" not in event["data"]  # détails techniques : admin seulement
+    assert "task" not in event["data"] and "user_id" not in event["data"]  # technical details: admin only
   _assert_clean(client.get(f"/tracking/render/{render['id']}").json())

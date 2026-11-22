@@ -30,6 +30,8 @@ class SourcePurgeRequest(PurgeRequest):
 
 class UserPurgeRequest(PurgeRequest):
   user_id: str
+  # Pinned videos are never purged unless explicitly asked for here.
+  include_pinned: bool = False
 
 
 class UserLimitsRequest(BaseModel):
@@ -108,15 +110,16 @@ async def purge_expired_renders(body: PurgeRequest, admin: dict = Depends(requir
 
 @router.post("/purge/user-renders")
 async def purge_user_renders(body: UserPurgeRequest, admin: dict = Depends(require_admin)):
-  """TOUS les fichiers de rendu d'un utilisateur (ses vidéos restent dans son
-  historique, régénérables) — hors rendu en cours de téléchargement."""
+  """ALL of a user's render files (their videos stay in their history and can be regenerated), except renders
+  being downloaded and pinned videos (unless `include_pinned`)."""
   if await quota.get_user(body.user_id) is None:
     raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
-  rows = await retention.find_expired_renders(0, user_id=body.user_id)
+  rows = await retention.find_expired_renders(0, user_id=body.user_id, include_pinned=body.include_pinned)
   result = await retention.purge_render_files(rows, retention.REASON_ADMIN, "deleted", body.dry_run)
   result.merge(await retention.purge_job_files(
-    await retention.find_expired_jobs(0, user_id=body.user_id), retention.REASON_ADMIN, "deleted", body.dry_run))
-  return await _finish("user_renders", {"user_id": body.user_id}, result, admin)
+    await retention.find_expired_jobs(0, user_id=body.user_id, include_pinned=body.include_pinned),
+    retention.REASON_ADMIN, "deleted", body.dry_run))
+  return await _finish("user_renders", {"user_id": body.user_id, "include_pinned": body.include_pinned}, result, admin)
 
 
 @router.post("/purge/orphans")

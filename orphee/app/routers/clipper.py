@@ -3,6 +3,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from .. import clipper_store, task_queue
@@ -13,7 +14,12 @@ from ..clipper_task_handler import (
 )
 from ..config import CLIPPER_MAX_ANALYSIS_SECONDS, CLIPPER_TRANSCRIBE_DEFAULT, YTDLP_PROXY_PLATFORMS
 from .. import media_tokens
+from ..db import get_db
 from ..file_serving import serve_video
+from ..media_access import authorize_file_request
+from ..http_errors import http_error
+from ..projects import service as projects
+from ..projects.launch import launch_project
 from ..storage import paths, retention
 from ..storage.settings import load_policy
 from ..services import yt_dlp
@@ -26,26 +32,6 @@ from ..services.moment_texts import effective_texts
 from ..services.pricing import estimate_verify_cost
 
 router = APIRouter()
-
-
-_HTTP_STATUS_FOR_CODE = {
-  "SOURCE_PRIVATE":            422,
-  "SOURCE_UNSUPPORTED":        422,
-  "PLATFORM_BLOCKED":          502,
-  "RANGE_REQUIRED":            422,
-  "VIDEO_TOO_LONG":            422,
-  "RANGE_UNSUPPORTED_PLATFORM": 502,
-  "QUOTA_EXCEEDED":            429,
-  "AI_UNAVAILABLE":            503,
-  "RENDER_FAILED":             500,
-  "INTERNAL":                  500,
-  "SOURCE_FILE_CORRUPT":       422,
-  # Brief phase B, tâche 3, 2026-11-18 : disjoncteur de facturation / plafond
-  # budgétaire — même famille que AI_UNAVAILABLE (service IA indisponible
-  # pour le moment, pas une erreur côté utilisateur).
-  "PROVIDER_BILLING_EXHAUSTED": 503,
-  "BUDGET_CAP_REACHED":        503,
-}
 
 
 FILES_PREPARING_MESSAGE = "Préparation de la vidéo..."
@@ -71,7 +57,7 @@ async def _with_fresh_files(source: dict) -> dict:
 
 
 def _raise(err: ClipperError) -> None:
-  raise HTTPException(status_code=_HTTP_STATUS_FOR_CODE.get(err.code, 500), detail=err.to_dict())
+  raise http_error(err)
 
 
 # ── Schémas ──────────────────────────────────────────────────────────────────
@@ -106,6 +92,7 @@ class SourceCreateRequest(BaseModel):
   # Défaut piloté par CLIPPER_TRANSCRIBE_DEFAULT (pas encore passé à false).
   transcribe: bool = CLIPPER_TRANSCRIBE_DEFAULT
   thinking_level: Optional[str] = None  # LOW|MEDIUM|HIGH, défaut = GEMINI_THINKING_LEVEL serveur
+  project_id: Optional[str] = None  # the project the analysis starts from (optional): it gets attached to it
 
 
 class RetryRequest(BaseModel):
@@ -170,6 +157,7 @@ async def create_source(
     raise HTTPException(status_code=403, detail="Fonctionnalité clipper non activée pour ton compte.")
 
   thinking_level = _resolve_thinking_level(body.thinking_level)
+  project = await launch_project(user, body.project_id)  # before any write (credit, row, task)
 
   user_id = str(user["id"])
   url = normalize_url(body.url)
@@ -228,8 +216,10 @@ async def create_source(
     title=info["title"], duration_seconds=info["duration"], thumbnail_url=info["thumbnail"],
     channel_id=info["channel_id"], channel_name=info["channel_name"],
     requested_start_seconds=start_s, requested_end_seconds=end_s,
-    transcribe=body.transcribe,
+    transcribe=body.transcribe, project_id=str(project["id"]) if project else None,
   )
+  if project:
+    await projects.attach_analysis(project, {**source, "id": source["source_id"], "channel_name": info["channel_name"], "thumbnail_url": info["thumbnail"]}, start_s, end_s)
   await clipper_store.update_source(
     source["source_id"],
     audio_language_requested=body.audio_language,
@@ -286,7 +276,7 @@ async def get_source(source_id: str, user: dict = Depends(require_auth)):
   gemini_runs = await clipper_store.db_get_gemini_runs(source_id) if user["is_admin"] else None
   return await _source_view(
     source, moments, is_admin=user["is_admin"], rejected_moments=rejected_moments, step_history=step_history,
-    task_status=task_status, gemini_runs=gemini_runs,
+    task_status=task_status, gemini_runs=gemini_runs, signer=await media_tokens.signer_for(user),
   )
 
 
@@ -305,9 +295,11 @@ async def get_history(
 
   rows = await clipper_store.db_list_history(target_user_id, limit, offset)
   total = await clipper_store.db_count_history(target_user_id)
+  signer = await media_tokens.signer_for(user)
   return {
     "total": total,
-    "items": [_history_list_item_view(r, is_admin=user["is_admin"]) for r in rows],
+    "items": [_history_list_item_view(r, is_admin=user["is_admin"], signer=signer) for r in rows],
+    "media_expires_at": signer.expires_at,
   }
 
 
@@ -332,16 +324,21 @@ async def get_history_detail(source_id: str, user: dict = Depends(require_auth))
   gemini_runs = await clipper_store.db_get_gemini_runs(source_id) if user["is_admin"] else None
   return await _history_detail_view(
     source, moments, is_admin=user["is_admin"], rejected_moments=rejected_moments, step_history=step_history,
-    task_status=task_status, gemini_runs=gemini_runs,
+    task_status=task_status, gemini_runs=gemini_runs, signer=await media_tokens.signer_for(user),
   )
 
 
 @router.get("/moments/{moment_id}/thumbnail")
-async def get_moment_thumbnail(moment_id: str, user: dict = Depends(require_auth)):
-  """404 (pas 403) sur un mauvais propriétaire, même logique que l'historique."""
+async def get_moment_thumbnail(
+  moment_id: str, token: Optional[str] = None,
+  credentials: Optional[HTTPAuthorizationCredentials] = Depends(HTTPBearer(auto_error=False)), conn=Depends(get_db),
+):
+  """A moment's thumbnail: a signed URL (the moments' `thumbnail_url`, usable in `<img>`) or a JWT.
+  A wrong owner gets a 404 (not 403), like the history."""
   moment = await clipper_store.db_get_moment_with_owner(moment_id)
-  if not moment or (str(moment["user_id"]) != str(user["id"]) and not user["is_admin"]):
+  if not moment:
     raise HTTPException(status_code=404, detail="Contenu introuvable.")
+  await authorize_file_request(token, credentials, conn, media_tokens.KIND_MOMENT_THUMBNAIL, moment_id, moment["user_id"])
 
   path = moment.get("thumbnail_path")
   # Les miniatures survivent à l'expiration des vidéos (quelques Ko, non
@@ -519,6 +516,7 @@ def _gemini_run_view(run: dict) -> dict:
 async def _source_view(
   source: dict, moments: list[dict], is_admin: bool = False, rejected_moments: list[dict] | None = None,
   step_history: list[dict] | None = None, task_status: dict | None = None, gemini_runs: list[dict] | None = None,
+  signer: Optional[media_tokens.MediaSigner] = None,
 ) -> dict:
   start = source.get("requested_start_seconds")
   end = source.get("requested_end_seconds")
@@ -559,12 +557,13 @@ async def _source_view(
     "analyzed_start_seconds": float(start) if start is not None else None,
     "analyzed_end_seconds":   float(end) if end is not None else None,
     "analyzed_minutes":       round((float(end) - float(start)) / 60, 2) if start is not None and end is not None else None,
-    "moments": [_moment_view(m, is_admin) for m in moments],
+    "project_id": str(source["project_id"]) if source.get("project_id") else None,
+    "moments": [_moment_view(m, is_admin, signer) for m in moments],
     # Écartés par verify (verify_status = verify_rejected) — jamais cachés,
     # juste séparés : le front les affiche dans une section repliée, et
     # l'utilisateur peut en sélectionner un comme un contenu normal (brief
     # qualité, suite, 2026-11-17).
-    "rejected_moments": [_moment_view(m, is_admin) for m in rejected_moments],
+    "rejected_moments": [_moment_view(m, is_admin, signer) for m in rejected_moments],
   }
 
   if is_admin:
@@ -631,7 +630,7 @@ async def _source_view(
   return view
 
 
-def _moment_view(m: dict, is_admin: bool) -> dict:
+def _moment_view(m: dict, is_admin: bool, signer: Optional[media_tokens.MediaSigner] = None) -> dict:
   # verify (brief qualité, suite) : si le run a corrigé le texte
   # (verify_status == verified_corrected), ce sont CES textes qui sont
   # montrés — TOUS à la fois (display_* ET publish_*, bug réel corrigé :
@@ -672,7 +671,7 @@ def _moment_view(m: dict, is_admin: bool) -> dict:
     "verify_status":        m.get("verify_status"),
     # Peut 404 si les fichiers ont été purgés depuis — le front se base sur
     # `files_available` (côté source) pour savoir s'il doit même l'essayer.
-    "thumbnail_url": f"/clipper/moments/{m['id']}/thumbnail" if m.get("thumbnail_path") else None,
+    "thumbnail_url": _moment_thumbnail_url(str(m["id"]), signer) if m.get("thumbnail_path") else None,
   }
   if is_admin:
     # Texte libre généré par le modèle de verify (brief phase A, résistance,
@@ -695,7 +694,12 @@ def _moment_view(m: dict, is_admin: bool) -> dict:
   return view
 
 
-def _history_list_item_view(row: dict, is_admin: bool) -> dict:
+def _moment_thumbnail_url(moment_id: str, signer: Optional[media_tokens.MediaSigner]) -> str:
+  """A signed URL (usable in `<img>`, valid until `media_expires_at`); without a signer, the bare path (JWT required)."""
+  return signer.moment_thumbnail(moment_id) if signer else f"/clipper/moments/{moment_id}/thumbnail"
+
+
+def _history_list_item_view(row: dict, is_admin: bool, signer: Optional[media_tokens.MediaSigner] = None) -> dict:
   view = {
     "source_id":       str(row["id"]),
     "url":             row.get("url"),
@@ -707,8 +711,9 @@ def _history_list_item_view(row: dict, is_admin: bool) -> dict:
     "warnings":        row.get("warnings") or [],
     "contents_count":  row.get("contents_count") or 0,
     **_files_view(row),
+    "project_id": str(row["project_id"]) if row.get("project_id") else None,
     "thumbnail_url": (
-      f"/clipper/moments/{row['top_moment_id']}/thumbnail"
+      _moment_thumbnail_url(str(row["top_moment_id"]), signer)
       if row.get("top_moment_id") and row.get("top_thumbnail_path") else None
     ),
   }
@@ -728,10 +733,11 @@ def _history_list_item_view(row: dict, is_admin: bool) -> dict:
 async def _history_detail_view(
   source: dict, moments: list[dict], is_admin: bool, rejected_moments: list[dict] | None = None,
   step_history: list[dict] | None = None, task_status: dict | None = None, gemini_runs: list[dict] | None = None,
+  signer: Optional[media_tokens.MediaSigner] = None,
 ) -> dict:
   view = await _source_view(
     source, moments, is_admin, rejected_moments,
-    step_history=step_history, task_status=task_status, gemini_runs=gemini_runs,
+    step_history=step_history, task_status=task_status, gemini_runs=gemini_runs, signer=signer,
   )
   url = source.get("url")
   platform = source.get("platform")
@@ -759,7 +765,8 @@ def _slice_transcript(words: list[dict], segments: list[dict]) -> list[dict]:
   return [w for w in words if any(seg["start"] <= w["start"] < seg["end"] for seg in segments)]
 
 
-async def current_source_view(source_id: str, is_admin: bool) -> Optional[tuple[dict, dict]]:
+async def current_source_view(source_id: str, is_admin: bool,
+                              signer: Optional[media_tokens.MediaSigner] = None) -> Optional[tuple[dict, dict]]:
   """(source brute, vue filtrée selon is_admin) relues en base — l'analyse
   tourne dans un worker séparé, la mémoire de l'API n'est pas à jour.
   Utilisé par le suivi unifié (routers/tracking.py)."""
@@ -775,6 +782,6 @@ async def current_source_view(source_id: str, is_admin: bool) -> Optional[tuple[
   gemini_runs = await clipper_store.db_get_gemini_runs(source_id) if is_admin else None
   view = await _source_view(
     source, moments, is_admin, rejected_moments,
-    step_history=step_history, task_status=task_status, gemini_runs=gemini_runs,
+    step_history=step_history, task_status=task_status, gemini_runs=gemini_runs, signer=signer,
   )
   return source, view

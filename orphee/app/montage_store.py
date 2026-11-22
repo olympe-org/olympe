@@ -48,10 +48,10 @@ async def list_scene_versions(lineage_id: str) -> list[dict]:
 
 # ── Lots ─────────────────────────────────────────────────────────────────────
 
-async def create_batch(user_id: str, source_id: Optional[str], title: Optional[str]) -> dict:
+async def create_batch(user_id: str, source_id: Optional[str], title: Optional[str], project_id: Optional[str] = None) -> dict:
   return await fetch_one(
-    "INSERT INTO orphee_montage_batches (user_id, source_id, title) VALUES (%s, %s, %s) RETURNING *",
-    (user_id, source_id, title),
+    "INSERT INTO orphee_montage_batches (user_id, source_id, title, project_id) VALUES (%s, %s, %s, %s) RETURNING *",
+    (user_id, source_id, title, project_id),
   )
 
 
@@ -72,14 +72,14 @@ async def claim_batch_email(batch_id: str) -> bool:
 
 async def create_render(
   user_id: str, batch_id: str, scene_id: str, moment_id: Optional[str], language: Optional[str],
-  previous_render_id: Optional[str] = None,
+  previous_render_id: Optional[str] = None, project_id: Optional[str] = None,
 ) -> dict:
   return await fetch_one(
     """
-    INSERT INTO orphee_montage_renders (user_id, batch_id, scene_id, moment_id, language, previous_render_id, message)
-    VALUES (%s, %s, %s, %s, %s, %s, 'En file d''attente.') RETURNING *
+    INSERT INTO orphee_montage_renders (user_id, batch_id, scene_id, moment_id, language, previous_render_id, project_id, message)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, 'En file d''attente.') RETURNING *
     """,
-    (user_id, batch_id, scene_id, moment_id, language, previous_render_id),
+    (user_id, batch_id, scene_id, moment_id, language, previous_render_id, project_id),
   )
 
 
@@ -103,29 +103,6 @@ async def update_render(render_id: str, **fields) -> None:
     sql.SQL("UPDATE orphee_montage_renders SET {} WHERE id = %s RETURNING id").format(assignments),
     (*values, render_id),
   )
-
-
-async def list_videos(user_id: Optional[str], limit: int, offset: int) -> list[dict]:
-  """Rendus prêts, du plus récent au plus ancien (user_id None = tous, admin)."""
-  return await fetch_all(
-    """
-    SELECT r.*,
-      (SELECT n.id FROM orphee_montage_renders n WHERE n.previous_render_id = r.id ORDER BY n.created_at DESC LIMIT 1)
-        AS regenerated_render_id
-    FROM orphee_montage_renders r
-    WHERE r.status = 'done' AND (%(user)s::uuid IS NULL OR r.user_id = %(user)s::uuid)
-    ORDER BY r.finished_at DESC NULLS LAST LIMIT %(limit)s OFFSET %(offset)s
-    """,
-    {"user": user_id, "limit": limit, "offset": offset},
-  )
-
-
-async def count_videos(user_id: Optional[str]) -> int:
-  row = await fetch_one(
-    "SELECT count(*) AS n FROM orphee_montage_renders WHERE status = 'done' AND (%(user)s::uuid IS NULL OR user_id = %(user)s::uuid)",
-    {"user": user_id},
-  )
-  return int(row["n"])
 
 
 # ── Presets personnels ──────────────────────────────────────────────────────

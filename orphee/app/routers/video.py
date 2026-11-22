@@ -10,10 +10,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
-from .. import task_queue
+from .. import media_tokens, task_queue
 from ..auth import require_auth
 from ..file_serving import serve_video
-
+from ..media_access import authorize_file_request
+from ..projects.launch import launch_project
 from ..storage import fsops, paths, quota, retention
 from ..db import get_db
 from ..job_store import (
@@ -24,9 +25,7 @@ from ..job_store import (
   final_path, get_job, purge_job, update_job, was_cancelled,
 )
 from ..services import yt_dlp
-from ..services.email import (
-  build_share_link, send_video_cancelled, send_video_failed, send_video_ready, verify_download_token,
-)
+from ..services.email import send_video_cancelled, send_video_failed, send_video_ready
 
 QUEUE_NAME = "video"
 TASK_TYPE_DOWNLOAD = "video_download"
@@ -41,6 +40,7 @@ class DownloadRequest(BaseModel):
   start_time: Optional[str] = None
   duration: Optional[int] = None
   job_name: Optional[str] = None
+  project_id: Optional[str] = None  # the project the download starts from (optional)
 
 
 _MAX_FULL_DOWNLOAD_SECONDS = 3600
@@ -78,8 +78,12 @@ async def create_download_job(body: DownloadRequest, user: dict = Depends(requir
   return await _create_download(body, user, None)
 
 
-async def _create_download(body: DownloadRequest, user: dict, previous_job_id: Optional[str]) -> dict:
-  """Corps partagé avec POST /{id}/regenerate (qui pose `previous_job_id`)."""
+async def _create_download(body: DownloadRequest, user: dict, previous_job_id: Optional[str],
+                           inherited_project_id: Optional[str] = None) -> dict:
+  """Shared with POST /{id}/regenerate, which sets `previous_job_id` and `inherited_project_id`
+  (a regeneration stays in the original project)."""
+  project = await launch_project(user, body.project_id)
+  project_id = str(project["id"]) if project else inherited_project_id
   has_start = bool(body.start_time and body.start_time.strip())
   if has_start != (body.duration is not None):
     raise HTTPException(
@@ -123,7 +127,8 @@ async def _create_download(body: DownloadRequest, user: dict, previous_job_id: O
   slug = _make_job_title(body.job_name, fallback_slug)
 
   job = create_job(user_id=user_id, title=slug)
-  await db_insert_job(job["job_id"], user_id, slug, body.url, body.start_time, body.duration, previous_job_id)
+  await db_insert_job(job["job_id"], user_id, slug, body.url, body.start_time, body.duration, previous_job_id,
+                      project_id, info.get("thumbnail"))
 
   # Brief, suite tâche 2 : sur la file (brief, tâche 6, 2026-11-18) — un
   # worker séparé l'exécute, avec son propre créneau de ressource et le
@@ -185,31 +190,19 @@ async def download_job(
   job_id: str,
   request: Request,
   token: Optional[str] = None,
+  download: bool = False,
   credentials: Optional[HTTPAuthorizationCredentials] = Depends(HTTPBearer(auto_error=False)),
   conn = Depends(get_db),
 ):
-  """Sert le final.mp4 d'un job terminé (auth JWT ou token de partage/lecture).
+  """Sert le final.mp4 d'un téléchargement terminé, requêtes Range acceptées.
 
-  Accès par token (aperçu in-app ou lien de partage) : lecture inline (streaming).
-  Accès par JWT (bouton "Télécharger" explicite) : téléchargement forcé.
+  Deux accès : URL signée (`?token=`, obtenue par `POST /videos/{id}/play-url`) →
+  lecture inline (`&download=1` : téléchargement forcé) ; JWT → téléchargement.
   """
-  if token:
-    verified_job_id = verify_download_token(token)
-    if not verified_job_id or verified_job_id != job_id:
-      raise HTTPException(status_code=403, detail="Token de téléchargement invalide ou expiré.")
-  elif credentials:
-    user = await require_auth(credentials, conn)
-    job = get_job(job_id) or await db_get_job(job_id)
-    if not job:
-      raise HTTPException(status_code=404, detail="Job introuvable.")
-    if str(job["user_id"]) != str(user["id"]) and not user["is_admin"]:
-      raise HTTPException(status_code=403, detail="Accès refusé.")
-  else:
-    raise HTTPException(status_code=401, detail="Authentification requise.")
-
   job = get_job(job_id) or await db_get_job(job_id)
   if not job:
     raise HTTPException(status_code=404, detail="Job introuvable.")
+  by_token = await authorize_file_request(token, credentials, conn, media_tokens.KIND_JOB_FILE, job_id, job["user_id"])
   if job["status"] != DONE:
     raise HTTPException(status_code=409, detail=f"La vidéo n'est pas encore prête (statut : {job['status']}).")
 
@@ -220,27 +213,7 @@ async def download_job(
     raise HTTPException(status_code=404, detail="Fichier final.mp4 introuvable sur le disque.")
   await retention.touch_job_download(job_id)  # protège ce fichier de l'expiration pendant la lecture
 
-  return serve_video(request, path, f"{job['title']}_{job_id[:8]}.mp4", inline=bool(token), title=job["title"])
-
-
-@router.get("/{job_id}/share-link")
-async def get_share_link(job_id: str, user: dict = Depends(require_auth)):
-  """Génère un lien de lecture/partage à la demande (valable 48h).
-
-  Utilisé en silence par l'aperçu in-app (pour obtenir une URL utilisable
-  dans une balise <video>) et explicitement par le bouton "Partager"/QR code.
-  """
-  job = get_job(job_id) or await db_get_job(job_id)
-  if not job:
-    raise HTTPException(status_code=404, detail="Job introuvable.")
-  if str(job["user_id"]) != str(user["id"]) and not user["is_admin"]:
-    raise HTTPException(status_code=403, detail="Accès refusé.")
-  if job["status"] != DONE:
-    raise HTTPException(status_code=409, detail=f"La vidéo n'est pas encore prête (statut : {job['status']}).")
-
-  _assert_job_file_available(job)
-  url, expires_at = build_share_link(job_id)
-  return {"url": url, "expires_at": expires_at.isoformat()}
+  return serve_video(request, path, f"{job['title']}_{job_id[:8]}.mp4", inline=by_token and not download, title=job["title"])
 
 
 JOB_FILE_EXPIRED = "VIDEO_FILE_EXPIRED"
@@ -254,7 +227,7 @@ def _assert_job_file_available(job: dict) -> None:
     raise HTTPException(status_code=410, detail={
       "code": JOB_FILE_EXPIRED, "file_status": state,
       "message": "Cette vidéo n'est plus sur le serveur (expirée ou retirée pour faire de la place).",
-      "action": f"Régénère-la : POST /jobs/{job['id']}/regenerate.",
+      "action": f"Régénère-la : POST /videos/{job['id']}/regenerate.",
     })
 
 
@@ -273,7 +246,25 @@ async def regenerate_job(job_id: str, user: dict = Depends(require_auth)):
     raise HTTPException(status_code=409, detail="L'adresse d'origine de cette vidéo n'a pas été conservée : relance un téléchargement depuis son lien.")
   body = DownloadRequest(url=job["source_url"], start_time=job.get("dl_start_time"), duration=job.get("dl_duration"),
                          job_name=job.get("title"))
-  return await _create_download(body, user, job_id)
+  return await _create_download(body, user, job_id, str(job["project_id"]) if job.get("project_id") else None)
+
+
+@router.delete("/{job_id}/file")
+async def delete_job_file(job_id: str, user: dict = Depends(require_auth)):
+  """Supprime le FICHIER d'un de mes téléchargements (libère de l'espace) : la
+  ligne reste dans « Mes vidéos » (`deleted`) et peut être régénérée."""
+  job = await db_get_job(job_id)
+  if not job or str(job["user_id"]) != str(user["id"]):
+    raise HTTPException(status_code=404, detail="Job introuvable.")
+  if job["status"] != DONE:
+    raise HTTPException(status_code=409, detail="Seul un téléchargement terminé a un fichier à supprimer.")
+  if (job.get("file_state") or "available") != "available":
+    raise HTTPException(status_code=409, detail="Le fichier de cette vidéo n'est déjà plus sur le serveur.")
+  result = await retention.purge_job_files([job], "user_deleted", "deleted")
+  if result.failures:
+    raise HTTPException(status_code=500, detail="Le fichier n'a pas pu être supprimé, réessaie.")
+  return {"id": job_id, "file_status": "deleted", "freed_bytes": result.freed_bytes,
+          "detail": "Fichier supprimé ; la vidéo reste dans ton historique et peut être régénérée."}
 
 
 @router.delete("/{job_id}")
@@ -425,6 +416,7 @@ def job_view(job: dict) -> dict:
     "created_at": job["created_at"],
     "updated_at": job["updated_at"],
     "error":      job["error"],
+    "project_id": str(job["project_id"]) if job.get("project_id") else None,
   }
   if job.get("message") is not None:
     view["message"] = job["message"]

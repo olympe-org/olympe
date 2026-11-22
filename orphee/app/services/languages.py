@@ -1,3 +1,6 @@
+# Accepted shape of a language code sent by the front ("en", "pt-BR"...).
+LANGUAGE_CODE_PATTERN = r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$"
+
 # Noms affichés (FR) pour les codes de langue les plus courants — pas une
 # liste exhaustive, juste large. Repli sur le code brut si absent.
 LANGUAGE_NAMES = {

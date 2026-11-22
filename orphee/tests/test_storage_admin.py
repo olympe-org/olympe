@@ -1,6 +1,5 @@
-"""Outils admin de stockage : réservés à l'admin, purges avec dry_run (par
-défaut), journal d'audit des purges réelles, statistiques, limites par
-utilisateur. Base simulée ; fichiers réels sous tmp_path."""
+"""Admin storage tools: admin only, purges with dry_run (the default), an audit log of real purges,
+statistics, per-user limits. Simulated database; real files under tmp_path."""
 import os
 
 import pytest
@@ -58,7 +57,7 @@ def test_every_storage_admin_endpoint_is_forbidden_to_a_regular_user(api, method
   assert response.status_code == 403
 
 
-# ── Purges : dry_run par défaut, audit des purges réelles ───────────────────
+# ── Purges: dry_run by default, audit of real purges ─────────────────────────
 
 @pytest.fixture
 def sources(api, monkeypatch):
@@ -66,7 +65,7 @@ def sources(api, monkeypatch):
   _write(paths.audio_path("s1"), 100)
   _write(paths.proxy_path("s2"), 500)
   async def find(ttl, source_id=None, limit=None):
-    assert ttl == 0                                          # sans condition de durée
+    assert ttl == 0                                          # no age condition
     return [{"id": s} for s in ("s1", "s2") if source_id in (None, s)]
   monkeypatch.setattr(retention, "find_expirable_sources", find)
 
@@ -133,16 +132,18 @@ def test_purge_user_renders_targets_one_user_and_rejects_unknown_ones(api, monke
   monkeypatch.setattr(quota, "get_user", lambda uid: _async({"id": uid} if uid == "u1" else None)())
   _write(paths.render_final_path("r9"), 400)
   seen = {}
-  async def find(ttl_days, user_id=None, **kw):
-    seen.update(ttl=ttl_days, user=user_id)
+  async def find(ttl_days, user_id=None, include_pinned=False, **kw):
+    seen.update(ttl=ttl_days, user=user_id, include_pinned=include_pinned)
     return [{"id": "r9"}]
   monkeypatch.setattr(retention, "find_expired_renders", find)
   monkeypatch.setattr(retention, "find_expired_jobs", _async([]))
   assert client.post("/admin/storage/purge/user-renders", json={"user_id": "ghost"}).status_code == 404
   body = client.post("/admin/storage/purge/user-renders", json={"user_id": "u1", "dry_run": False}).json()
-  assert seen == {"ttl": 0, "user": "u1"} and body["freed_bytes"] == 400
+  assert seen == {"ttl": 0, "user": "u1", "include_pinned": False} and body["freed_bytes"] == 400
   assert state["marked"] == [("render", "r9", "deleted", "admin_purge")]
-  assert state["audit"][0][1]["scope"] == {"user_id": "u1"}
+  assert state["audit"][0][1]["scope"] == {"user_id": "u1", "include_pinned": False}
+  client.post("/admin/storage/purge/user-renders", json={"user_id": "u1", "include_pinned": True})
+  assert seen["include_pinned"] is True            # pinned videos are only purged on explicit request
 
 
 def test_purge_orphans_ignores_the_grace_period(api, monkeypatch):
@@ -151,7 +152,7 @@ def test_purge_orphans_ignores_the_grace_period(api, monkeypatch):
   async def fetch_all(query, params=()):
     return []
   monkeypatch.setattr(retention, "fetch_all", fetch_all)
-  assert client.post("/admin/storage/purge/orphans", json={}).json()["freed_bytes"] == 250     # simulation : fantôme tout frais compris
+  assert client.post("/admin/storage/purge/orphans", json={}).json()["freed_bytes"] == 250     # simulation: a brand-new ghost included
   assert os.path.exists(paths.proxy_path("ghost"))
   client.post("/admin/storage/purge/orphans", json={"dry_run": False})
   assert not os.path.exists(paths.source_dir("ghost"))
@@ -216,7 +217,7 @@ async def test_stats_break_down_the_volume_by_category(monkeypatch):
 
   categories = data["by_category_bytes"]
   assert (categories["proxies_720p"], categories["audio"], categories["lowres_360p"], categories["thumbnails"]) == (1000, 100, 50, 10)
-  assert categories["sources_other"] == 7000                     # le brut 1080p obsolète est visible, donc purgeable
+  assert categories["sources_other"] == 7000                     # the obsolete raw 1080p is visible, hence purgeable
   assert (categories["renders"], categories["render_thumbnails"], categories["intermediates_and_tmp"]) == (4000, 20, 300)
   assert categories["jobs_legacy"] == 900 and categories["other"] == 3
   assert data["reservations"]["total_bytes"] == 2 * GB and data["reservations"]["by_kind"][0]["tasks"] == 2
@@ -259,4 +260,4 @@ async def test_deleting_a_user_deletes_their_files_first(monkeypatch):
   monkeypatch.setattr(fsops, "_log", lambda m: None)
   assert await stats.delete_user_files("u1") == 300
   assert not os.path.exists(paths.source_dir("s1")) and not os.path.exists(paths.render_dir("r1"))
-  assert os.path.exists(paths.proxy_path("other"))                  # jamais les fichiers d'un autre
+  assert os.path.exists(paths.proxy_path("other"))                  # never another user's files

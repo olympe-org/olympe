@@ -1,16 +1,15 @@
 import asyncio
 import html
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import psycopg
 import resend
-from jose import jwt
 from psycopg.rows import dict_row
 
-from ..config import API_URL, APP_URL, DATABASE_URL, JWT_SECRET, RESEND_API_KEY, RESEND_FROM
+from .. import deeplinks
+from ..config import APP_URL, DATABASE_URL, RESEND_API_KEY, RESEND_FROM
 
-_DL_TOKEN_HOURS = 48
 _TMPL_DIR = os.path.join(os.path.dirname(__file__), "templates")
 
 
@@ -20,39 +19,6 @@ def _load_template(name: str, **kwargs) -> str:
   for key, value in kwargs.items():
     out = out.replace(f"{{{{{key}}}}}", html.escape(str(value)))
   return out
-
-
-def create_download_token(job_id: str) -> str:
-  expire = datetime.now(timezone.utc) + timedelta(hours=_DL_TOKEN_HOURS)
-  return jwt.encode(
-    {"job_id": job_id, "exp": expire, "type": "dl"},
-    JWT_SECRET,
-    algorithm="HS256",
-  )
-
-
-def build_share_link(job_id: str) -> tuple[str, datetime]:
-  """Génère un lien de partage/lecture pour ce job (valable _DL_TOKEN_HOURS).
-
-  Utilisé à la fois par l'email "vidéo prête" et par l'endpoint de partage —
-  même mécanisme, même durée, pour que les deux restent cohérents.
-  """
-  expire = datetime.now(timezone.utc) + timedelta(hours=_DL_TOKEN_HOURS)
-  token = create_download_token(job_id)
-  # Pointe sur vexia.studio (page produit), pas directement sur l'API :
-  # la page se charge elle-même d'appeler orphee.olympe.center avec ce token.
-  url = f"{APP_URL}/jobs/{job_id}/download?token={token}"
-  return url, expire
-
-
-def verify_download_token(token: str) -> str | None:
-  try:
-    payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
-    if payload.get("type") != "dl":
-      return None
-    return payload.get("job_id")
-  except Exception:
-    return None
 
 
 async def _get_user_email(user_id: str) -> str | None:
@@ -101,11 +67,10 @@ async def send_video_ready(
   if not email:
     return
 
-  download_url, _ = build_share_link(job_id)
   html = _load_template("video_ready.html",
     job_title=job_title,
     duration=_fmt_duration(duration),
-    download_url=download_url,
+    video_url=deeplinks.video_url(job_id),
     app_url=APP_URL,
     job_id=job_id,
     file_size=_fmt_size(file_size),
@@ -190,6 +155,11 @@ async def send_video_cancelled(user_id: str, job_id: str, job_title: str) -> Non
 # ci-dessus (video_ready.html etc.) — même mécanisme (Resend, _get_user_email),
 # juste pas encore la même déco.
 
+def _analysis_link(project_id: str | None) -> str:
+  """End of an analysis: resume the project at the selection step; without a project, the home page."""
+  return deeplinks.studio_url(project_id, "selection") if project_id else deeplinks.home_url()
+
+
 def _clipper_wrap(title: str, body_html: str) -> str:
   return f"""<!doctype html>
 <html lang="fr"><head><meta charset="utf-8" /></head>
@@ -200,7 +170,8 @@ def _clipper_wrap(title: str, body_html: str) -> str:
 </body></html>"""
 
 
-async def send_clipper_moments_ready(user_id: str, source_id: str, source_title: str, moments: list[dict]) -> None:
+async def send_clipper_moments_ready(user_id: str, source_id: str, source_title: str, moments: list[dict],
+                                     project_id: str | None = None) -> None:
   if not RESEND_API_KEY:
     return
   email_addr = await _get_user_email(user_id)
@@ -216,7 +187,7 @@ async def send_clipper_moments_ready(user_id: str, source_id: str, source_title:
   )
   body = f"""<p>{len(moments)} moment(s) détecté(s) dans « {html.escape(source_title or '')} ».</p>
   <ul>{items}</ul>
-  <p>Rends-toi sur l'app pour choisir ceux à monter en shorts.</p>"""
+  <p><a href="{html.escape(_analysis_link(project_id))}" style="color:#8ab4ff;">Choisir ceux à monter en shorts</a></p>"""
 
   resend.api_key = RESEND_API_KEY
   await asyncio.to_thread(
@@ -230,7 +201,8 @@ async def send_clipper_moments_ready(user_id: str, source_id: str, source_title:
   )
 
 
-async def send_clipper_analysis_failed(user_id: str, source_id: str, source_title: str, error: str) -> None:
+async def send_clipper_analysis_failed(user_id: str, source_id: str, source_title: str, error: str,
+                                       project_id: str | None = None) -> None:
   if not RESEND_API_KEY:
     return
   email_addr = await _get_user_email(user_id)
@@ -238,7 +210,9 @@ async def send_clipper_analysis_failed(user_id: str, source_id: str, source_titl
     return
 
   error_display = (error[:200] + "…") if len(error) > 200 else error
-  body = f"<p>L'analyse de « {html.escape(source_title or source_id)} » a échoué :</p><p>{html.escape(error_display)}</p>"
+  body = (f"<p>L'analyse de « {html.escape(source_title or source_id)} » a échoué :</p><p>{html.escape(error_display)}</p>"
+          + (f'<p><a href="{html.escape(deeplinks.studio_url(project_id, "source"))}" style="color:#8ab4ff;">Reprendre mon projet</a></p>'
+             if project_id else ""))
 
   resend.api_key = RESEND_API_KEY
   await asyncio.to_thread(
@@ -337,25 +311,22 @@ async def send_gemini_quota_alert() -> None:
 
 # ── Montage : un seul mail par lot de rendus ────────────────────────────────
 
-def build_montage_file_link(render_id: str) -> tuple[str, datetime]:
-  """Lien direct (lecture/téléchargement) vers la vidéo d'un rendu, valable
-  _DL_TOKEN_HOURS — même jeton signé que les liens de partage des jobs."""
-  expire = datetime.now(timezone.utc) + timedelta(hours=_DL_TOKEN_HOURS)
-  return f"{API_URL}/montage/videos/{render_id}/file?token={create_download_token(render_id)}", expire
+def montage_batch_email_html(batch_title: str, renders: list[dict], project_id: str | None = None) -> str:
+  """The body of the batch-done email (a pure, testable function).
 
-
-def montage_batch_email_html(batch_title: str, renders: list[dict]) -> str:
-  """Corps du mail de fin de lot (fonction pure, testable)."""
+  Each ready video links to "My videos"; with a project, a link reopens it at its last step."""
   done = [r for r in renders if r["status"] == "done"]
   failed = [r for r in renders if r["status"] != "done"]
   parts = [f"<p>{len(done)} vidéo(s) prête(s) sur {len(renders)}.</p>"]
   if done:
     items = "".join(
-      f'<li><a href="{html.escape(build_montage_file_link(str(r["id"]))[0])}" style="color:#8ab4ff;">'
+      f'<li><a href="{html.escape(deeplinks.video_url(str(r["id"])))}" style="color:#8ab4ff;">'
       f'{html.escape(r.get("title") or "Vidéo")}</a> — {_fmt_duration(int(float(r.get("duration_seconds") or 0)))}</li>'
       for r in done
     )
-    parts.append(f"<h3>Prêtes</h3><ul>{items}</ul><p>Liens valables {_DL_TOKEN_HOURS} h ; tes vidéos restent dans « Mes vidéos ».</p>")
+    parts.append(f"<h3>Prêtes</h3><ul>{items}</ul><p>Retrouve-les dans « Mes vidéos » : lecture, téléchargement, partage.</p>")
+  if project_id:
+    parts.append(f'<p><a href="{html.escape(deeplinks.studio_url(project_id, "done"))}" style="color:#8ab4ff;">Rouvrir mon projet</a></p>')
   if failed:
     items = "".join(
       f"<li><strong>{html.escape(r.get('title') or 'Rendu')}</strong> — "
@@ -367,7 +338,7 @@ def montage_batch_email_html(batch_title: str, renders: list[dict]) -> str:
   return _clipper_wrap(f"Tes vidéos « {batch_title} »", "".join(parts))
 
 
-async def send_montage_batch_report(user_id: str, batch_title: str, renders: list[dict]) -> None:
+async def send_montage_batch_report(user_id: str, batch_title: str, renders: list[dict], project_id: str | None = None) -> None:
   if not RESEND_API_KEY:
     return
   email_addr = await _get_user_email(user_id)
@@ -381,7 +352,7 @@ async def send_montage_batch_report(user_id: str, batch_title: str, renders: lis
       "from": RESEND_FROM,
       "to": [email_addr],
       "subject": f"🎬 {done}/{len(renders)} vidéo(s) prête(s) — {batch_title}",
-      "html": montage_batch_email_html(batch_title, renders),
+      "html": montage_batch_email_html(batch_title, renders, project_id),
     },
   )
 
@@ -395,15 +366,16 @@ def _fmt_date_fr(value: datetime) -> str:
 def render_expiry_notice_email_html(renders: list[dict]) -> str:
   """Corps du mail « vidéos bientôt retirées du serveur » (fonction pure)."""
   items = "".join(
-    f"<li><strong>{html.escape(r.get('title') or 'Vidéo')}</strong> — "
+    f"<li><a href=\"{html.escape(deeplinks.video_url(str(r['id'])))}\" style=\"color:#8ab4ff;\">"
+    f"<strong>{html.escape(r.get('title') or 'Vidéo')}</strong></a> — "
     f"retirée du serveur le {_fmt_date_fr(r['expires_at'])}</li>"
     for r in renders
   )
   body = (
     f"<p>{'Cette vidéo sera retirée' if len(renders) == 1 else 'Ces vidéos seront retirées'} du serveur dans quelques jours :</p>"
     f"<ul>{items}</ul>"
-    "<p>Télécharge-les d'ici là si tu veux les garder. Elles restent dans « Mes vidéos » avec leur scène, "
-    "et tu peux les <strong>régénérer à tout moment</strong> depuis l'app.</p>"
+    "<p>Télécharge-les d'ici là, ou <strong>épingle-les</strong> pour qu'elles ne soient jamais retirées. Elles restent "
+    "dans « Mes vidéos » avec leur scène, et tu peux les <strong>régénérer à tout moment</strong> depuis l'app.</p>"
   )
   return _clipper_wrap("Tes vidéos vont être retirées du serveur", body)
 
@@ -430,7 +402,8 @@ def render_eviction_email_html(count: int) -> str:
   body = (
     f"<p>{count} ancienne(s) vidéo(s) {'a été retirée' if count == 1 else 'ont été retirées'} du serveur pour faire de la place, "
     "<strong>régénérable(s) à tout moment</strong>.</p>"
-    "<p>Elles restent dans « Mes vidéos » avec leur scène : un clic sur « Régénérer » relance le rendu.</p>"
+    f'<p><a href="{html.escape(deeplinks.my_videos_url())}" style="color:#8ab4ff;">Elles restent dans « Mes vidéos »</a> '
+    "avec leur scène : un clic sur « Régénérer » relance le rendu.</p>"
   )
   return _clipper_wrap("Anciennes vidéos retirées du serveur", body)
 

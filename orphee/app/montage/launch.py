@@ -74,16 +74,17 @@ async def _remember_crops(user_id: str, validated: ValidatedScene) -> None:
 
 async def enqueue_render(user: dict, validated: ValidatedScene, batch_id: str, moment_id: Optional[str] = None,
                          lineage_id: Optional[str] = None, previous_render_id: Optional[str] = None,
-                         existing_scene_id: Optional[str] = None) -> dict:
+                         existing_scene_id: Optional[str] = None, project_id: Optional[str] = None) -> dict:
   """Nouvelle ligne de rendu + tâche. `existing_scene_id` : relance à
   l'identique (pas de nouvelle version) ; sinon nouvelle version de scène,
-  dans la lignée `lineage_id` si fournie (scène modifiée puis relancée)."""
+  dans la lignée `lineage_id` si fournie (scène modifiée puis relancée).
+  `project_id`: the project the render starts from (already checked by the caller)."""
   user_id = str(user["id"])
   scene_id = existing_scene_id or str(
     (await montage_store.create_scene(user_id, validated.scene.model_dump(mode="json"), lineage_id))["id"]
   )
   language = validated.scene.subtitles[0].language if validated.scene.subtitles else None
-  render = await montage_store.create_render(user_id, batch_id, scene_id, moment_id, language, previous_render_id)
+  render = await montage_store.create_render(user_id, batch_id, scene_id, moment_id, language, previous_render_id, project_id)
   await enqueue_task_for(user_id, str(render["id"]))
   await _remember_crops(user_id, validated)
   return render
