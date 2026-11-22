@@ -11,7 +11,10 @@ log_setup.install("api")  # avant tout print() — voir log_setup.py (brief phas
 
 from . import clipper_store, job_store
 from .config import DATABASE_URL
-from .routers import admin, admin_clipper, admin_settings, admin_storage, auth, clipper, montage, montage_renders, tracking, video, youtube
+from .routers import (
+  admin, admin_clipper, admin_settings, admin_storage, auth, clipper, credit_costs, montage, montage_renders, projects, publication, shared, tracking,
+  user_settings, video, videos, youtube,
+)
 from .task_events import bus as task_event_bus
 
 # Orphée — API de génération automatique de vidéos musicales
@@ -68,6 +71,12 @@ app.include_router(admin_storage.router, prefix="/admin/storage", tags=["admin",
 app.include_router(video.router, prefix="/jobs",  tags=["jobs"])
 app.include_router(youtube.router, prefix="/youtube", tags=["youtube"])
 app.include_router(clipper.router, prefix="/clipper", tags=["clipper"])
+app.include_router(publication.router, prefix="/clipper", tags=["clipper"])
+app.include_router(credit_costs.router, prefix="/clipper", tags=["clipper"])
 app.include_router(montage.router, prefix="/montage", tags=["montage"])
 app.include_router(montage_renders.router, prefix="/montage", tags=["montage"])
 app.include_router(tracking.router, prefix="/tracking", tags=["tracking"])
+app.include_router(projects.router, prefix="/projects", tags=["projects"])
+app.include_router(videos.router, prefix="/videos", tags=["videos"])
+app.include_router(shared.router, prefix="/shared", tags=["shared"])
+app.include_router(user_settings.router, prefix="/me", tags=["me"])

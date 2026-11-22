@@ -8,13 +8,13 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from .. import admin_settings
+from .. import admin_settings, credit_costs
 from ..config import (
   BUDGET_DAILY_CAP_USD, BUDGET_MONTHLY_CAP_USD, CLIPPER_CHUNK_CONCURRENCY, CLIPPER_CHUNK_OVERLAP_SECONDS,
   CLIPPER_CHUNK_SECONDS, GEMINI_INPUT_PRICE_PER_M_PROMO, GEMINI_MODEL, GEMINI_OUTPUT_PRICE_PER_M_PROMO,
   GEMINI_THINKING_LEVEL, GEMINI_TRANSLATE_INPUT_PRICE_PER_M, GEMINI_TRANSLATE_MODEL,
   GEMINI_TRANSLATE_OUTPUT_PRICE_PER_M, GEMINI_VERIFY_INPUT_PRICE_PER_M, GEMINI_VERIFY_MODEL, GEMINI_VERIFY_OUTPUT_PRICE_PER_M,
-  WHISPER_PRICE_PER_MINUTE,
+  WHISPER_PRICE_PER_MINUTE, YOUTUBE_SEARCH_CACHE_TTL_HOURS, YOUTUBE_SEARCH_USER_LIMIT_PER_HOUR,
 )
 from ..montage.limits import ADMIN_SETTING_FIELDS, SceneLimits, admin_setting_key
 from ..storage.settings import SETTINGS as STORAGE_SETTINGS
@@ -96,6 +96,13 @@ _REGISTRY: dict[str, tuple[Any, Any, bool]] = {
     admin_setting_key(field): (_positive_number, getattr(_MONTAGE_DEFAULT_LIMITS, field), True)
     for field in ADMIN_SETTING_FIELDS
   },
+  # YouTube search (youtube_search.py): cache lifetime, and real searches per hour and user.
+  "youtube_search_cache_ttl_hours":     (_positive_number, YOUTUBE_SEARCH_CACHE_TTL_HOURS, True),
+  "youtube_search_user_limit_per_hour": (_non_negative_number, YOUTUBE_SEARCH_USER_LIMIT_PER_HOUR, True),
+  # Credit costs (credit_costs.py), read by `GET /clipper/costs`. NOT wired: consumption does not read them
+  # (1 credit per successful analysis, everything else free) and the grid is not decided yet, so they are
+  # read-only while they have no effect, to never show a cost that would not be debited.
+  **{credit_costs.setting_key(action): (_non_negative_number, default, False) for action, default in credit_costs.defaults().items()},
   "clipper_default_monthly_quota":      (_non_negative_number, 0, True),
   # Stockage : rétention, seuils disque, quotas, coefficients d'estimation
   # (storage/settings.py, orphee/docs/storage.md).

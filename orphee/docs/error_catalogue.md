@@ -74,3 +74,26 @@ quels à l'utilisateur, qui ne voit que le message FR du tableau ci-dessus.
 `/admin/clipper/billing-status` expose en plus : l'état du disjoncteur de
 facturation, la dépense réelle du jour/du mois vs. les plafonds configurés,
 et l'état du disjoncteur Pi.
+
+## Projets, Mes vidéos, partage, recherche YouTube, textes de publication (2026-11-22)
+
+Voir `orphee/docs/projects.md`. Mêmes `{code, message, action?}` ; `PROJECT_INVALID` et
+`PUBLICATION_INVALID` ajoutent `errors: [{path, message}]`, `PROJECT_CONFIRMATION_REQUIRED`
+ajoute `impacts` et `kept`, `SEARCH_*` ajoutent `retry_after_seconds`.
+
+| Code | HTTP | Message utilisateur (FR) | Action proposée | Déclencheur |
+|---|---|---|---|---|
+| `PROJECT_NOT_FOUND` | 404 | Projet / Source / Sélection introuvable. | — | Identifiant inconnu ou d'un autre compte (admin compris). |
+| `PROJECT_INVALID` | 422 | Le contenu envoyé est invalide. | Corrige les champs indiqués puis renvoie la requête. | État d'étape, scène en cours, passages, plage d'analyse, nom vide, changement de type sans sens (`type`). |
+| `PROJECT_ARCHIVED` | 409 | Ce projet est archivé. | Restaure-le (`POST /projects/{id}/restore`) pour le modifier. | Modification d'un projet archivé, ou lancement rattaché à lui. |
+| `PROJECT_LIMIT_REACHED` | 409 | Limite atteinte (projets, sources ou sélections). | Archive ou termine d'anciens projets / Retire une source / Retire une sélection. | `PROJECT_MAX_PER_USER`, `PROJECT_MAX_SOURCES`, `PROJECT_MAX_SELECTIONS`. |
+| `PROJECT_REVISION_CONFLICT` | 409 | Ce projet a été modifié ailleurs depuis ta dernière sauvegarde. | Recharge le projet (`GET /projects/{id}`) puis refais ta modification. | `revision` envoyée ≠ révision courante. Corps : `revision`. |
+| `PROJECT_CONFIRMATION_REQUIRED` | 409 | Texte prêt à afficher, ex. « Changer de vidéo va retirer tes 3 passages. Ton style de montage est conservé. Continuer ? » | Demande confirmation à l'utilisateur, puis renvoie la requête avec `?confirm=true`. | Changer ou retirer une source qui a des passages ou une analyse, ou changer la plage d'une source déjà analysée, sans `?confirm=true`. L'aperçu sans erreur est `?confirm=false`. |
+| `VIDEO_NOT_FOUND` | 404 | Vidéo introuvable. | — | Identifiant inconnu ou d'un autre compte. |
+| `VIDEO_NOT_READY` | 409 | Le fichier de cette vidéo n'est plus sur le serveur. | Régénère la vidéo (`POST /videos/{id}/regenerate`). | Épingle, partage ou lecture d'une vidéo expirée, évincée ou supprimée. |
+| `PIN_LIMIT_REACHED` | 409 | Tu as déjà N vidéos épinglées (maximum M). | Désépingle une vidéo pour en épingler une autre. | Réglage admin `storage_max_pinned_videos`. Corps : `limit`, `used`. |
+| `SHARE_LINK_INVALID` | 404 | Ce lien de partage n'est plus valable (expiré ou révoqué). | Demande un nouveau lien à son auteur. | `/shared/{token}` : jeton inconnu, expiré ou révoqué. |
+| `SHARE_VIDEO_UNAVAILABLE` | 410 | Cette vidéo n'est plus disponible. | Demande à son auteur de la régénérer. | Lien valable mais fichier expiré, évincé ou supprimé. Corps : `status`, `title`. |
+| `SEARCH_LIMIT_REACHED` | 429 | Tu as lancé N recherches cette heure-ci. | Réessaie dans N min, ou colle directement le lien de la vidéo. | Réglage admin `youtube_search_user_limit_per_hour` (0 = illimité, admins exemptés) ; seules les recherches réelles comptent, pas le cache. Corps : `retry_after_seconds` (+ en-tête `Retry-After`). |
+| `SEARCH_UNAVAILABLE` | 503 | La recherche YouTube est momentanément indisponible. | Réessaie dans quelques minutes, ou colle directement le lien de la vidéo. | Pi/proxy injoignable (disjoncteur ouvert ou échec de connexion récent), délai dépassé, ou yt-dlp en échec, sans entrée de cache utilisable (avec une entrée périmée, elle est servie avec `stale: true`). Corps : `retry_after_seconds`. |
+| `PUBLICATION_INVALID` | 422 | Le texte de publication est invalide. | Corrige les champs indiqués puis renvoie la modification. | Titre vide ou > 100 caractères, hashtag avec espace ou > 100 caractères, plus de 8 hashtags, texte complet (description + hashtags + crédits) > 2 200 caractères. |

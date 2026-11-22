@@ -15,8 +15,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
+from .. import config
+from .. import credit_costs, user_settings
 from ..auth import require_auth
-from ..config import MONTAGE_PREVIEW_CONCURRENCY
 from ..montage import constants
 from ..montage.errors import SceneValidationError
 from ..montage.fonts import FONTS, font_family
@@ -28,33 +29,36 @@ from ..montage.renderer import render_frame
 from ..montage.timing import total_duration
 from ..montage.presets import get_preset, load_presets
 from ..montage.validation import parse_scene
+from ..projects import constants as project_constants
+from ..http_errors import http_error
 from ..services.clipper_errors import ClipperError
+from ..storage import quota
+from ..storage.settings import load_policy
+from ..videos import store as videos_store
+from ..videos.constants import DEFAULT_SHARE_DURATION, SHARE_DURATIONS
 
 router = APIRouter()
 
 PREVIEW_MEDIA_TYPE = "image/png"
-_preview_slots = asyncio.Semaphore(MONTAGE_PREVIEW_CONCURRENCY)
+_preview_slots = asyncio.Semaphore(config.MONTAGE_PREVIEW_CONCURRENCY)
 
 FONT_MEDIA_TYPE = "font/ttf"
 
-_HTTP_STATUS_FOR_CODE = {
-  "SCENE_INVALID": 422,
-  "RENDERS_DISABLED": 503,
-  "RENDER_LIMIT_REACHED": 429,
-  "SOURCE_UNAVAILABLE": 422,
-  "PROVIDER_BILLING_EXHAUSTED": 503,
-  "BUDGET_CAP_REACHED": 503,
-}
-
-
 def raise_montage_error(err: ClipperError) -> None:
-  raise HTTPException(status_code=_HTTP_STATUS_FOR_CODE.get(err.code, 500), detail=err.to_dict())
+  raise http_error(err)
 
 
 @router.get("/config")
-async def get_montage_config(_user: dict = Depends(require_auth)):
-  """Tout ce qu'il faut au front pour construire et prévisualiser une scène."""
+async def get_montage_config(user: dict = Depends(require_auth)):
+  """Everything the front needs to build, preview and VALIDATE UPSTREAM a scene or a project: formats,
+  limits, fonts, subtitle modes, presets, project limits, sharing, and — specific to the caller — their
+  space, pinned videos, default watermark and the credit cost of an analysis.
+
+  Exact shape and example: orphee/docs/montage_scene_v1.md ("GET /montage/config")."""
   limits = await load_limits()
+  policy = await load_policy()
+  user_id = str(user["id"])
+  quota_bytes = quota.effective_quota_bytes(user, policy)
   return {
     "scene_version": constants.SCENE_VERSION,
     "canvas_formats": [{"width": w, "height": h} for w, h in limits.canvas_formats],
@@ -74,6 +78,52 @@ async def get_montage_config(_user: dict = Depends(require_auth)):
     "fonts": [
       {"key": key, "family": font_family(key)[0], "url": f"/montage/fonts/{key}"} for key in FONTS
     ],
+    "user_settings": await user_settings.get_settings_or_defaults(user),  # the caller's default watermark and theme
+    "scene_options": {
+      "video_margin": {"max_px": constants.MAX_VIDEO_MARGIN_PX, "requires_background": "color"},
+      "transition": {"max_seconds": constants.MAX_TRANSITION_SECONDS, "default_seconds": constants.DEFAULT_FADE_SECONDS},
+      "watermark": {
+        "position": "bottom-left", "font": constants.WATERMARK_FONT, "size": constants.WATERMARK_SIZE,
+        "margin_x": constants.WATERMARK_MARGIN_X, "margin_bottom": constants.WATERMARK_MARGIN_BOTTOM,
+        "max_width": constants.WATERMARK_MAX_WIDTH, "max_length": constants.MAX_WATERMARK_LENGTH,
+        "default_opacity_pct": constants.WATERMARK_DEFAULT_OPACITY_PCT,
+      },
+      "rank_marker": {"max_length": constants.MAX_RANK_MARKER_LENGTH, "default": "{place}" + constants.DEFAULT_RANK_MARKER_SUFFIX},
+    },
+    "subtitle_modes": list(constants.SUBTITLE_MODES),
+    "max_subtitle_tracks": constants.MAX_SUBTITLE_TRACKS,
+    "presets": [
+      {"id": p.id, "name": p.name, "description": p.description, "category": p.category} for p in load_presets()
+    ],
+    "projects": {
+      "types": list(project_constants.TYPES),
+      "steps": list(project_constants.STEPS),
+      "state_schema_version": project_constants.STATE_SCHEMA_VERSION,
+      "limits": {
+        "max_projects": config.PROJECT_MAX_PER_USER,
+        "max_sources": config.PROJECT_MAX_SOURCES,
+        "max_selections": config.PROJECT_MAX_SELECTIONS,
+        "max_segments_per_selection": config.PROJECT_MAX_SEGMENTS,
+        "max_title_length": config.PROJECT_TITLE_MAX_LENGTH,
+        "max_state_bytes": config.PROJECT_STATE_MAX_BYTES,
+        "max_scene_bytes": config.PROJECT_SCENE_MAX_BYTES,
+      },
+    },
+    "analysis": {"credits_per_analysis": await credit_costs.cost_of("analysis"), "max_range_seconds": config.CLIPPER_MAX_ANALYSIS_SECONDS},
+    "videos": {
+      "retention_days": policy.render_ttl_days,
+      "media_url_ttl_hours": policy.media_url_ttl_hours,
+      "share": {"durations": list(SHARE_DURATIONS), "default": DEFAULT_SHARE_DURATION, "url_pattern": f"{config.APP_URL.rstrip('/')}/v/{{token}}"},
+    },
+    # The caller's own numbers: enough to grey out a button before an error comes back.
+    "user": {
+      "storage_used_bytes": await quota.used_bytes(user_id),
+      "storage_quota_bytes": quota_bytes or None,
+      "pinned_count": await videos_store.count_pinned(user_id),
+      "pinned_max": policy.max_pinned_videos,
+      "daily_render_limit": quota.effective_daily_limit(user, policy) or None,
+      "renders_today": await quota.renders_today(user_id),
+    },
   }
 
 

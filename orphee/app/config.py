@@ -20,6 +20,7 @@ JWT_EXPIRE_HOURS = int(os.getenv("JWT_EXPIRE_HOURS", "72"))
 
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
 RESEND_FROM    = os.getenv("RESEND_FROM", "notifications@vexia.studio")
+# Base URL of the FRONT: deep links in emails and notifications, and the share link `{APP_URL}/v/{token}`.
 APP_URL        = os.getenv("APP_URL", "https://vexia.studio")
 API_URL        = os.getenv("API_URL", "https://orphee.olympe.center")
 
@@ -361,3 +362,41 @@ STORAGE_USER_QUOTA_GB               = float(os.getenv("STORAGE_USER_QUOTA_GB", "
 STORAGE_EVICTION_MIN_AGE_HOURS      = float(os.getenv("STORAGE_EVICTION_MIN_AGE_HOURS", "24"))   # jamais évincer un rendu plus récent
 # Limite d'usage : rendus par jour et par utilisateur, 0 = illimité.
 RENDER_DAILY_LIMIT                  = int(os.getenv("RENDER_DAILY_LIMIT", "0"))
+# ── Pins, projects, tracking, YouTube search, credits (orphee/docs/projects.md) ──
+
+def _env(name: str, default, cast=int):
+  """An environment variable cast to `cast`; one left EMPTY in .env takes its default."""
+  return cast(os.getenv(name) or default)
+
+
+# Pinned videos never expire and are never evicted, but still count toward the quota.
+# Maximum per user; 0 disables pinning. The admin can change it.
+STORAGE_MAX_PINNED_VIDEOS = _env("STORAGE_MAX_PINNED_VIDEOS", 10)
+
+# Projects: limits checked by the server and exposed to the front by GET /montage/config.
+PROJECT_MAX_PER_USER = _env("PROJECT_MAX_PER_USER", 500)  # non-archived projects
+PROJECT_MAX_SOURCES = _env("PROJECT_MAX_SOURCES", 20)  # active sources per project
+PROJECT_MAX_SELECTIONS = _env("PROJECT_MAX_SELECTIONS", 100)  # active selections per project
+PROJECT_MAX_SEGMENTS = _env("PROJECT_MAX_SEGMENTS", 20)  # passages per selection
+PROJECT_STATE_MAX_BYTES = _env("PROJECT_STATE_MAX_BYTES", 64 * 1024)  # one step state
+PROJECT_SCENE_MAX_BYTES = _env("PROJECT_SCENE_MAX_BYTES", 512 * 1024)  # one scene draft
+PROJECT_TITLE_MAX_LENGTH = _env("PROJECT_TITLE_MAX_LENGTH", 100)
+
+# Tracking: "my tasks" shows the active ones plus those finished less than N hours ago.
+TRACKING_RECENT_HOURS = _env("TRACKING_RECENT_HOURS", 24, float)
+TRACKING_ACTIVE_MAX_ITEMS = _env("TRACKING_ACTIVE_MAX_ITEMS", 50)
+# Time-left estimate: the median duration of the latest TRACKING_ETA_SAMPLE successful tasks of the same
+# kind (re-read at most every TRACKING_ETA_CACHE_SECONDS); with no history, the kind's default duration.
+TRACKING_ETA_SAMPLE = _env("TRACKING_ETA_SAMPLE", 20)
+TRACKING_ETA_CACHE_SECONDS = _env("TRACKING_ETA_CACHE_SECONDS", 60, float)
+
+# YouTube search (yt-dlp ytsearch through the Pi's proxy).
+YOUTUBE_SEARCH_CACHE_TTL_HOURS = _env("YOUTUBE_SEARCH_CACHE_TTL_HOURS", 24, float)  # admin setting youtube_search_cache_ttl_hours
+YOUTUBE_SEARCH_USER_LIMIT_PER_HOUR = _env("YOUTUBE_SEARCH_USER_LIMIT_PER_HOUR", 30)  # real searches per user and hour; 0 = unlimited
+YOUTUBE_SEARCH_PAGE_SIZE = _env("YOUTUBE_SEARCH_PAGE_SIZE", 10)
+YOUTUBE_SEARCH_MAX_RESULTS = _env("YOUTUBE_SEARCH_MAX_RESULTS", 50)  # per query, "see more" included
+YOUTUBE_SEARCH_COOLDOWN_SECONDS = _env("YOUTUBE_SEARCH_COOLDOWN_SECONDS", 30, float)  # pause after a failed Pi connection
+YOUTUBE_SEARCH_TIMEOUT_SECONDS = _env("YOUTUBE_SEARCH_TIMEOUT_SECONDS", 30, float)  # longest a yt-dlp call may take
+
+# Credits: what the front shows as the cost of an AI analysis (consumption is 1 per successful analysis, see clipper_store).
+CLIPPER_ANALYSIS_CREDIT_COST = _env("CLIPPER_ANALYSIS_CREDIT_COST", 1)

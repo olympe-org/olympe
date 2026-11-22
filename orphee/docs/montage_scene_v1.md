@@ -11,7 +11,7 @@ moteur `planner.py` → `filtergraph.py`, rendu `render_job.py`), routes
 
 Sommaire : [Conventions](#conventions) · [Schéma](#schéma-commenté) ·
 [Canevas](#formats-de-canevas) · [Limites](#limites) · [Variables](#variables) ·
-[Presets](#presets) · [Aperçu fidèle](#aperçu-du-front--règles-de-fidélité) ·
+[Options de scène](#options-de-scène) · [Presets](#presets) · [Aperçu fidèle](#aperçu-du-front--règles-de-fidélité) ·
 [Exemples](#exemples-complets) · [Endpoints](#endpoints) ·
 [Suivi unifié](#format-unique-de-suivi) · [Erreurs](#erreurs) ·
 [Endpoints supprimés](#anciens-endpoints-supprimés)
@@ -38,6 +38,9 @@ Tout objet refuse les champs inconnus (`"Champ inconnu."`).
   "canvas": { "width": 1080, "height": 1920, "fps": 30 },   // un format autorisé (voir plus bas)
   "background": { "type": "blur" },     // flou assombri du clip en cours
   // ou { "type": "color", "color": "0x000000" }
+  "video_margin": { "left": 0, "right": 0 },   // marge de la vidéo en px, fond couleur seulement (voir « Options de scène »)
+  "transition": { "enabled": false, "duration": 0.3 },   // fondu entre tous les clips
+  "watermark": { "enabled": false, "text": "", "color": "0xFFFFFF", "opacity_pct": 70 },   // toujours en bas à gauche
 
   "texts": [ /* TextElement : textes GLOBAUX, temps de la vidéo finale */ ],
   "subtitles": [ /* 0 ou 1 SubtitleTrack */ ],
@@ -282,7 +285,8 @@ traduction est mise en cache par (extrait, langue, modèle) : jamais refaite.
   "highlight_active": false,             // rang/titre actifs en couleur normale, les autres en inactive_color (opacité 0,6)
   "inactive_color": "0x888888",
   "visible_items": null,                 // null = MONTAGE_RANKED_LIST_VISIBLE_ITEMS (5)
-  "teaser_seconds": null                 // durée d'affichage du teaser, en fin de vidéo (obligatoire s'il y a un teaser)
+  "teaser_seconds": null,                // durée d'affichage du teaser, en fin de vidéo (obligatoire s'il y a un teaser)
+  "from_clips": false                    // true : items DÉDUITS des extraits (titre, sous-titre, repère de chaque clip)
 }
 ```
 
@@ -300,6 +304,17 @@ Comportement :
 Pour reproduire un Top « compte à rebours » : rang 1 en haut lié au DERNIER
 clip de la timeline (c'est ce que fait le preset `top`).
 
+**Classement déduit des extraits (`from_clips: true`).** Plus besoin d'écrire les
+items : chaque clip porte son `title`, son `subtitle` (facultatif) et son
+`rank_marker` (voir [Clip](#clip-timeline)), et `items` reste vide (sinon
+`422` à `components[i].items`). La liste est affichée du **1 en haut au dernier
+en bas** ; la vidéo joue **le dernier en premier et finit par le 1** (la
+timeline va de la dernière place à la 1re : le clip d'indice `i` est la place
+`n − i`). **Les places pas encore jouées montrent leur repère seul** ; le titre
+(et le sous-titre) apparaît quand son clip commence. Le repère par défaut est la
+place suivie d'un point (« 3. »). `{{rank}}` vaut alors le numéro de la place, sans
+le repère.
+
 ### Clip (timeline)
 
 ```jsonc
@@ -307,6 +322,9 @@ clip de la timeline (c'est ce que fait le preset `top`).
   "source": { "type": "moment", "moment_id": "<uuid>", "start": 1834.2, "end": 1871.6 },
   //  extrait du clipper : start/end en secondes de la VIDÉO SOURCE (pas de la plage analysée)
   //  ou { "type": "url", "url": "https://...", "start": 30, "end": 38 }   (montage classique)
+  "title": "Le saut raté",               // classement (`from_clips`) : titre de la place, facultatif
+  "subtitle": null,                      //   sous-titre, facultatif
+  "rank_marker": null,                   //   repère libre (emoji accepté, 16 car. max) ; null = « 3. » (place + point)
   "slots": [                             // 1 ou 2 couches, superposées dans l'ordre
     {
       "shape": "16:9",                   // 16:9 | 4:5 | 1:1 | 9:16 : ratio du recadrage
@@ -340,6 +358,57 @@ clip de la timeline (c'est ce que fait le preset `top`).
   (fondu enchaîné image + son). Interdit sur le premier clip, et doit être
   plus court que les deux clips qu'il relie. Durée totale = somme des clips −
   somme des fondus.
+
+## Options de scène
+
+Quatre réglages propres au nouveau front. Tous ont des valeurs par défaut
+neutres : une scène qui ne les cite pas rend comme avant.
+
+**Marge vidéo (`video_margin`)** — `left` et `right`, en **pixels du canevas**
+(0 à 540), à gauche et à droite **seulement**. Valide **uniquement avec un fond
+couleur** : avec le fond flou et une marge non nulle, `422 SCENE_INVALID` à
+`video_margin` (« La marge de la vidéo n'est possible qu'avec un fond de
+couleur… »). Chaque couche reste à au moins `left` px du bord gauche et `right`
+px du bord droit : si elle doit rétrécir, sa hauteur suit (**ratio de la forme
+conservé**) et elle reste **centrée dans sa zone `dest`** d'origine ; une couche
+qui dégage déjà les marges ne bouge pas, et une marge n'agrandit jamais. Les
+`dest` du JSON restent ceux de la scène sans marge (validés comme avant). Erreurs :
+marges ≥ largeur du canevas (`video_margin`), ou plus de place pour une couche
+(`timeline[i].slots[j].dest`).
+
+**Transition (`transition`)** — `enabled` + `duration` (secondes, `]0, 2]`, défaut
+0,3). Activée : fondu enchaîné entre **tous** les clips, comme un `transition_in`
+`fade` sur chacun à partir du 2e (la vidéo dure somme(clips) − (n−1) × durée). Un
+`transition_in` explicite d'un clip **prime** (`cut` désactive le fondu de ce clip).
+Fondu plus long que l'un des deux clips : `422` à `transition.duration`.
+
+**Filigrane (`watermark`)** — `enabled`, `text` (100 car. max, obligatoire s'il est
+activé : `422` à `watermark.text`), `color` (`0xRRGGBB`), `opacity_pct` (0 à 100, défaut
+70). **Toujours en bas à gauche, toute la vidéo, en Montserrat**, sans option de
+position ni de police. Valeurs fixes, en fraction du cadre (celles que le front
+applique à son aperçu 9:16 ; exposées dans `GET /montage/config` →
+`scene_options.watermark`) :
+
+| Grandeur | Valeur |
+|---|---|
+| taille de police | 1,875 % de la hauteur (36 px en 1920) |
+| distance au bord gauche | 3 % de la largeur |
+| distance au bord bas | 3 % de la hauteur (bas du texte) |
+| largeur maximale du texte | 60 % de la largeur |
+| contour | aucun |
+
+**Textes par extrait** — `title`, `subtitle` (facultatif), `rank_marker`
+(texte libre, emoji accepté, « 3. » par défaut), utilisés par le classement
+`from_clips` (voir [RankedList](#rankedlist-composant-ranked_list-le--top--générique)).
+`title` et `subtitle` acceptent les variables. Ces trois champs sont propres à
+**un** extrait : ils ne vont jamais dans un preset personnel (le gabarit de clip
+ne les contient pas), alors que `video_margin`, `transition`, `watermark` et le
+composant `from_clips` y sont conservés.
+
+**Fidélité à l'aperçu navigateur.** Toutes ces valeurs sont des fractions du
+cadre (ou des pixels du canevas pour la marge), jamais des valeurs propres au
+moteur : le front les applique à son cadre 9:16 avec **Montserrat** (`GET
+/montage/fonts/montserrat`) et obtient la même mise en page.
 
 ## Formats de canevas
 
@@ -1615,7 +1684,182 @@ Seuls les `transition_in` des clips 2 et 3 changent ; la vidéo dure 18 − 2 ×
 }
 ```
 
-### 7. Envoi groupé de 3 extraits sur 7
+### 7. Classement par extraits, marge, fondu et filigrane
+
+Fond couleur (obligatoire pour la marge), marges de 40 px, fondu de 0,4 s entre
+les clips, filigrane en bas à gauche, et un classement `from_clips` : les clips
+vont de la 3e place à la 1re ; le repère du dernier clip reste par défaut (« 1. »),
+les deux autres sont des emojis.
+
+<!-- scene-example -->
+```json
+{
+  "version": 1,
+  "canvas": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 30
+  },
+  "background": {
+    "type": "color",
+    "color": "0x101010"
+  },
+  "video_margin": {
+    "left": 40,
+    "right": 40
+  },
+  "transition": {
+    "enabled": true,
+    "duration": 0.4
+  },
+  "watermark": {
+    "enabled": true,
+    "text": "@ma_chaine",
+    "color": "0xFFFFFF",
+    "opacity_pct": 60
+  },
+  "texts": [],
+  "subtitles": [],
+  "components": [
+    {
+      "type": "ranked_list",
+      "id": "top",
+      "zone": {
+        "x": 0.055556,
+        "y": 0.180208,
+        "w": 0.944444,
+        "h": 0.319792
+      },
+      "items": [],
+      "from_clips": true,
+      "rank_column_width": 0.111111,
+      "title_align": "left",
+      "rank_style": {
+        "font": "montserrat",
+        "size": 0.033333,
+        "color": "0xFFFFFF",
+        "border": 0.003125,
+        "border_color": "0x000000",
+        "opacity": 1.0
+      },
+      "title_style": {
+        "font": "montserrat",
+        "size": 0.022917,
+        "color": "0xFFFFFF",
+        "border": 0.002604,
+        "border_color": "0x000000",
+        "opacity": 1.0
+      }
+    }
+  ],
+  "timeline": [
+    {
+      "source": {
+        "type": "url",
+        "url": "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+        "start": 10.0,
+        "end": 16.0
+      },
+      "title": "Le saut raté",
+      "subtitle": null,
+      "rank_marker": "🥉",
+      "slots": [
+        {
+          "shape": "16:9",
+          "dest": {
+            "x": 0.0,
+            "y": 0.5,
+            "w": 1.0,
+            "h": 0.316406
+          },
+          "crop": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 1.0,
+            "h": 1.0
+          }
+        }
+      ],
+      "texts": [],
+      "subtitles_enabled": false,
+      "transition_in": null,
+      "audio": {
+        "volume": 1.0
+      }
+    },
+    {
+      "source": {
+        "type": "url",
+        "url": "https://www.youtube.com/watch?v=bbbbbbbbbbb",
+        "start": 10.0,
+        "end": 16.0
+      },
+      "title": "La glissade",
+      "subtitle": "Version longue",
+      "rank_marker": "🥈",
+      "slots": [
+        {
+          "shape": "16:9",
+          "dest": {
+            "x": 0.0,
+            "y": 0.5,
+            "w": 1.0,
+            "h": 0.316406
+          },
+          "crop": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 1.0,
+            "h": 1.0
+          }
+        }
+      ],
+      "texts": [],
+      "subtitles_enabled": false,
+      "transition_in": null,
+      "audio": {
+        "volume": 1.0
+      }
+    },
+    {
+      "source": {
+        "type": "url",
+        "url": "https://www.youtube.com/watch?v=ccccccccccc",
+        "start": 10.0,
+        "end": 16.0
+      },
+      "title": "La chute finale",
+      "subtitle": null,
+      "rank_marker": null,
+      "slots": [
+        {
+          "shape": "16:9",
+          "dest": {
+            "x": 0.0,
+            "y": 0.5,
+            "w": 1.0,
+            "h": 0.316406
+          },
+          "crop": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 1.0,
+            "h": 1.0
+          }
+        }
+      ],
+      "texts": [],
+      "subtitles_enabled": false,
+      "transition_in": null,
+      "audio": {
+        "volume": 1.0
+      }
+    }
+  ]
+}
+```
+
+### 8. Envoi groupé de 3 extraits sur 7
 
 L'analyse a détecté 7 contenus ; l'utilisateur en choisit 3, chacun avec sa scène
 (ici le preset `clipper_video` pour deux, `clipper_cam_game` pour le troisième).
@@ -1652,7 +1896,7 @@ existantes : `/admin/clipper/...`).
 
 | Méthode | Route | Rôle |
 |---|---|---|
-| GET | `/montage/config` | formats, fps, limites effectives, formes, animations (durées par défaut), variables, polices |
+| GET | `/montage/config` | formats, fps, limites effectives, formes, animations (durées par défaut), variables, polices, `scene_options` (marge, transition, filigrane, repère) |
 | GET | `/montage/fonts/{key}` | fichier de police (**public**, sans JWT) |
 | GET | `/montage/presets` · `/montage/presets/{id}` | presets du dépôt |
 | POST | `/montage/validate` | corps = scène ; `200 {"valid": true}` ou `422 SCENE_INVALID` |
@@ -1788,9 +2032,26 @@ source de `POST /clipper/sources`), `render` (id de rendu).
   "message": "Rendu de la vidéo...",
   "error": null,
   "updated_at": "2026-11-19T10:03:40Z",
+  "step": "Montage et classement",
+  "queue": null,
+  "eta_seconds": 45,
   "data": { …vue complète : rendu, source clipper (contenus détectés…) ou job… }
 }
 ```
+
+Trois champs sont prêts à afficher (à utiliser tels quels, sans les reconstruire) :
+
+| Champ | Contenu |
+|---|---|
+| `step` | libellé court en français de ce que fait la tâche (toujours présent) : « Repérage des meilleurs moments », « Montage et classement », « En attente, 2e dans la file », « Analyse terminée »… |
+| `queue` | `{ "position": 2, "label": "En attente, 2e dans la file" }` tant que la tâche attend dans la file, sinon `null` (`position` peut être `null` pour un ancien enregistrement sans tâche de file) |
+| `eta_seconds` | secondes restantes estimées, **arrondies au-dessus** (par 5 s sous 1 min, 10 s sous 5 min, 30 s au-delà), `null` pour une tâche terminée. C'est une estimation : la durée médiane des dernières tâches réussies du même type, jamais une promesse |
+
+Libellés d'une analyse, dans l'ordre : « Téléchargement de la vidéo », « Préparation de
+l'audio », « Repérage des meilleurs moments », « Transcription de l'audio », « Ajustement
+des passages », « Création des miniatures », « Préparation de l'aperçu », « Vérification des
+moments ». `status`, `phase` et `error` restent les codes techniques ; `step` est le texte
+destiné à l'utilisateur.
 
 | `status` commun | download (`phase`) | analysis (`phase`) | render (`phase`) |
 |---|---|---|---|

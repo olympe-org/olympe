@@ -1,6 +1,5 @@
-"""routers/montage.py — config, presets, polices, validation. Chaque
-endpoint a un test de visibilité : aucun coût ni token, quel que soit le
-statut admin de l'appelant."""
+"""routers/montage.py: config, presets, fonts, validation. Each endpoint has a visibility test:
+no cost or token, whatever the caller's admin status."""
 import json
 
 import pytest
@@ -28,7 +27,22 @@ def _assert_no_cost_or_tokens(payload) -> None:
 def client(request, monkeypatch):
   async def fake_limits():
     return SceneLimits()
+
+  async def value(*args, **kwargs):
+    return 150 * 1024 * 1024
+
+  async def zero(*args, **kwargs):
+    return 2
+
+  async def pinned(*args, **kwargs):
+    return 3
+  async def effective(key, fallback, as_of=None):          # admin settings: never the real database
+    return fallback
   monkeypatch.setattr("app.routers.montage.load_limits", fake_limits)
+  monkeypatch.setattr("app.credit_costs.admin_settings.get_effective", effective)
+  monkeypatch.setattr("app.routers.montage.quota.used_bytes", value)
+  monkeypatch.setattr("app.routers.montage.quota.renders_today", zero)
+  monkeypatch.setattr("app.routers.montage.videos_store.count_pinned", pinned)
   app.dependency_overrides[require_auth] = lambda: request.param
   yield TestClient(app)
   app.dependency_overrides.clear()
@@ -40,6 +54,22 @@ def test_config_lists_formats_fonts_and_limits(client):
   assert any(f["key"] == "montserrat" and f["url"] == "/montage/fonts/montserrat" for f in body["fonts"])
   assert body["variables"] == ["title", "channel", "rank", "index", "source_url"]
   _assert_no_cost_or_tokens(body)
+
+
+def test_config_carries_what_the_front_validates_upstream(client):
+  body = client.get("/montage/config").json()
+  assert body["subtitle_modes"] == ["karaoke_fill", "word_reveal", "active_word", "plain"]
+  assert any(p["id"] == "top" for p in body["presets"])
+  assert all(set(p) == {"id", "name", "description", "category"} for p in body["presets"])        # summaries: the detail is /montage/presets/{id}
+  assert body["projects"]["types"] == ["download", "montage", "clips_ai"]
+  assert body["projects"]["steps"] == ["source", "selection", "montage", "launch", "done"]
+  assert body["projects"]["limits"]["max_sources"] == 20 and body["projects"]["limits"]["max_selections"] == 100
+  assert body["analysis"]["credits_per_analysis"] == 1
+  assert body["videos"]["share"] == {"durations": ["24h", "48h", "7d", "until_file_expires"], "default": "48h",
+                                     "url_pattern": "https://vexia.studio/v/{token}"}
+  assert body["user"]["pinned_count"] == 3 and body["user"]["pinned_max"] == 10
+  assert body["user"]["storage_used_bytes"] == 150 * 1024 * 1024 and body["user"]["storage_quota_bytes"] == 2 * 1024 ** 3
+  assert body["user"]["renders_today"] == 2 and body["user"]["daily_render_limit"] is None
 
 
 def test_presets_list_and_detail(client):
@@ -74,7 +104,7 @@ def test_validate_returns_catalogue_formatted_errors(client):
 
 
 def test_validate_refuses_a_layer_whose_zone_does_not_have_the_shape_ratio(client):
-  """16:9 dans tout le canevas 9:16 : le moteur rognerait au centre, la forme serait ignorée."""
+  """16:9 over the whole 9:16 canvas: the engine would crop in the centre and the shape would be ignored."""
   full_canvas = {**slot("16:9"), "dest": {"x": 0, "y": 0, "w": 1, "h": 1}}
   response = client.post("/montage/validate", json=scene(clips=[clip(slots=[full_canvas])]))
   assert response.status_code == 422
