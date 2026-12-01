@@ -1,0 +1,11 @@
+{
+  "request": {
+    "method": "DELETE",
+    "path": "/me/account",
+    "body": {
+      "password": "<secret>"
+    }
+  },
+  "status": 204,
+  "response": null
+}

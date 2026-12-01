@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/videos"
+  },
+  "status": 200,
+  "response": {
+    "total": 0,
+    "items": [],
+    "media_expires_at": "2026-11-28T22:12:57.422666+00:00"
+  }
+}

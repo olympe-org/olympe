@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "PATCH",
+    "path": "/me/profile",
+    "body": {
+      "display_name": "Ma chaîne"
+    }
+  },
+  "status": 200,
+  "response": {
+    "username": "demo",
+    "display_name": "Ma chaîne",
+    "email": "demo@exemple.test",
+    "password_changed_at": null
+  }
+}

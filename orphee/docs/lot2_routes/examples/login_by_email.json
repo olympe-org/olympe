@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/auth/login",
+    "body": {
+      "username": "demo@exemple.test",
+      "password": "<secret>"
+    }
+  },
+  "status": 200,
+  "response": {
+    "access_token": "<jeton>",
+    "token_type": "bearer",
+    "username": "demo"
+  }
+}

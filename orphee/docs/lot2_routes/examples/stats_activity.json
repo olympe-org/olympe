@@ -1,0 +1,62 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/me/stats/activity?days=7"
+  },
+  "status": 200,
+  "response": {
+    "days": 7,
+    "timezone": "Europe/Paris",
+    "series": [
+      {
+        "date": "2026-11-22",
+        "clips": 0,
+        "montages": 0,
+        "downloads": 0,
+        "analyses": 0
+      },
+      {
+        "date": "2026-11-23",
+        "clips": 0,
+        "montages": 0,
+        "downloads": 0,
+        "analyses": 0
+      },
+      {
+        "date": "2026-11-24",
+        "clips": 0,
+        "montages": 0,
+        "downloads": 0,
+        "analyses": 0
+      },
+      {
+        "date": "2026-11-25",
+        "clips": 0,
+        "montages": 0,
+        "downloads": 0,
+        "analyses": 0
+      },
+      {
+        "date": "2026-11-26",
+        "clips": 0,
+        "montages": 0,
+        "downloads": 0,
+        "analyses": 0
+      },
+      {
+        "date": "2026-11-27",
+        "clips": 0,
+        "montages": 0,
+        "downloads": 0,
+        "analyses": 0
+      },
+      {
+        "date": "2026-11-28",
+        "clips": 0,
+        "montages": 0,
+        "downloads": 1,
+        "analyses": 1
+      }
+    ]
+  }
+}

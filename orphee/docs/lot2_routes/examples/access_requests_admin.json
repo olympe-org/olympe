@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/admin/access-requests"
+  },
+  "status": 200,
+  "response": {
+    "total": 1,
+    "items": [
+      {
+        "email": "nouveau@exemple.test",
+        "requested_at": "2026-11-28T13:16:41.365189+01:00",
+        "id": "6c8d071f-3d83-485e-a223-6c744c4127e0",
+        "link": "https://youtube.com/@exemple"
+      }
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/me/data-export",
+    "body": {
+      "password": "<secret>"
+    }
+  },
+  "status": 429,
+  "response": {
+    "detail": {
+      "code": "DATA_EXPORT_TOO_SOON",
+      "message": "Une archive vient d'être préparée.",
+      "retry_at": "2026-11-29T17:28:10.017607+01:00"
+    }
+  }
+}

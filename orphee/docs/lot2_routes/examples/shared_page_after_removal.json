@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/shared/YXQLgYhAFIu5Eo3YnfNhMGjNKNdEaaIoUIRjMMx8pXo"
+  },
+  "status": 404,
+  "response": {
+    "detail": {
+      "code": "SHARE_LINK_INVALID",
+      "message": "Ce lien de partage n'est plus valable (expiré ou révoqué)."
+    }
+  }
+}

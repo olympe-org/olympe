@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": "DELETE",
+    "path": "/videos/a430a648-5a83-4a8f-a178-49089d05d8fd"
+  },
+  "status": 200,
+  "response": {
+    "id": "a430a648-5a83-4a8f-a178-49089d05d8fd",
+    "removed": true,
+    "freed_bytes": 8586
+  }
+}

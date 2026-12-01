@@ -1,0 +1,85 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/clipper/sources/87d50667-8c11-4f2e-9c88-370e3d5c76a6"
+  },
+  "status": 200,
+  "response": {
+    "source_id": "87d50667-8c11-4f2e-9c88-370e3d5c76a6",
+    "status": "analyzed",
+    "title": "VOD exemple",
+    "platform": "youtube",
+    "message": null,
+    "error": null,
+    "error_code": null,
+    "created_at": "2026-11-28T13:16:41.640948+01:00",
+    "updated_at": "2026-11-28T13:16:41.886351+01:00",
+    "audio_language_requested": null,
+    "audio_language_used": "fr",
+    "audio_language_fallback": false,
+    "proxy_ready": true,
+    "transcribe": true,
+    "steps": {},
+    "warnings": [],
+    "files_available": true,
+    "files_state": "ready",
+    "files_message": null,
+    "analyzed_start_seconds": 0.0,
+    "analyzed_end_seconds": 12.0,
+    "analyzed_minutes": 0.2,
+    "project_id": null,
+    "moments": [
+      {
+        "id": "893289ca-688f-4363-9752-727f5fedef55",
+        "format": "short",
+        "theme": null,
+        "segments": [
+          {
+            "start": 1.0,
+            "end": 8.0
+          }
+        ],
+        "category": "tension",
+        "display_title": "Titre exemple",
+        "display_description": null,
+        "publish_title": "Titre exemple",
+        "publish_hook": null,
+        "publish_description": "Description exemple",
+        "publish_hashtags": [
+          "#exemple"
+        ],
+        "score": 91,
+        "monetizable": false,
+        "verify_status": "unverified",
+        "thumbnail_url": null,
+        "prepared_languages": []
+      },
+      {
+        "id": "5b38454b-1b7e-4229-9ee2-376141b50b02",
+        "format": "short",
+        "theme": null,
+        "segments": [
+          {
+            "start": 1.0,
+            "end": 8.0
+          }
+        ],
+        "category": "tension",
+        "display_title": "Titre exemple",
+        "display_description": null,
+        "publish_title": "Titre exemple",
+        "publish_hook": null,
+        "publish_description": "Description exemple",
+        "publish_hashtags": [
+          "#exemple"
+        ],
+        "score": 78,
+        "monetizable": false,
+        "verify_status": "unverified",
+        "thumbnail_url": null,
+        "prepared_languages": []
+      }
+    ],
+    "rejected_moments": []
+  }
+}

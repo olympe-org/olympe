@@ -1,0 +1,10 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/me/data-export"
+  },
+  "status": 200,
+  "response": {
+    "request": null
+  }
+}

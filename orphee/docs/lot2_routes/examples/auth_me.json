@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/auth/me"
+  },
+  "status": 200,
+  "response": {
+    "id": "edacda52-44a8-404a-934b-fd5337f0193a",
+    "username": "demo",
+    "email": "demo@exemple.test",
+    "display_name": null,
+    "password_changed_at": null,
+    "is_admin": false,
+    "features": [
+      "clipper"
+    ],
+    "max_jobs": 20,
+    "total_videos_created": 0,
+    "total_duration_seconds": 0,
+    "total_clips_used": 0,
+    "active_jobs": []
+  }
+}

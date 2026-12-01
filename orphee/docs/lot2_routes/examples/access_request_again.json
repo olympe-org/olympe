@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/access-requests",
+    "body": {
+      "email": "nouveau@exemple.test"
+    }
+  },
+  "status": 409,
+  "response": {
+    "detail": {
+      "code": "ACCESS_ALREADY_REQUESTED",
+      "message": "Une demande existe déjà pour cette adresse."
+    }
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/clipper/costs?clips=3&subtitled_clips=1"
+  },
+  "status": 200,
+  "response": {
+    "unit": "credits",
+    "actions": {
+      "analysis": {
+        "credits": 1,
+        "label": "Analyse IA d'une vidéo",
+        "per": "analysis",
+        "charged": true
+      },
+      "render": {
+        "credits": 0,
+        "label": "Rendu d'une vidéo",
+        "per": "render",
+        "charged": false
+      },
+      "subtitles_per_clip": {
+        "credits": 0,
+        "label": "Sous-titres d'un clip",
+        "per": "subtitled_clip",
+        "charged": false
+      },
+      "download": {
+        "credits": 0,
+        "label": "Téléchargement d'une vidéo",
+        "per": "download",
+        "charged": false
+      }
+    },
+    "render_quote": {
+      "clips": 3,
+      "subtitled_clips": 1,
+      "credits": 0,
+      "breakdown": [
+        {
+          "action": "render",
+          "quantity": 1,
+          "credits": 0
+        },
+        {
+          "action": "subtitles_per_clip",
+          "quantity": 1,
+          "credits": 0
+        }
+      ]
+    }
+  }
+}

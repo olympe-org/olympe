@@ -50,7 +50,7 @@ sortir (`..`, séparateurs refusés). `STORAGE_BASE` (défaut `/storage`) est la
 | `tmp/{task}/source.mp4` | `clipper_pipeline`, **repli seulement** (cf. §3) | l'analyse elle-même | jusqu'à ≈ 26 Mo/min en 1080p ; supprimé en fin d'analyse |
 | `tmp/{task}/clips|segments|overlays|subtitles.ass` | `montage/render_job.py`, `source_prep.py`, `subtitles.py` | le rendu ffmpeg | segments 1080p ≈ 26 Mo/min d'extrait |
 | `renders/{id}/final.mp4` + `thumbnail.jpg` | `montage/render_job.py` | « Mes vidéos » (lecture, téléchargement, lien de partage) | **≈ 46-53 Mo/min** en 1080×1920 |
-| `jobs/{user}/{job}/final.mp4` | `routers/video.py` (anciens jobs) | `GET /jobs/{id}/file` | variable (537 Mo pour 1 h 56 min en dev) |
+| `jobs/{user}/{job}/final.mp4` | `services/download_pipeline.py` (téléchargements) | `GET /jobs/{id}/file` | variable (537 Mo pour 1 h 56 min en dev) |
 | `logs/*.log` | `log_setup.py` | admin | ≤ 10 Mo × (1 + 5 archives) × 2 rôles |
 
 Avant la refonte, s'y ajoutait `sources/*/raw.mp4` (**brut 1080p, ≈ 26 Mo/min**, 8 Go en dev pour
@@ -117,8 +117,9 @@ Il range `{jobs}/{user}/clipper/{source}` → `sources/{source}` et `{jobs}/{use
 | **360p** (Gemini) | dès l'analyse terminée | — | supprimé en fin d'analyse ; un `/retry` qui en a besoin le régénère |
 | **Proxy 720p + audio** de la source | **48 h après le dernier accès** | `storage_source_files_ttl_hours` | `last_accessed_at` mis à jour à chaque lecture via l'API (lecteur `GET /clipper/sources/{id}/proxy`, vue source/historique, transcription d'extrait, aperçu en direct) |
 | **Intermédiaires** (analyse, rendu : clips, segments, ASS) | supprimés dès la réussite ; **48 h** en cas d'échec ou d'annulation (reprise) | `storage_failed_intermediate_ttl_hours` | dossier `tmp/{task_id}/` |
-| **Rendus finaux** | **30 jours** après la fin du rendu | `storage_render_ttl_days` | seul `final.mp4` est supprimé, la miniature reste |
-| **Mail d'expiration** | **3 jours avant** | `storage_render_expiry_notice_days` (0 = aucun) | un mail par utilisateur et par passage, chaque vidéo n'est annoncée qu'**une fois** |
+| **Rendus finaux** (clips, montages) | **30 jours** après la fin du rendu | `storage_render_ttl_days` | seul `final.mp4` est supprimé, la miniature reste |
+| **Téléchargements** | **48 h** après la fin du téléchargement | `storage_download_ttl_days` (2) | voir §12, dont les téléchargements antérieurs à la règle |
+| **Mail d'expiration** (rendus seulement) | **2 jours avant** | `storage_render_expiry_notice_days` (0 = aucun) | un mail par utilisateur et par passage, chaque rendu n'est annoncé qu'**une fois**. **Aucun préavis pour un téléchargement** |
 | **Orphelins** (dossier sans tâche / sans ligne en base) | 24 h sans écriture | `storage_orphan_grace_hours` | `tmp/`, `sources/`, `renders/` seulement |
 | **Caches en base** (transcriptions, traductions, Gemini) | jamais | — | |
 
@@ -177,7 +178,7 @@ prend l'audio local, puis le proxy local, puis **télécharge le seul segment au
 ### Utilisateur
 | Endpoint | Rôle |
 |---|---|
-| `GET /montage/storage` | mon espace utilisé, mon quota, ma limite du jour, mes vidéos (taille, `file_status`, `expires_at`) |
+| `GET /montage/storage` | mon espace utilisé, mon quota, ma limite du jour, mes épinglées, `retention_days`, `download_retention_days` (la liste : `GET /videos`) |
 | `GET /montage/videos` · `GET /montage/videos/{id}` | « Mes vidéos » : `file_status`, `file_status_label`, `file_available`, `can_regenerate`, `expires_at`, `regenerated_render_id` |
 | `GET /montage/videos/{id}/file` | `410 VIDEO_FILE_EXPIRED` si le fichier n'existe plus |
 | `POST /montage/videos/{id}/regenerate` | relance un rendu depuis la scène sauvegardée (`409` si le fichier est toujours là) |
@@ -219,27 +220,60 @@ met telle quelle dans `src` (lecture progressive, seek, pas de blob en mémoire)
 
 - Jeton = `{type: media, sub: utilisateur, kind, res: ressource, tv: token_version, exp}`, signé avec `JWT_SECRET`.
 - **Lié à l'utilisateur et à la ressource** : refusé (403) pour une autre vidéo/source, un autre type de ressource, un
-  autre compte (sauf admin), un jeton expiré, un JWT de session ou un lien de partage utilisé à sa place.
+  autre compte (admin compris, sauf par les adresses de `/admin/users/{user_id}/…`), un jeton expiré, un JWT de session ou un lien de partage utilisé à sa place.
 - **Révocable** : le compte est rechargé à chaque lecture ; un `token_version` changé (déconnexion globale) tue les URLs émises.
 - **Durée** : `storage_media_url_ttl_hours` (réglage admin, défaut `MEDIA_URL_TTL_HOURS` = 6 h).
 - Le lien de partage par mail (`/share-link`, 48 h, non lié à un compte) reste distinct : il est fait pour être transmis.
 
-## 12. Téléchargements simples : même rétention que les rendus
+## 12. Téléchargements simples : conservés 48 h
 
-Un téléchargement simple (`orphee_jobs`, `jobs/{user}/{job}/final.mp4`) suit désormais **exactement** le cycle des rendus :
+Les téléchargements (`orphee_jobs`, `jobs/{user}/{job}/final.mp4`) ont **leur propre durée** ; le reste de leur cycle est
+celui des rendus.
 
 | Règle | Rendus | Téléchargements simples |
 |---|---|---|
-| Expiration du fichier | 30 jours (`storage_render_ttl_days`) | idem (`finished_at` + 30 j) |
-| Mail J-3 | un par utilisateur et par passage, une fois par vidéo | **même mail** (rendus + téléchargements ensemble) |
+| Expiration du fichier | 30 jours (`storage_render_ttl_days`) | **48 h** (`storage_download_ttl_days` = 2) |
+| Mail « bientôt retirée » | oui, 2 jours avant | **non** (le préavis partirait dès la fin du téléchargement) |
 | Quota 2 Go | compté, éviction des plus anciens | compté, **évincé avec les rendus**, du plus ancien au plus récent |
 | Protections | < 24 h, lu < 15 min, lot qui vient de finir | idem (le téléchargement qui vient de finir est protégé) |
-| Pression disque 75 % / purges admin | oui | oui (`expired-renders` et `user-renders` les incluent) |
+| Épinglé | jamais retiré | jamais retiré |
+| Pression disque 75 % / purges admin | oui | oui (`expired-renders` applique à chacun sa durée) |
 | État du fichier | `file_state` available/expired/evicted/deleted | idem, la ligne n'est **jamais** supprimée |
 | Régénération | `POST /montage/videos/{id}/regenerate` | `POST /jobs/{id}/regenerate` (URL + extrait conservés : `source_url`, `dl_start_time`, `dl_duration`) |
 
-La limite `max_jobs` ne supprime plus la ligne : elle retire le fichier des plus anciens (`evicted`, régénérable).
-`GET /montage/storage` renvoie rendus et téléchargements (`kind` = `render` | `download`, `file_url`, `regenerate_url`) ;
-`GET /auth/me` ajoute `file_status`, `expires_at`, `can_regenerate` à chaque `done_jobs`.
+Le délai de 24 h du quota et de la purge d'urgence ne prolonge rien : il protège contre ces deux retraits **anticipés**.
+La durée de conservation, elle, s'applique même réglée sous 24 h.
+
+### Téléchargements antérieurs à la règle
+
+La règle des 48 h ne vaut que pour les téléchargements **terminés après sa mise en service**. Les plus anciens gardent
+l'échéance qu'ils avaient, **fin + durée des rendus**, et `expires_at` affiche cette date. Ceux déjà expirés le restent.
+
+- La **mise en service** est enregistrée une seule fois, au premier passage de ce code (nettoyeur du worker au démarrage,
+  ou première requête de l'API) : ligne `storage_download_retention_activation` de `orphee_admin_settings`
+  (`{since, previous_ttl_days}`). **Aucune migration.** Ce n'est pas un réglage : aucune route ne la liste ni ne la change.
+- `previous_ttl_days` est la durée des rendus **telle qu'elle était à ce moment-là** : modifier ensuite l'un ou l'autre
+  réglage ne déplace aucun ancien téléchargement.
+- Après un **retour en arrière** puis une nouvelle mise en service, la première date reste : les téléchargements faits
+  entre-temps seraient comptés à 48 h. Avant de redéployer, supprimer la ligne pour qu'une nouvelle date soit prise :
+  `DELETE FROM orphee_admin_settings WHERE setting_key = 'storage_download_retention_activation';`
+
+### Ce que l'API renvoie
+
+Contrat à jour : [`lot5_conservation/openapi.json`](lot5_conservation/openapi.json) (les champs ci-dessous sont dans les
+descriptions des routes : ces réponses n'ont pas de schéma typé).
+
+- `expires_at` (`/videos` liste et détail, projets, `/admin/users/{id}/videos`) : selon le type ; `null` si épinglé ou
+  fichier absent. Il n'est pas enregistré : un changement de réglage le déplace.
+- `GET /montage/storage` et `GET /montage/config` (`videos`) : `retention_days` (rendus) et **`download_retention_days`**.
+- `POST /admin/storage/purge/expired-renders` : `scope.older_than_days` (rendus) et **`scope.download_older_than_days`**.
+- **Liens de partage** (`share.expires_at`, `GET/POST /videos/{id}/share`, `link_expires_at` de `/shared/{token}`) : la
+  fin du lien **ou celle du fichier, la première des deux**. `null` seulement pour une vidéo épinglée partagée
+  `until_file_expires`. La durée choisie reste enregistrée telle quelle : épingler la vidéo rend au lien sa propre date.
+
+**Aucun fichier n'est retiré à cause d'un NOMBRE de téléchargements** : l'ancienne limite `max_jobs` est supprimée
+(la colonne et le champ d'API restent, sans effet). Restent la durée de conservation, le quota d'espace par compte et
+les protections disque. Le quota ne retire jamais un fichier pendant ses 24 premières heures, même si le réglage
+`storage_eviction_min_age_hours` est plus bas.
 Migration : fin de `athena/initdb/78_orphee_storage.sql` (additive ; les lignes existantes restent `available`, `finished_at` repris de `updated_at`).
 Les téléchargements faits avant la migration n'ont pas d'URL conservée : leur régénération répond `409` (« relance depuis son lien »).

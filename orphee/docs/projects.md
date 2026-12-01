@@ -16,7 +16,7 @@ Principes communs :
 - **Rien n'est jamais effacé** : un projet archivé, une source retirée ou
   remplacée, une sélection écartée, un lien révoqué sont *marqués* (date +
   raison). Seuls les brouillons d'état d'étape (`states`) sont réécrits.
-- Un projet ou une vidéo d'un autre compte renvoie **404** (admin compris pour
+- Un projet ou une vidéo d’un autre compte renvoie **404** (admin compris, comme pour
   les projets). Jamais de coût ni de token IA dans ces réponses.
 - Erreurs métier : `{code, message, action?}` (voir `error_catalogue.md`) ;
   contenu invalide : `422 PROJECT_INVALID` avec `errors: [{path, message}]`.
@@ -194,24 +194,51 @@ dans une seule liste.
 
 | Route | Rôle |
 |---|---|
-| `GET /videos` | Filtres : `kind`, `status` (`ready`, `expired`, `evicted`, `deleted`), `pinned`, `project_id`, `q`, `created_after/before`, `user_id` (admin). Tri `sort` : `created_at` (défaut), `finished_at`, `title`, `duration`, `size`, `expires_at` ; `order` `asc`/`desc` ; `limit` 1–100, `offset`. Réponse : `{total, items, media_expires_at}`. |
+| `GET /videos` | Filtres : `kind`, `status` (`ready`, `expired`, `evicted`, `deleted`), `pinned`, `project_id`, `q`, `created_after/before`. Toujours MES vidéos, admin compris (`user_id` : `400`). Tri `sort` : `created_at` (défaut), `finished_at`, `title`, `duration`, `size`, `expires_at` ; `order` `asc`/`desc` ; `limit` 1–100, `offset`. Réponse : `{total, items, media_expires_at}`. |
 | `GET /videos/{id}` | Un élément ; pour un rendu, `render` = rendu complet (scène, avertissements) pour « Modifier » / « Régénérer ». |
 | `PUT /videos/{id}/pin` · `DELETE …/pin` | Épingle / désépingle. Une vidéo épinglée **n'expire jamais et n'est jamais évincée** (elle compte dans le quota). Idempotent. Réponse : `{pinned, pinned_count, pinned_max}`. |
 | `POST /videos/{id}/play-url` | URL signée de lecture (`<video src>`, `Range` accepté ; `&download=1` pour télécharger), liée à l'utilisateur et à la vidéo. |
-| `POST /videos/{id}/regenerate` | Relance une vidéo dont le fichier n'est plus là (`201`) ; `409` si le fichier existe encore. |
+| `POST /videos/{id}/regenerate` | Relance une vidéo dont le fichier n'est plus là (`201`) ; `409` si le fichier existe encore, si une régénération est en cours ou si elle est déjà faite (voir « Régénération »). |
 | `DELETE /videos/{id}/file` | Supprime le **fichier** (libère de l'espace) ; la vidéo reste dans la liste (`deleted`) et peut être régénérée. |
 
 Élément de liste : `id`, `kind`, `title`, `duration_seconds`, `width`,
 `height`, `thumbnail_url`, `status`, `status_label`, `can_regenerate`,
-`file_size_bytes`, `expires_at`, `pinned`, `project_id`, `file_url`,
+`file_size_bytes`, `expires_at` (téléchargement : 48 h ; rendu : 30 jours, par
+défaut), `pinned`, `project_id`, `file_url`,
 `regenerate_url`, `regenerated_id`, `link` (page dans le front), `share`,
 `publication`, `moment_id`, `batch_id`, `language`, `file_deleted_at`,
 `created_at`, `finished_at` (+ `user_id` pour un admin).
 `publication` = textes prêts à copier (titre, description, hashtags, crédits
 des sources) dans la langue de publication ; `null` pour un téléchargement.
 
-L'admin lit les vidéos des autres mais ne peut ni épingler, ni partager, ni
-régénérer pour autrui.
+Aucune route de l'utilisateur ne donne accès aux vidéos d'un autre compte, admin compris (`404`).
+Un admin les consulte, en lecture seule et avec journal, par `/admin/users/{user_id}/videos` (voir
+`docs/lot3_acces/README.md`).
+
+### Régénération : une seule ligne par vidéo
+
+Une vidéo et ses régénérations forment une **famille** (`videos/regeneration.py`). Rien de plus n'est enregistré : la
+famille se lit dans `previous_job_id` / `previous_render_id`. **Aucune migration** ; les données existantes sont regroupées.
+
+- **Une à la fois.** `409 REGENERATION_IN_PROGRESS` tant qu'une relance de la vidéo est en file ou en cours
+  (`regeneration_id` ; `null` pendant que la première demande est encore en train de la créer). Vaut aussi pour
+  `/jobs/{id}/regenerate`, `/montage/videos/{id}/regenerate`, la route admin et un `/retry` à l'identique.
+- **Déjà faite.** `409 VIDEO_REPLACED` (`regenerated_id`) : régénérer ou retirer une vidéo remplacée est refusé. Un écran
+  resté ancien ne peut donc pas retirer la nouvelle.
+- **Une ligne.** Tant que la relance n'est pas prête, l'ancienne reste seule listée. Ensuite la nouvelle prend sa place :
+  `created_at` est **celui de l'original** (tri et filtres `created_after/before` compris ; `sort=finished_at` aussi).
+  `finished_at` et `expires_at` sont ceux du nouveau fichier. `total` compte une ligne par famille.
+- **Anciennes adresses.** `GET /videos/{ancien id}` répond toujours, avec `regenerated_id`.
+- **`regenerated_id`** : la vidéo qui a remplacé celle-ci, sinon sa régénération **en file ou en cours** ; jamais une
+  relance échouée ou annulée.
+- **Retrait** (`DELETE /videos/{id}`, ou `DELETE /jobs/{id}` d'un téléchargement terminé) : toute la famille sort de la
+  Bibliothèque (fichiers supprimés, liens révoqués) et une régénération en cours est annulée ; si elle se termine quand
+  même, elle reste hors de la Bibliothèque. Supprimer par `/jobs/{id}` une relance échouée ne touche pas l'original.
+- **Ce qui n'est pas une régénération** : `/montage/renders/{id}/retry` d'une vidéo encore disponible, ou avec une scène
+  modifiée, donne une **deuxième** vidéo. `retry` à l'identique d'une vidéo sans fichier, ou d'une régénération échouée,
+  est une régénération.
+- Des copies faites en double avant cette règle forment une ligne : celle qui a son fichier, de préférence épinglée,
+  sinon la plus récente.
 
 ## Partage
 
@@ -220,7 +247,7 @@ jeton est opaque et vérifié en base : il est révocable.
 
 | Route | Rôle |
 |---|---|
-| `POST /videos/{id}/share` | Corps `{"duration": "24h" \| "48h" \| "7d" \| "until_file_expires"}` (défaut `48h`). `201`, `{url, token, duration, expires_at, created_at}`. `until_file_expires` : le lien vit autant que le fichier. |
+| `POST /videos/{id}/share` | Corps `{"duration": "24h" \| "48h" \| "7d" \| "until_file_expires"}` (défaut `48h`). `201`, `{url, token, duration, expires_at, created_at}`. `until_file_expires` : le lien vit autant que le fichier. `expires_at` n'annonce jamais une date après celle du fichier (`docs/storage.md` §12). |
 | `GET /videos/{id}/share` | Le lien actif ou `{"share": null}`. |
 | `DELETE /videos/{id}/share` | Révoque (idempotent) : le lien répond aussitôt « invalide ». |
 

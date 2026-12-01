@@ -1,6 +1,10 @@
 # File d'attente multi-utilisateur Orphée — plan d'architecture
 
-Statut : **plan, aucune implémentation**. Rien ci-dessous n'est codé ; à dérouler phase par phase après "go".
+> **Document d'origine, non tenu à jour.** C'est le plan écrit **avant** de coder la file. Elle existe désormais :
+> [`app/task_queue/`](../app/task_queue/) et [`app/worker.py`](../app/worker.py). En cas d'écart, le code fait foi ; les
+> noms de fichiers et les étapes décrits plus bas sont ceux de l'époque.
+
+Statut à la rédaction : plan, aucune implémentation.
 
 Portée : remplacer `BackgroundTasks.add_task` (clipper + ancien rendu + téléchargeur) par une
 file d'attente PostgreSQL partagée, avec limiteurs de ressources globaux, équité par

@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/me/data-export",
+    "body": {
+      "password": "<secret>"
+    }
+  },
+  "status": 409,
+  "response": {
+    "detail": {
+      "code": "DATA_EXPORT_ALREADY_REQUESTED",
+      "message": "Une archive est déjà en préparation."
+    }
+  }
+}

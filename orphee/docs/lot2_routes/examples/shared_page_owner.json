@@ -1,0 +1,25 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/shared/YXQLgYhAFIu5Eo3YnfNhMGjNKNdEaaIoUIRjMMx8pXo"
+  },
+  "status": 200,
+  "response": {
+    "status": "ready",
+    "kind": "download",
+    "title": "Audio exemple",
+    "thumbnail_url": "https://img.exemple.test/a.jpg",
+    "file_url": "/shared/YXQLgYhAFIu5Eo3YnfNhMGjNKNdEaaIoUIRjMMx8pXo/file",
+    "download_url": "/shared/YXQLgYhAFIu5Eo3YnfNhMGjNKNdEaaIoUIRjMMx8pXo/download",
+    "link_expires_at": "2026-11-30T13:16:43.152580+01:00",
+    "owner_username": "demo",
+    "is_owner": true,
+    "publication": null,
+    "media_type": "audio",
+    "quality": "audio",
+    "duration_seconds": 30.0,
+    "width": null,
+    "height": null,
+    "file_size_bytes": 1000
+  }
+}

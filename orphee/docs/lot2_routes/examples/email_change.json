@@ -1,0 +1,14 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/me/email",
+    "body": {
+      "email": "autre@exemple.test",
+      "password": "<secret>"
+    }
+  },
+  "status": 202,
+  "response": {
+    "message": "Un lien de confirmation a été envoyé à la nouvelle adresse."
+  }
+}

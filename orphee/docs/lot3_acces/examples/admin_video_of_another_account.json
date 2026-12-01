@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/admin/users/10bb4d1a-fcfb-43e5-8a65-b618a0747f80/videos/2cb30ee9-8359-4760-ba7a-fae423b0b263"
+  },
+  "status": 404,
+  "response": {
+    "detail": {
+      "code": "VIDEO_NOT_FOUND",
+      "message": "Vidéo introuvable."
+    }
+  }
+}

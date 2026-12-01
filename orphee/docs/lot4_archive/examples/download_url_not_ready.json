@@ -1,0 +1,14 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/me/data-export/download-url"
+  },
+  "status": 409,
+  "response": {
+    "detail": {
+      "code": "DATA_EXPORT_NOT_READY",
+      "message": "L'archive n'est pas disponible.",
+      "export_status": "queued"
+    }
+  }
+}

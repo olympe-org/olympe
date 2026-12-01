@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/me/data-export",
+    "body": {
+      "password": "<secret>"
+    }
+  },
+  "status": 202,
+  "response": {
+    "request": {
+      "id": "72f00a30-6ef2-4e5a-adda-a1f64e3e430b",
+      "status": "queued",
+      "requested_at": "2026-11-28T17:28:08.782721+01:00",
+      "ready_at": null,
+      "expires_at": null,
+      "size_bytes": null,
+      "estimated_size_bytes": null,
+      "progress": null,
+      "error": null
+    }
+  }
+}

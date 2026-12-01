@@ -72,6 +72,9 @@ Tout objet refuse les champs inconnus (`"Champ inconnu."`).
   //  slide : glisse de 40/1920 de la hauteur du canevas en apparaissant (avec fondu)
   //  typewriter : une image par préfixe, limité à max_typewriter_chars caractères
   //               (au-delà, après résolution des variables : remplacé par un fondu + avertissement)
+  "decoration": null,                    // style de titre ; sa PRÉSENCE change la mise en page, voir « Titres décorés »
+  "below": null,                         // { "id": "titre", "gap": 0.004167 } : placé sous un autre texte
+  "overflow": "wrap",                    // wrap | ellipsis (une seule ligne, coupée par « … » à dest.w)
   "timing": { "type": "always" }
   //  { "type": "always" }                                  toute la vidéo (global) / tout le clip (clip)
   //  { "type": "range", "start": 2.0, "end": 6.5 }         plage (relative au début du clip pour un texte de clip)
@@ -87,6 +90,75 @@ Tout objet refuse les champs inconnus (`"Champ inconnu."`).
   entre deux clips, la bascule a lieu au **milieu** du fondu.
 - Le **watermark** n'existe plus comme champ : c'est un texte global
   (`timing: always`, opacité réduite).
+
+### Titres décorés (`decoration`)
+
+```jsonc
+"decoration": {
+  "type": "highlight",        // plain | highlight | box | outline | shadow (défaut plain)
+  "words": [1, 2],            // indices (≥ 0) dans text.split() ; hors du texte : ignorés ; défaut [] ; 300 max
+  "accent": "0xF2C94C",       // défaut
+  "accent_text": "0x0C0C0E",  // défaut
+  "line_height": 1.18         // × taille de police ; 0,8 à 3 ; défaut 1,18
+}
+```
+
+Absente : rendu historique, inchangé. Présente (même `plain`) : mise en page du
+navigateur, et `style.border` / `style.border_color` sont ignorés.
+
+- `words` porte sur le texte **après** résolution des variables. Tout blanc,
+  retour à la ligne compris, vaut **une espace** : un `\n` ne force pas de ligne.
+- La ligne `n` occupe `[y + n·L, y + (n+1)·L]`, `L = line_height × em`,
+  `y = dest.y` (haut de la première boîte de ligne). Avec `A` et `D` l'ascendante
+  et la descendante de la police, la ligne de base est à
+  `haut + (L − (A + D)) / 2 + A`, commune à tous les mots et emojis de la ligne.
+- Retour à la ligne glouton par mots dans `dest.w` ; les marges latérales des
+  fonds comptent dans la largeur de la ligne (retour à la ligne et alignement),
+  pas l'ombre ni le contour. Un mot plus large que `dest.w` reste entier.
+- Chaque ligne est alignée selon `dest.align` dans `[dest.x, dest.x + dest.w]`.
+- Rien n'est rogné par la boîte du texte (seul le bord du canevas rogne).
+- Dessin ligne par ligne, de haut en bas : fonds de la ligne, puis texte. Les
+  fonds couvrent `[base − A, base + D]` : plus haut que `L` pour Montserrat, le
+  fond d'une ligne recouvre donc légèrement le bas de la précédente.
+
+| `type` | Dessin (em = taille de police) |
+|---|---|
+| `plain` | tout en `style.color` |
+| `highlight` | mots de `words` en `accent_text` sur fond `accent` ; mots voisins d'une même ligne = un seul fond ; marge 0,25 em à gauche et à droite, rayon 0,22 em ; un groupe coupé donne un fond complet par ligne |
+| `box` | tout le titre en `accent_text`, un fond `accent` par ligne ; marges 0,3 em (côtés) et 0,05 em (haut, bas), rayon 0,12 em |
+| `outline` | `words` en `accent`, le reste en `style.color` ; contour `0x0C0C0E` sous le remplissage, 0,03 em visible |
+| `shadow` | `words` en `accent`, le reste en `style.color` ; ombre noire à 75 %, décalée de 0,06 em vers le bas, flou gaussien σ = 0,15 em, sous tout le texte |
+
+`style.opacity` s'applique à l'ensemble. Les emojis gardent leurs couleurs
+(réduits depuis la taille bitmap supérieure d'Apple Color Emoji, sans contour) et
+descendent de 0,125 em sous la ligne de base, comme dans Chrome sur macOS ;
+un emoji composé n'est jamais coupé.
+
+### Placer un texte sous un autre (`below`)
+
+`"below": { "id": "titre", "gap": 0.004167 }` — `id` : un autre texte de la
+**même liste** ; `gap` : fraction de la hauteur du canevas, 0 à 0,5, défaut 0.
+
+`haut = haut du texte cité + nombre de ses lignes rendues × sa hauteur de ligne + gap`.
+Le `dest.y` du porteur est ignoré (mais toujours obligatoire) ; `dest.x`,
+`dest.w`, `align` restent les siens. Les chaînes (c sous b sous a) sont
+permises. Si le texte cité contient des variables, la position est recalculée
+clip par clip. Sans `decoration` sur le texte cité, sa hauteur est celle du rendu
+historique. Seule la **position** est liée : `timing` et `animation` restent ceux
+de chaque texte.
+
+| Erreur (`422 SCENE_INVALID`, chemin `…texts[i].below.id`) | Message |
+|---|---|
+| `id` absent de la liste | `Aucun texte « x » dans la même liste.` |
+| référence à soi-même | `Un texte ne peut pas être placé sous lui-même.` |
+| boucle | `Placement en boucle : a → b → a.` |
+
+### `overflow: "ellipsis"`
+
+Une seule ligne, coupée et terminée par « … » quand elle dépasse `dest.w`, sans
+couper un emoji ni un caractère composé. Fonctionne avec ou sans `decoration`
+(sans : rendu historique, contour compris, retours à la ligne remplacés par des
+espaces).
 
 ### SubtitleTrack (0 ou 1 piste)
 
@@ -282,6 +354,9 @@ traduction est mise en cache par (extrait, langue, modèle) : jamais refaite.
   "title_style": { "font": "dejavu", "size": 0.022917, "border": 0.002604 },
   "subtitle_style": null,                // défaut : title_style à 32/44 de sa taille
   "title_animation": { "type": "fade" }, // none | fade | slide-left (autres -> fade)
+  "rank_align": "left",                  // left | center : repères dans leur colonne
+  "rank_gap": null,                      // fraction de la LARGEUR (0..0,5) ; présent : colonne = repère le plus large, rank_column_width ignoré
+  "title_overflow": "wrap",              // wrap | ellipsis (titre et sous-titre sur une ligne, coupés par « … »)
   "highlight_active": false,             // rang/titre actifs en couleur normale, les autres en inactive_color (opacité 0,6)
   "inactive_color": "0x888888",
   "visible_items": null,                 // null = MONTAGE_RANKED_LIST_VISIBLE_ITEMS (5)
@@ -289,6 +364,26 @@ traduction est mise en cache par (extrait, langue, modèle) : jamais refaite.
   "from_clips": false                    // true : items DÉDUITS des extraits (titre, sous-titre, repère de chaque clip)
 }
 ```
+
+**Mise en page par métriques.** Dès que `rank_gap` est présent, ou que
+`rank_align` vaut `center`, ou `title_overflow` `ellipsis`, **toute la liste**
+change de dessin (états, timings, animations et fenêtre glissante inchangés) :
+
+- repère et titre sont placés par les métriques de la police : le milieu de la
+  boîte `ascendante + descendante` est au milieu de l'emplacement (emojis compris) ;
+- avec `rank_gap` : `W` = largeur du repère le plus large de **toute** la liste
+  (chacun dans son style) ; les repères sont alignés dans `[0, W]` selon
+  `rank_align` et les titres commencent à `W + rank_gap × largeur du canevas`
+  (à 0 si aucun item n'a de repère). Sans `rank_gap`, la colonne reste
+  `rank_column_width` ;
+- un repère tient toujours sur une ligne ;
+- largeur d'un titre : `zone.w − début des titres`, sans marge supplémentaire à
+  droite. Avec `wrap`, les lignes font `ascendante + descendante` de haut ;
+- avec un sous-titre, les deux blocs sont séparés de `0,04 × zone.h`, comme avant ;
+- `border` reste dessiné (contour extérieur) ;
+- `rank_gap ≥ zone.w` : `422` à `components[i].rank_gap`.
+
+Sans aucun de ces champs : rendu historique, inchangé.
 
 Comportement :
 - items affichés **de haut en bas dans l'ordre de la liste**, dans des
@@ -324,10 +419,10 @@ le repère.
   //  ou { "type": "url", "url": "https://...", "start": 30, "end": 38 }   (montage classique)
   "title": "Le saut raté",               // classement (`from_clips`) : titre de la place, facultatif
   "subtitle": null,                      //   sous-titre, facultatif
-  "rank_marker": null,                   //   repère libre (emoji accepté, 16 car. max) ; null = « 3. » (place + point)
+  "rank_marker": null,                   //   repère libre (emoji accepté, 32 points de code max) ; null = « 3. » (place + point)
   "slots": [                             // 1 ou 2 couches, superposées dans l'ordre
     {
-      "shape": "16:9",                   // 16:9 | 4:5 | 1:1 | 9:16 : ratio du recadrage
+      "shape": "16:9",                   // 16:9 | 4:5 | 1:1 | 9:16 | free : ratio du recadrage (free : celui de dest)
       "dest": { "x": 0, "y": 0.5, "w": 1, "h": 0.316406 },   // zone du canevas, AU RATIO de shape (en pixels du canevas)
       "crop": { "x": 0, "y": 0, "w": 1, "h": 1 }             // zone de la source, au ratio de shape
     }
@@ -353,6 +448,13 @@ le repère.
   de la source) doit valoir le ratio de `shape` (±1 %). Avant téléchargement, la
   source est supposée 16:9 ; au rendu, si la vraie source a un autre ratio, le
   crop est corrigé (centre conservé) et un **avertissement** est renvoyé.
+- **Forme libre** (`"shape": "free"`) : `dest` a n'importe quel ratio (16 px
+  minimum par côté). Le ratio attendu du `crop` est celui de `dest` en pixels,
+  `(dest.w × largeur) / (dest.h × hauteur)`, à 1 % près, avec la même correction
+  sur la vraie source et le même avertissement. Dès qu'un clip a une couche
+  `free`, les **bords** de toutes ses couches sont calés sur le pixel pair le
+  plus proche (écart d'au plus 1 px) : deux zones jointives le restent, sans
+  ligne de fond entre elles.
 - **Agrandissement** : au-delà de ×2 pour une couche, avertissement (pas d'erreur).
 - **Fondu** (`fade`) : le clip chevauche le précédent pendant `duration`
   (fondu enchaîné image + son). Interdit sur le premier clip, et doit être
@@ -422,7 +524,7 @@ Variables d'environnement, **réglables en admin** (`PUT /admin/settings/{clé}`
 
 | Limite | Env (défaut) | Réglage admin |
 |---|---|---|
-| Nombre de clips | `MONTAGE_MAX_CLIPS` (20) | `montage_max_clips` |
+| Nombre de clips | `MONTAGE_MAX_CLIPS` (10) | `montage_max_clips` |
 | Durée totale (s) | `MONTAGE_MAX_TOTAL_SECONDS` (600) | `montage_max_total_seconds` |
 | Textes globaux | `MONTAGE_MAX_GLOBAL_TEXTS` (10) | `montage_max_global_texts` |
 | Textes par clip | `MONTAGE_MAX_CLIP_TEXTS` (5) | `montage_max_clip_texts` |
@@ -493,7 +595,7 @@ correspond au rendu final.
    largeur de zone `w × largeur`, hauteur `h × hauteur` (zones vidéo arrondies au pair).
 3. **Tailles** : `font-size px = round(size × hauteur)`, contour (`-webkit-text-stroke`
    ×2 ou `paint-order: stroke`) `= round(border × hauteur)` px.
-4. **Boîte d'un texte** : hauteur d'une ligne = ascendante + descendante de la
+4. **Boîte d'un texte** (sans `decoration` ; avec, voir « Titres décorés ») : hauteur d'une ligne = ascendante + descendante de la
    police + 2 × contour + 4 px ; le texte y est centré verticalement. `y` est
    le **haut** de cette boîte. Retour à la ligne par mots quand la ligne
    dépasse `w` ; lignes alignées selon `align`.
@@ -1896,7 +1998,7 @@ existantes : `/admin/clipper/...`).
 
 | Méthode | Route | Rôle |
 |---|---|---|
-| GET | `/montage/config` | formats, fps, limites effectives, formes, animations (durées par défaut), variables, polices, `scene_options` (marge, transition, filigrane, repère) |
+| GET | `/montage/config` | formats, fps, limites effectives, formes, animations (durées par défaut), variables, polices, `scene_options` (marge, transition, filigrane, repère, `decoration` : types et défauts, `free_shape` : `"free"` — `shapes` ne liste que les formes à ratio fixe) |
 | GET | `/montage/fonts/{key}` | fichier de police (**public**, sans JWT) |
 | GET | `/montage/presets` · `/montage/presets/{id}` | presets du dépôt |
 | POST | `/montage/validate` | corps = scène ; `200 {"valid": true}` ou `422 SCENE_INVALID` |
@@ -1984,7 +2086,7 @@ Les recadrages sont mémorisés automatiquement à chaque lancement de rendu
 
 | Méthode | Route | Rôle |
 |---|---|---|
-| GET | `/montage/videos?limit=20&offset=0` | vidéos prêtes, plus récentes d'abord : `{"total", "items": [vue vidéo]}` ; admin : tous les comptes, ou `user_id=` |
+| GET | `/montage/videos?limit=20&offset=0` | vidéos prêtes, plus récentes d'abord : `{"total", "items": [vue vidéo]}` ; les miennes seulement, admin compris |
 | GET | `/montage/videos/{id}` | vue vidéo + `render` (vue du rendu) |
 | GET | `/montage/videos/{id}/file` | MP4 : JWT → téléchargement ; `?token=` → lecture inline ; requêtes `Range` acceptées |
 | GET | `/montage/videos/{id}/thumbnail` | miniature JPEG (JWT ou `?token=`) |
