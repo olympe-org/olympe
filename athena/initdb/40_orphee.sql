@@ -1,4 +1,4 @@
--- ── Orphée — users ───────────────────────────────────────────────────────────
+-- ── Orphée: users ───────────────────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS orphee_users (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS orphee_users (
 
 CREATE UNIQUE INDEX IF NOT EXISTS ux_orphee_users_username ON orphee_users(username);
 
--- ── Orphée — jobs ─────────────────────────────────────────────────────────────
+-- ── Orphée: jobs ────────────────────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS orphee_jobs (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS orphee_jobs (
 CREATE INDEX IF NOT EXISTS idx_orphee_jobs_user_id    ON orphee_jobs(user_id);
 CREATE INDEX IF NOT EXISTS idx_orphee_jobs_created_at ON orphee_jobs(created_at DESC);
 
--- ── Orphée — metrics ─────────────────────────────────────────────────────────
+-- ── Orphée: metrics ─────────────────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS orphee_metrics (
   id                     SERIAL PRIMARY KEY,

@@ -1,10 +1,6 @@
--- Créneaux de ressources globaux (phase B, orphee/docs/task_queue_architecture.md,
--- tâche 2, 2026-11-18) : limite la concurrence RÉELLE, tous workers
--- confondus, sur une ressource partagée (Pi résidentiel, API Gemini, CPU
--- ffmpeg, transcription) — indépendant du nombre de workers/slots asyncio
--- par process. Acquisition/libération via FOR UPDATE SKIP LOCKED, fencées
--- par (task_id, worker_id, lease_token) pour qu'un bail périmé ne puisse
--- jamais libérer/tenir le créneau d'un autre.
+-- Server-wide resource slots (docs/task_queue_architecture.md): limit the real concurrency on a shared
+-- resource across all workers. Taken with FOR UPDATE SKIP LOCKED and fenced by (task_id, worker_id,
+-- lease_token), so an expired lease never touches another's slot.
 
 CREATE TABLE IF NOT EXISTS orphee_task_resource_slots (
   resource_name        TEXT NOT NULL,
@@ -16,14 +12,12 @@ CREATE TABLE IF NOT EXISTS orphee_task_resource_slots (
   PRIMARY KEY (resource_name, slot_index)
 );
 
--- Dequeue (trouver un créneau libre) : partiel, ne grossit jamais avec les
--- créneaux occupés.
+-- Finding a free slot: partial index.
 CREATE INDEX IF NOT EXISTS idx_orphee_task_resource_slots_free
   ON orphee_task_resource_slots (resource_name)
   WHERE held_by_task_id IS NULL;
 
--- Reaper (libérer les créneaux d'une tâche morte/reprise ailleurs) :
--- uniquement les créneaux occupés.
+-- Reaper, freeing slots of dead tasks: busy slots only.
 CREATE INDEX IF NOT EXISTS idx_orphee_task_resource_slots_held
   ON orphee_task_resource_slots (held_by_task_id)
   WHERE held_by_task_id IS NOT NULL;

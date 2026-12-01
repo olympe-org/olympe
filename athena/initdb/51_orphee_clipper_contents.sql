@@ -1,21 +1,17 @@
--- ── Orphée — clipper IA : passage de "moments" à "contenus" ────────────────
+-- ── Orphée: AI clipper, from "moments" to "contents" ────────────────────────
 --
--- Un contenu a un format (solo | compilation | short) et une liste ordonnée
--- de segments {start, end} — 1 segment pour solo/short, 2 à 5 pour une
--- compilation. JSONB plutôt qu'une table liée : les segments ne sont jamais
--- interrogés indépendamment de leur contenu parent, toujours chargés avec lui.
+-- A content has a format (solo | compilation | short) and an ordered list of {start, end} segments.
+-- JSONB rather than a table: segments are always loaded with their content, never queried alone.
 
 ALTER TABLE orphee_clipper_moments
   ADD COLUMN IF NOT EXISTS format       TEXT,
   ADD COLUMN IF NOT EXISTS theme        TEXT,
   ADD COLUMN IF NOT EXISTS segments     JSONB,
   ADD COLUMN IF NOT EXISTS monetizable  BOOLEAN NOT NULL DEFAULT FALSE,
-  ADD COLUMN IF NOT EXISTS reason       TEXT; -- debug admin uniquement, jamais exposé à l'utilisateur
+  ADD COLUMN IF NOT EXISTS reason       TEXT; -- admin debugging only, never shown to users
 
--- Best-effort : fait migrer les contenus déjà en base (ancien schéma
--- start_seconds/end_seconds) vers un segment unique, avant de retirer les
--- anciennes colonnes. Sans effet si la table est vide (déploiement courant
--- avant toute analyse réelle).
+-- Best effort: turns the existing start_seconds/end_seconds into a single segment before dropping
+-- those columns.
 UPDATE orphee_clipper_moments
 SET format = 'solo',
     segments = jsonb_build_array(jsonb_build_object('start', start_seconds, 'end', end_seconds))
@@ -31,7 +27,7 @@ ALTER TABLE orphee_clipper_moments
   DROP COLUMN IF EXISTS end_seconds;
 
 
--- ── Orphée — clipper IA : version du prompt utilisée par analyse ───────────
+-- ── Orphée: AI clipper, prompt version used by each analysis ────────────────
 
 ALTER TABLE orphee_clipper_sources
   ADD COLUMN IF NOT EXISTS prompt_version TEXT;

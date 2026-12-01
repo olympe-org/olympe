@@ -1,8 +1,5 @@
--- Journal global des coûts IA réels (phase B, tâche 3, 2026-11-18) — une
--- ligne par appel facturé (Gemini détection, Gemini verify, Whisper),
--- TOUS utilisateurs confondus : seule source fiable pour les plafonds
--- budgétaires journalier/mensuel globaux (orphee_clipper_usage est déjà
--- bucketé par utilisateur+mois, pas adapté à une somme globale par jour).
+-- Global log of real AI costs, one row per billed call and for all users: the source of the global
+-- daily and monthly budget caps.
 
 CREATE TABLE IF NOT EXISTS orphee_global_cost_log (
   id          BIGSERIAL PRIMARY KEY,

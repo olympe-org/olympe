@@ -1,7 +1,5 @@
--- File d'attente multi-utilisateur (phase A, plan task_queue_architecture.md).
--- Une ligne = un "job" au sens actuel (une analyse clipper, plus tard un
--- rendu/téléchargement) ; le suivi fin par étape reste dans
--- orphee_clipper_sources, inchangé — cette table ne fait qu'ordonnancer.
+-- Multi user task queue (docs/task_queue_architecture.md). One row is one job. Detailed step progress
+-- stays in the business tables; this table only schedules.
 
 CREATE TABLE IF NOT EXISTS orphee_tasks (
   id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -11,27 +9,20 @@ CREATE TABLE IF NOT EXISTS orphee_tasks (
   payload             JSONB NOT NULL,
   status              TEXT NOT NULL DEFAULT 'queued'
                          CHECK (status IN ('queued', 'leased', 'running', 'done', 'failed', 'cancelled')),
-  -- Réservé (abonnements, phase E) : non exploité avant cette phase, mais
-  -- déjà dans l'ordre de tri du dequeue pour ne pas avoir à le rajouter après.
+  -- Reserved for subscriptions, and already part of the dequeue order.
   priority            SMALLINT NOT NULL DEFAULT 0,
   attempt             INTEGER NOT NULL DEFAULT 0,
   max_attempts        INTEGER NOT NULL DEFAULT 3,
-  -- Permet un backoff de relance différé (échec transitoire) sans qu'un
-  -- worker la reprenne immédiatement en boucle.
+  -- Delays a retry so a worker does not take the task back at once.
   run_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
   locked_by           TEXT,
-  -- Fencing (brief phase A, point 1) : incrémenté à chaque (re)prise de bail.
-  -- Toute écriture d'un worker (heartbeat, terminaison) doit filtrer sur
-  -- locked_by + lease_token : 0 ligne affectée = ce worker ne possède plus
-  -- la tâche, il doit s'arrêter sans effectuer d'écriture métier.
+  -- Fencing: incremented at every lease. Each write of a worker filters on locked_by and lease_token;
+  -- 0 row means it no longer owns the task and must write nothing.
   lease_token         BIGINT NOT NULL DEFAULT 0,
   leased_until        TIMESTAMPTZ,
   last_heartbeat_at    TIMESTAMPTZ,
   cancel_requested     BOOLEAN NOT NULL DEFAULT false,
-  -- force=true ne doit jouer qu'une fois par tâche (brief phase A, point 2) :
-  -- une étape ajoutée ici par le handler juste après son exécution forcée ne
-  -- sera plus forcée sur une reprise ultérieure de CETTE tâche (échec
-  -- transitoire relancé, ou reprise après mort du worker).
+  -- A forced step runs only once per task: it is recorded here and not forced again on a resume.
   forced_steps_done   TEXT[] NOT NULL DEFAULT '{}',
   progress            JSONB,
   error                TEXT,
@@ -45,8 +36,7 @@ CREATE TABLE IF NOT EXISTS orphee_tasks (
   finished_at          TIMESTAMPTZ
 );
 
--- Partiel : ne grossit jamais avec l'historique des tâches terminées, et le
--- dequeue ne scanne jamais que les tâches encore en attente.
+-- Partial index: it does not grow with finished tasks, and dequeuing only scans waiting ones.
 CREATE INDEX IF NOT EXISTS idx_orphee_tasks_dequeue ON orphee_tasks (queue_name, priority DESC, run_at)
   WHERE status = 'queued';
 
@@ -58,11 +48,8 @@ CREATE INDEX IF NOT EXISTS idx_orphee_tasks_lease ON orphee_tasks (leased_until)
 CREATE INDEX IF NOT EXISTS idx_orphee_tasks_related_entity ON orphee_tasks (related_entity_type, related_entity_id);
 
 
--- NOTIFY sur changement réellement utile au SSE (statut/progress/résultat),
--- jamais sur le heartbeat seul (brief phase A, point 6 — "payload = id de
--- tâche uniquement") : un trigger plutôt qu'un NOTIFY applicatif dispersé
--- dans task_queue.py, pour que ça reste vrai quel que soit le chemin de code
--- qui écrit la ligne.
+-- NOTIFY only on changes that matter to the live stream (status, progress, result), never on a
+-- heartbeat. A trigger, so it holds whatever code writes the row.
 CREATE OR REPLACE FUNCTION orphee_tasks_notify() RETURNS trigger AS $$
 BEGIN
   IF (TG_OP = 'UPDATE' AND (

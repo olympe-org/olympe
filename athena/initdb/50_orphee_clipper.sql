@@ -1,11 +1,11 @@
--- ── Orphée — clipper IA : sources ───────────────────────────────────────────
+-- ── Orphée: AI clipper, sources ─────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS orphee_clipper_sources (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id     UUID NOT NULL REFERENCES orphee_users(id) ON DELETE CASCADE,
 
-  url                 TEXT NOT NULL, -- URL normalisée (tracking retiré)
-  source_webpage_url  TEXT,          -- URL canonique yt-dlp, pour le crédit du short
+  url                 TEXT NOT NULL, -- normalised URL (tracking removed)
+  source_webpage_url  TEXT,          -- yt-dlp's canonical URL, used to credit the short
   platform            TEXT NOT NULL,
   channel_id          TEXT,
   channel_name        TEXT,
@@ -20,15 +20,15 @@ CREATE TABLE IF NOT EXISTS orphee_clipper_sources (
             CONSTRAINT chk_orphee_clipper_sources_status
             CHECK (status IN ('pending','downloading','analyzing','analyzed','failed','cancelled','expired')),
   error      TEXT,
-  error_code TEXT, -- code fixe ({ code, message, action? }), ex. RANGE_REQUIRED, AI_UNAVAILABLE...
-  message    TEXT, -- statut lisible pour le SSE, même esprit que orphee_jobs
+  error_code TEXT, -- fixed code ({ code, message, action? }), e.g. RANGE_REQUIRED
+  message    TEXT, -- readable status for the live stream, like orphee_jobs
 
   raw_path   TEXT,
   proxy_path TEXT,
   lowres_path TEXT,
   audio_path TEXT,
 
-  transcript_words JSONB, -- [{ "word", "start", "end" }, ...] sur toute la plage analysée
+  transcript_words JSONB, -- [{ "word", "start", "end" }, ...] over the whole analysed range
 
   transcribe_model    TEXT,
   transcribe_minutes  NUMERIC(10,2),
@@ -53,7 +53,7 @@ BEFORE UPDATE ON orphee_clipper_sources
 FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 
--- ── Orphée — clipper IA : moments détectés ──────────────────────────────────
+-- ── Orphée: AI clipper, detected moments ────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS orphee_clipper_moments (
   id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -79,12 +79,12 @@ CREATE TABLE IF NOT EXISTS orphee_clipper_moments (
 CREATE INDEX IF NOT EXISTS idx_orphee_clipper_moments_source_id ON orphee_clipper_moments(source_id);
 
 
--- ── Orphée — clipper IA : réglages de montage (brouillon avant rendu) ──────
+-- ── Orphée: AI clipper, editing settings (draft before rendering) ───────────
 
 CREATE TABLE IF NOT EXISTS orphee_clipper_clip_settings (
   moment_id UUID PRIMARY KEY REFERENCES orphee_clipper_moments(id) ON DELETE CASCADE,
 
-  start_seconds NUMERIC(10,3) NOT NULL, -- éditable : peut élargir au-delà du moment détecté
+  start_seconds NUMERIC(10,3) NOT NULL, -- editable: may extend beyond the detected moment
   end_seconds   NUMERIC(10,3) NOT NULL,
 
   layout TEXT NOT NULL DEFAULT 'blur_16_9'
@@ -104,7 +104,7 @@ BEFORE UPDATE ON orphee_clipper_clip_settings
 FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 
--- ── Orphée — clipper IA : rectangles de recadrage mémorisés par chaîne ──────
+-- ── Orphée: AI clipper, crop areas remembered per channel ───────────────────
 
 CREATE TABLE IF NOT EXISTS orphee_clipper_channel_regions (
   id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -127,11 +127,11 @@ BEFORE UPDATE ON orphee_clipper_channel_regions
 FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 
--- ── Orphée — clipper IA : quota et coût mensuel par compte ──────────────────
+-- ── Orphée: AI clipper, monthly quota and cost per account ──────────────────
 
 CREATE TABLE IF NOT EXISTS orphee_clipper_usage (
   user_id           UUID NOT NULL REFERENCES orphee_users(id) ON DELETE CASCADE,
-  year_month        TEXT NOT NULL, -- format 'YYYY-MM'
+  year_month        TEXT NOT NULL, -- 'YYYY-MM'
   analyses_count    INTEGER NOT NULL DEFAULT 0,
   minutes_analyzed  NUMERIC(10,2) NOT NULL DEFAULT 0,
   gemini_tokens     BIGINT NOT NULL DEFAULT 0,
@@ -140,13 +140,13 @@ CREATE TABLE IF NOT EXISTS orphee_clipper_usage (
 );
 
 
--- ── Orphée — users : quota mensuel d'analyses clipper ───────────────────────
+-- ── Orphée: users, monthly quota of clipper analyses ────────────────────────
 
 ALTER TABLE orphee_users
   ADD COLUMN IF NOT EXISTS clipper_monthly_quota INTEGER NOT NULL DEFAULT 0;
 
 
--- ── Orphée — jobs : rattachement optionnel au clipper ───────────────────────
+-- ── Orphée: jobs, optional link to the clipper ──────────────────────────────
 
 ALTER TABLE orphee_jobs
   ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'render';
@@ -166,13 +166,12 @@ CREATE INDEX IF NOT EXISTS idx_orphee_jobs_source_id     ON orphee_jobs(source_i
 CREATE INDEX IF NOT EXISTS idx_orphee_jobs_generation_id ON orphee_jobs(generation_id);
 
 
--- Colonne ajoutée après la première application de cette migration — IF NOT
--- EXISTS la couvre aussi bien sur une base déjà migrée que sur une base neuve.
+-- IF NOT EXISTS covers both an already migrated database and a new one.
 ALTER TABLE orphee_clipper_sources
   ADD COLUMN IF NOT EXISTS error_code TEXT;
 
 
--- ── Orphée — metrics : alerte admin unique sur panne Gemini ─────────────────
+-- ── Orphée: metrics, single admin alert on a Gemini failure ─────────────────
 
 ALTER TABLE orphee_metrics
   ADD COLUMN IF NOT EXISTS gemini_alert_sent BOOLEAN NOT NULL DEFAULT FALSE;

@@ -1,8 +1,4 @@
--- Analyse par tranches (brief qualité, suite, 2026-11-17, CLIPPER_ANALYSIS_
--- MODE=chunked) : un appel Gemini par tranche plutôt qu'un seul sur la
--- vidéo entière. Chaque tranche reste UNE ligne distincte dans
--- orphee_clipper_gemini_runs (jamais regroupées) — nullable : NULL pour le
--- mode "single" existant, qui reste disponible pour comparer.
+-- Chunked analysis: one row per slice in orphee_clipper_gemini_runs. NULL in "single" mode.
 
 ALTER TABLE orphee_clipper_gemini_runs
   ADD COLUMN IF NOT EXISTS chunk_index          INTEGER,

@@ -1,9 +1,5 @@
--- Historique des appels Gemini du clipper (un run = un appel detect_contents
--- facturé). orphee_clipper_sources.gemini_raw_text/gemini_contents_raw ne
--- gardent que le DERNIER appel (écrasés à chaque /retry force=true) — sans
--- cette table, un run forcé qui rappelle Gemini plusieurs fois (test de
--- variabilité/stabilité) ne laisse aucune trace des réponses précédentes,
--- rendant impossible toute comparaison entre runs après coup.
+-- History of Gemini calls (one run = one billed call). The source row only keeps the LAST answer, so
+-- this table allows comparing runs.
 
 CREATE TABLE IF NOT EXISTS orphee_clipper_gemini_runs (
   id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),

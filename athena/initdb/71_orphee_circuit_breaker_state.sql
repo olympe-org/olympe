@@ -1,6 +1,4 @@
--- Disjoncteur partagé entre workers (phase B, tâche 2, 2026-11-18) : état
--- persisté en base (pas en mémoire d'un process) pour que TOUS les workers
--- voient la même ouverture/fermeture, et que l'admin puisse la consulter.
+-- Circuit breaker shared by workers, stored in the database so that all see the same state.
 
 CREATE TABLE IF NOT EXISTS orphee_circuit_breaker_state (
   resource_name          TEXT PRIMARY KEY,

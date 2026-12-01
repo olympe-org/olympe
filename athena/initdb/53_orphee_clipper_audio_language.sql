@@ -1,6 +1,4 @@
--- Langue audio choisie à l'analyse (distincte de la langue des sous-titres,
--- choisie par clip au montage — voir orphee_clipper_clip_settings.subtitles,
--- JSONB, pas de migration nécessaire pour ça).
+-- Audio language chosen for the analysis (distinct from the subtitle language chosen per clip).
 
 ALTER TABLE orphee_clipper_sources
   ADD COLUMN IF NOT EXISTS audio_language_requested TEXT,

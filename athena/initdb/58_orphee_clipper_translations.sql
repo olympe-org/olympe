@@ -1,23 +1,20 @@
--- ── Orphée — clipper IA : traductions de contenu (place réservée) ───────────
+-- ── Orphée: AI clipper, content translations ────────────────────────────────
 --
--- Pas de service de traduction pour l'instant (viendra après la phase 4,
--- rendu) — juste la forme des données pour ne pas bloquer ce chantier plus
--- tard : une traduction par (contenu, langue), sous-titres avec leurs propres
--- timecodes (indépendants de transcript_words, pour pouvoir être édités à la
--- main sans toucher à la transcription d'origine) + les champs texte traduits.
+-- One translation per (content, language). Subtitles have their own timecodes, so they can be edited
+-- without touching the original transcript.
 
 CREATE TABLE IF NOT EXISTS orphee_clipper_translations (
   id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   content_id UUID NOT NULL REFERENCES orphee_clipper_moments(id) ON DELETE CASCADE,
-  language   TEXT NOT NULL, -- code cible (ex. "en", "es") — jamais la langue d'origine
+  language   TEXT NOT NULL, -- target code (e.g. "en"), never the original language
 
-  phrases     JSONB NOT NULL DEFAULT '[]', -- [{ "start", "end", "text" }, ...] sous-titres traduits
+  phrases     JSONB NOT NULL DEFAULT '[]', -- [{ "start", "end", "text" }, ...] translated subtitles
   title       TEXT,
   hook        TEXT,
   description TEXT,
   hashtags    TEXT[] NOT NULL DEFAULT '{}',
 
-  edited BOOLEAN NOT NULL DEFAULT FALSE, -- corrigé à la main après la traduction automatique
+  edited BOOLEAN NOT NULL DEFAULT FALSE, -- edited by hand after the automatic translation
 
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()

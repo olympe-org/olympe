@@ -1,9 +1,7 @@
--- Montage, phase M4 : rendus via la file, lots, scènes versionnées, presets
--- personnels, recadrages mémorisés par chaîne. Migration additive uniquement :
--- aucune ligne n'est jamais supprimée (on versionne, on ajoute).
+-- Montage: renders through the queue, batches, versioned scenes, personal presets and crops
+-- remembered per channel. Additive only: nothing is ever deleted.
 
--- Scènes : une lignée (lineage_id) = les versions successives d'une même
--- scène. Modifier puis relancer un rendu ajoute une version, jamais d'UPDATE.
+-- Scenes: a lineage (lineage_id) is the successive versions of one scene. Editing adds a version.
 CREATE TABLE IF NOT EXISTS orphee_montage_scenes (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id     UUID NOT NULL REFERENCES orphee_users(id) ON DELETE CASCADE,
@@ -15,8 +13,7 @@ CREATE TABLE IF NOT EXISTS orphee_montage_scenes (
 CREATE UNIQUE INDEX IF NOT EXISTS ux_orphee_montage_scenes_version ON orphee_montage_scenes (lineage_id, version);
 CREATE INDEX IF NOT EXISTS idx_orphee_montage_scenes_user ON orphee_montage_scenes (user_id);
 
--- Lots : un envoi groupé depuis le clipper (N extraits d'une analyse), ou un
--- rendu seul (lot de 1). Un seul mail par lot, quand tous ses rendus sont finis.
+-- Batches: several extracts sent together, or a single render. One e-mail per finished batch.
 CREATE TABLE IF NOT EXISTS orphee_montage_batches (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id        UUID NOT NULL REFERENCES orphee_users(id) ON DELETE CASCADE,
@@ -65,7 +62,7 @@ CREATE OR REPLACE TRIGGER trg_orphee_montage_renders_updated
 BEFORE UPDATE ON orphee_montage_renders
 FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- Réveil des flux de suivi (même canal que la file, payload = id du rendu).
+-- Wakes the tracking streams (same channel as the queue, payload: the render id).
 CREATE OR REPLACE FUNCTION orphee_montage_renders_notify() RETURNS trigger AS $$
 BEGIN
   IF (OLD.status IS DISTINCT FROM NEW.status OR OLD.progress IS DISTINCT FROM NEW.progress
@@ -80,8 +77,7 @@ CREATE OR REPLACE TRIGGER trg_orphee_montage_renders_notify
   AFTER UPDATE ON orphee_montage_renders
   FOR EACH ROW EXECUTE FUNCTION orphee_montage_renders_notify();
 
--- Presets personnels : une scène sans ses sources (même forme que les presets
--- versionnés du dépôt). Jamais supprimés.
+-- Personal presets: a scene without its sources. Never deleted.
 CREATE TABLE IF NOT EXISTS orphee_montage_user_presets (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id     UUID NOT NULL REFERENCES orphee_users(id) ON DELETE CASCADE,
@@ -92,9 +88,8 @@ CREATE TABLE IF NOT EXISTS orphee_montage_user_presets (
 );
 CREATE INDEX IF NOT EXISTS idx_orphee_montage_user_presets_user ON orphee_montage_user_presets (user_id, created_at DESC);
 
--- Recadrage par couche mémorisé par chaîne source : historique en ajout seul,
--- le plus récent par (utilisateur, plateforme, chaîne, couche, forme) fait foi.
--- Remplace orphee_clipper_channel_regions (laissée en place, plus utilisée).
+-- Crop per layer remembered per source channel: append only, the latest per (user, platform, channel,
+-- layer, shape) wins. Replaces orphee_clipper_channel_regions, kept but unused.
 CREATE TABLE IF NOT EXISTS orphee_montage_channel_crops (
   id          BIGSERIAL PRIMARY KEY,
   user_id     UUID NOT NULL REFERENCES orphee_users(id) ON DELETE CASCADE,

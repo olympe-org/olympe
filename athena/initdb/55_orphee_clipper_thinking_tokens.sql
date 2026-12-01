@@ -1,5 +1,4 @@
--- Tokens de réflexion Gemini ("thinking"), facturés au tarif de sortie mais
--- suivis à part pour la visibilité admin (voir services/pricing.py).
+-- Gemini thinking tokens, billed at the output rate and tracked apart for admins.
 
 ALTER TABLE orphee_clipper_sources
   ADD COLUMN IF NOT EXISTS gemini_thinking_tokens BIGINT;

@@ -1,39 +1,24 @@
--- Robustesse clipper : suivi par étape + persistance immédiate des résultats
--- Gemini/Whisper + mode sans transcription + retry.
---
--- Déclenché par l'incident source fa203897-f342-4129-a2b7-48a5568e50bf :
--- Gemini et Whisper avaient déjà répondu (donc déjà facturés) quand l'étape
--- miniatures a planté sur un disque devenu read-only — mais rien n'était
--- persisté avant la toute fin du pipeline, donc le résultat payé a été perdu.
+-- Clipper robustness: status per step, Gemini and Whisper results persisted at once (a paid result
+-- must survive a later failure), mode without transcription, and retry.
 
 ALTER TABLE orphee_clipper_sources
-  -- Statut par étape : { "download": {status, started_at, finished_at,
-  -- error_code, message}, "lowres_audio": {...}, "gemini": {...},
-  -- "whisper": {...}, "recalibrate": {...}, "thumbnails": {...},
-  -- "proxy_720p": {...} }. status ∈ pending|running|done|failed|skipped.
+  -- Status per step: { "<step>": {status, started_at, finished_at, error_code, message} }.
+  -- status is pending, running, done, failed or skipped.
   ADD COLUMN IF NOT EXISTS steps JSONB NOT NULL DEFAULT '{}',
 
-  -- Avertissements non bloquants (ex. étape non critique en échec) —
-  -- l'analyse reste `analyzed`, le front affiche ces messages au lieu
-  -- d'échouer purement et simplement.
+  -- Non blocking warnings: the analysis stays `analyzed` and the front shows these messages.
   ADD COLUMN IF NOT EXISTS warnings JSONB NOT NULL DEFAULT '[]',
 
-  -- false : Gemini tourne seul, pas d'appel Whisper, recalage par silence
-  -- (ffmpeg silencedetect) plutôt que par mot.
+  -- false: Gemini alone, no Whisper call; boundaries snap to silences instead of words.
   ADD COLUMN IF NOT EXISTS transcribe BOOLEAN NOT NULL DEFAULT TRUE,
 
-  -- Réponse Gemini brute (texte JSON tel que reçu, avant tout filtrage
-  -- métier) — persistée dès réception, pour ne jamais perdre un appel payé
-  -- même si une étape suivante plante.
+  -- Raw Gemini answer, saved as soon as received so that a paid call is never lost.
   ADD COLUMN IF NOT EXISTS gemini_raw_text TEXT,
 
-  -- Contenus Gemini après parsing/validation mais AVANT recalage et offset
-  -- (donc encore en secondes-dans-le-fichier téléchargé) — permet à /retry
-  -- de reprendre à l'étape recalage sans rappeler Gemini.
+  -- Contents after parsing but BEFORE recalibration and offset (seconds in the downloaded file), so a
+  -- retry can resume at recalibration without calling Gemini.
   ADD COLUMN IF NOT EXISTS gemini_contents_raw JSONB,
 
-  -- Mots Whisper en secondes-dans-le-fichier (avant offset vers la plage
-  -- demandée) — permet à /retry de reprendre après Whisper sans le rappeler.
-  -- transcript_words (existant) reste la version finale (offset, utilisée
-  -- par le rendu/sous-titres).
+  -- Whisper words in file seconds (before the offset), so a retry can resume after Whisper.
+  -- transcript_words is the final, offset version used by rendering.
   ADD COLUMN IF NOT EXISTS transcript_words_raw JSONB;

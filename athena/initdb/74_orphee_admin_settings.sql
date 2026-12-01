@@ -1,11 +1,6 @@
--- Réglages admin versionnés + journal d'audit (phase B, tâche 4, 2026-11-18)
--- — un réglage (prompt, prix, modèle, paramètre clipper, plafond, kill
--- switch, quota par défaut...) n'est JAMAIS écrasé ni supprimé : chaque
--- changement ajoute une nouvelle version. "Valeur courante" = la version la
--- plus récente dont effective_from <= l'instant demandé (now() par défaut,
--- une date passée pour retrouver le prix en vigueur à l'époque d'un appel
--- déjà facturé). "Rollback" = ajoute une NOUVELLE version qui recopie la
--- valeur d'une version antérieure — jamais une réactivation en place.
+-- Versioned admin settings with an audit log. A setting is never overwritten or deleted: each change
+-- adds a version. The current value is the latest one whose effective_from has passed (a past date
+-- gives the price in force then). A rollback adds a new version copying an earlier one.
 
 CREATE TABLE IF NOT EXISTS orphee_admin_settings (
   id              BIGSERIAL PRIMARY KEY,

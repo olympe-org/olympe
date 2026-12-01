@@ -1,7 +1,5 @@
--- Historique des étapes PAR TENTATIVE (brief phase A, résistance, suite,
--- 2026-11-18), visible admin — additif : orphee_clipper_sources.steps reste
--- la logique de reprise actuelle (statut courant, inchangée), cette table
--- ne fait qu'empiler ce que chaque tentative y écrase.
+-- Step history per attempt, for admins: orphee_clipper_sources.steps stays the resume logic, and this
+-- table keeps what each attempt overwrites there.
 
 CREATE TABLE IF NOT EXISTS orphee_clipper_step_history (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -1,13 +1,10 @@
--- Refonte quota/crédits clipper :
--- - plus de réservation/remboursement : seule une analyse RÉUSSIE avec du
---   contenu consomme le quota (d'abord la période, puis le bonus) ;
--- - le solde bonus vit sur le compte (ne se réinitialise jamais), pas dans
---   l'usage par période (qui, lui, se réinitialise) ;
--- - l'usage est rangé par période (period_start/period_end), pas par
---   year_month — pour préparer des cycles de facturation non calendaires
---   (abonnements) plus tard.
+-- Clipper quota and credits:
+-- - no reservation or refund: only a SUCCESSFUL analysis with content consumes credit (the period
+--   quota first, then the bonus);
+-- - the bonus balance lives on the account and never resets, unlike the usage of a period;
+-- - usage is stored per period (period_start, period_end), which allows non calendar billing cycles.
 
--- ── Solde bonus sur le compte ────────────────────────────────────────────────
+-- ── Bonus balance on the account ────────────────────────────────────────────
 
 ALTER TABLE orphee_users
   ADD COLUMN IF NOT EXISTS clipper_bonus_credits INTEGER NOT NULL DEFAULT 0;
@@ -18,7 +15,7 @@ ALTER TABLE orphee_users
   ADD CONSTRAINT chk_orphee_users_clipper_bonus_credits_non_negative CHECK (clipper_bonus_credits >= 0);
 
 
--- ── Historique des ajustements bonus (qui, combien, quand, pourquoi) ───────
+-- ── History of bonus adjustments (who, how much, when, why) ─────────────────
 
 CREATE TABLE IF NOT EXISTS orphee_clipper_credit_adjustments (
   id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -32,7 +29,7 @@ CREATE TABLE IF NOT EXISTS orphee_clipper_credit_adjustments (
 CREATE INDEX IF NOT EXISTS idx_orphee_clipper_credit_adjustments_user_id ON orphee_clipper_credit_adjustments(user_id);
 
 
--- ── orphee_clipper_usage : refonte par période + nouveaux compteurs ────────
+-- ── orphee_clipper_usage: per period, with new counters ─────────────────────
 
 ALTER TABLE orphee_clipper_usage
   ADD COLUMN IF NOT EXISTS period_start DATE,
@@ -43,17 +40,14 @@ ALTER TABLE orphee_clipper_usage
   ADD COLUMN IF NOT EXISTS analyses_empty       INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS bonus_consumed       INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS contents_proposed    INTEGER NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS contents_selected    INTEGER NOT NULL DEFAULT 0, -- phase 4, à 0 pour l'instant
-  ADD COLUMN IF NOT EXISTS clips_generated      INTEGER NOT NULL DEFAULT 0, -- phase 5, à 0 pour l'instant
+  ADD COLUMN IF NOT EXISTS contents_selected    INTEGER NOT NULL DEFAULT 0, -- not used yet, 0
+  ADD COLUMN IF NOT EXISTS clips_generated      INTEGER NOT NULL DEFAULT 0, -- not used yet, 0
   ADD COLUMN IF NOT EXISTS gemini_input_tokens    BIGINT NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS gemini_output_tokens   BIGINT NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS gemini_thinking_tokens BIGINT NOT NULL DEFAULT 0;
 
--- Backfill des lignes existantes (year_month 'YYYY-MM' -> period_start/end).
--- Les anciens tokens n'étaient pas séparés entrée/sortie/réflexion : on les
--- range dans gemini_output_tokens (hypothèse la plus coûteuse, donc la plus
--- sûre) plutôt que de deviner une répartition — c'est une perte d'historique
--- ponctuelle, pas un calcul faux sur les nouvelles lignes.
+-- Backfill of existing rows (year_month -> period_start/end). Former tokens were not split, so they
+-- count as output tokens, the most expensive and therefore safest assumption.
 UPDATE orphee_clipper_usage
 SET period_start = to_date(year_month, 'YYYY-MM'),
     period_end   = to_date(year_month, 'YYYY-MM') + INTERVAL '1 month',
