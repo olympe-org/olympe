@@ -2212,3 +2212,20 @@ l'aperçu — agrandissement > ×2, crop corrigé au ratio réel, typewriter tro
 | `GET /clipper/sources/{id}/stream` | `GET /tracking/analysis/{id}/stream` |
 | Corps `{"subtitle_language"}` de `POST /clipper/moments/{id}/transcribe` | plus de corps : transcription toujours dans la langue d'origine ; la langue d'affichage se choisit dans la piste de sous-titres de la scène |
 | Suivi des rendus via `/jobs/{id}/...` (`download`, `share-link`, `DELETE`) | `/montage/videos/{id}/file`, `/montage/videos/{id}/share-link`, `/montage/renders/{id}/cancel` (les routes `/jobs/{id}/...` restent pour les téléchargements simples) |
+
+## Écarts possibles entre l'aperçu d'un navigateur et la vidéo
+
+- **Mesure du texte :** Pillow (avec raqm) mesure à 4 fois la taille, sans arrondi au pixel ; une ligne qui tient à 1 ou
+  2 px près peut passer à la ligne d'un seul côté. `below` suit les lignes réellement rendues.
+- **Lissage et compression :** l'anticrénelage diffère, et le `yuv420p` adoucit les bords des textes colorés.
+- **Ombre :** flou gaussien de Pillow, proche du `text-shadow` CSS mais pas au pixel près.
+- **Emojis :** toujours Apple Color Emoji. Avec `decoration` ou dans un classement avec `rank_gap`, ils descendent de
+  0,125 em sous la ligne de base (mesuré dans Chrome sur macOS). Windows et Android affichent d'autres emojis ; iOS n'a
+  pas été mesuré.
+- **Classement :** ffmpeg place les calques sur des pixels pairs : jusqu'à 2 px d'écart en hauteur, et 1 px de décalage
+  si `zone.x` ou `zone.y` est impair.
+- **Textes sans `decoration` :** ancien modèle, où la hauteur d'un mot dépend de ses lettres. `{"type": "plain"}` suit le
+  modèle du navigateur (cette décoration ignore `style.border`). Avec `decoration`, un `\n` compte comme une espace.
+
+`GET /montage/config` publie les valeurs par défaut des décorations (`default_line_height`, `default_accent`,
+`default_accent_text`) et du repère de classement (`rank_marker.max_length`, 32 points de code).

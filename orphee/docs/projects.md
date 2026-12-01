@@ -212,8 +212,8 @@ défaut), `pinned`, `project_id`, `file_url`,
 des sources) dans la langue de publication ; `null` pour un téléchargement.
 
 Aucune route de l'utilisateur ne donne accès aux vidéos d'un autre compte, admin compris (`404`).
-Un admin les consulte, en lecture seule et avec journal, par `/admin/users/{user_id}/videos` (voir
-`docs/lot3_acces/README.md`).
+Un admin les consulte, en lecture seule et avec journal, par `/admin/users/{user_id}/videos`
+([administration.md](administration.md)).
 
 ### Régénération : une seule ligne par vidéo
 
@@ -483,3 +483,23 @@ Variables d'environnement (défaut) :
 | `PUBLICATION_INVALID` | 422 | titre, hashtags ou description de publication invalides |
 | `SEARCH_LIMIT_REACHED` | 429 | limite horaire de recherches YouTube (`retry_after_seconds`) |
 | `SEARCH_UNAVAILABLE` | 503 | recherche YouTube momentanément indisponible (Pi hors ligne) |
+
+## Compléments de la Bibliothèque et des projets
+
+| Élément | Contenu |
+|---|---|
+| `GET /videos` | `origin` (`clip`, `montage`, `download`), `montage_type` (`compilation`, `ranking` ou `null`), `source` `{title, channel, url}` (`null` pour ce qui n'a jamais été enregistré) ; une miniature du serveur est une adresse **relative signée** |
+| `DELETE /videos/{id}` | `{id, removed, freed_bytes}`, **irréversible** (`DELETE /videos/{id}/file` ne libère que le fichier) |
+| `GET /projects`, `/projects/recent` | `moments_count`, `clips_count` ; les projets **sans source** sont masqués (`include_empty=true`), rien n'est supprimé |
+| `GET /clipper/history?clips=with\|without` | `moments_count`, `clips_count`, `channel_name`, `duration_seconds`, `moment_scores`, `retention_ends_at` (toujours `null`), `files_expire_at` (`null` si les fichiers sont partis) |
+| `POST /clipper/sources/{id}/project` | `{project_id, created}`, sans crédit, idempotent ; `404 SOURCE_NOT_FOUND`, `409 SOURCE_NOT_ANALYZED` |
+| `prepared_languages` (chaque moment d'une analyse) | langues de sous-titres déjà prêtes pour le **passage par défaut entier** du moment (à la milliseconde) |
+| `GET /clipper/sources/{id}/filmstrip` | une planche d'images : `{image_url, columns, rows, frame_width, frame_height, interval_seconds, times, media_expires_at}`, de gauche à droite puis de haut en bas ; `times` en secondes de la vidéo source ; 60 images au plus, espacées d'au moins 1 s. `409 SOURCE_NOT_READY`, `410 SOURCE_FILES_EXPIRED`, `500 FILMSTRIP_FAILED` |
+| `GET /shared/{token}` | aussi `owner_username` (`null` si l'identifiant est une adresse mail), `is_owner` (session facultative), `publication` (`null` pour un téléchargement), `media_type`, `quality` |
+| `GET /tracking/history?period=all\|today\|week` | 7 jours de réussites et d'échecs, sans les annulations ; `today` part de minuit à Paris, `week` du lundi ; `credits_refunded` seulement pour une analyse en échec ; `video_id` à `null` pour une vidéo retirée |
+| `queue.previous_title` | uniquement pour une tâche **du même compte** (la file est commune : la position compte tout le monde) |
+| Rendu en file ou en cours | `data.thumbnail_url` : image de la source du premier extrait, ou `null` |
+
+`GET /montage/config` donne aussi `montage_rules`, `supported_sources`, `download` et `limits.max_clips` (10). Un
+classement de moins de 3 extraits est refusé **au lancement** (`422 SCENE_INVALID`), pas à la validation ni à
+l'enregistrement. `GET /clipper/costs` est public.

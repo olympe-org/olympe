@@ -260,7 +260,7 @@ l'échéance qu'ils avaient, **fin + durée des rendus**, et `expires_at` affich
 
 ### Ce que l'API renvoie
 
-Contrat à jour : [`lot5_conservation/openapi.json`](lot5_conservation/openapi.json) (les champs ci-dessous sont dans les
+Contrat à jour : [`openapi.json`](openapi.json) (les champs ci-dessous sont dans les
 descriptions des routes : ces réponses n'ont pas de schéma typé).
 
 - `expires_at` (`/videos` liste et détail, projets, `/admin/users/{id}/videos`) : selon le type ; `null` si épinglé ou

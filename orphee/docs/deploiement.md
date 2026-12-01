@@ -1,0 +1,95 @@
+# Mise en service d'Orphée
+
+> **Sécurité.** La version actuellement sur `origin/main` donne le texte d'un « lien » tel quel à `yt-dlp`, y compris
+> sur `GET /jobs/preview`, public : un visiteur peut y glisser une option de la commande ou faire appeler une adresse
+> du serveur (confirmé en local). Le code actuel corrige ces deux points (voir [securite.md](securite.md)). Tant qu'un
+> serveur n'a pas ce code, il reste exposé. De même, sans lui, un admin garde l'accès aux données des autres comptes.
+
+Les commandes se lancent depuis le dossier `olympe`.
+
+## 1. Sauvegarder la base
+
+```bash
+docker exec olympe-athena sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > sauvegarde.dump
+```
+
+## 2. Voir quelles migrations manquent
+
+Les fichiers de `athena/initdb/` ne sont lus automatiquement qu'à la **création** d'une base. Sur une base existante,
+rien n'est appliqué tout seul. Cette requête ne modifie rien :
+
+```bash
+docker exec -i olympe-athena sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < orphee/docs/etat_migrations.sql
+```
+
+`origin/main` s'arrête à la migration 78 : une base issue de cette version a besoin des migrations **79 à 93**.
+
+## 3. Appliquer, dans l'ordre, **avant** de démarrer le nouveau code
+
+Une à la fois, en s'arrêtant à la première erreur :
+
+```bash
+docker exec -i olympe-athena sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < athena/initdb/79_orphee_projects.sql
+```
+
+| N° | Ajoute | Le retour arrière (`athena/initdb_down/`) **efface** |
+|---|---|---|
+| 79 | projets | **tous les projets** (les vidéos restent) |
+| 80 | épingles, liens de partage | liens de partage, épingles |
+| 81 | réglages de l'utilisateur | réglages et leur historique |
+| 82 | recherche YouTube | cache et journal des recherches |
+| 83 | textes de publication modifiés | les textes modifiés par les utilisateurs |
+| 84 | étape la plus avancée d'un projet | cette information |
+| 85 | qualité des téléchargements | qualités demandées et obtenues |
+| 86 | compte : demandes d'accès, sessions, liens, crédits, préférences | tout le contenu de ces tables et colonnes |
+| 87 | retrait de la Bibliothèque, source et miniature | ces informations (les vidéos retirées réapparaîtraient) |
+| 88 | **données, facultative** : anciens projets « Télécharger » terminés passés à `done` | rien : il rétablit l'état sauvegardé |
+| 89 | état du service, incidents | contrôles et incidents |
+| 90 | journal des accès administrateur | ce journal |
+| 91 | archive des données d'un compte | journal et états des archives |
+| 92 | suppression de compte | **les statistiques conservées des comptes supprimés**, impossibles à recalculer |
+| 93 | dimensions des téléchargements | ces dimensions |
+
+Les retours arrière se lancent à la main, **du plus grand numéro au plus petit**. La 88 peut être appliquée plus tard,
+ou pas du tout. Les migrations 85, 86, 87 et 89 sont indispensables à la connexion, à la Bibliothèque et aux
+téléchargements ; les autres le sont à leur fonction.
+
+**Vérifié** sur une base PostgreSQL 16 jetable, presque vide : 79 à 93 s'appliquent et se rejouent sans changer la
+structure, et les retours arrière de 93 à 79 rendent exactement celle de la migration 78. **Pas essayé sur de vraies
+données.**
+
+## 4. Configuration
+
+- Toutes les variables ajoutées sont **facultatives** : voir `.env.example`, qui donne les défauts.
+- Une valeur déjà présente dans un `.env` ou dans un réglage admin l'emporte sur un nouveau défaut. À vérifier :
+  `MONTAGE_MAX_CLIPS` (désormais 10, avant 20) et `STORAGE_RENDER_EXPIRY_NOTICE_DAYS` (2, avant 3).
+- `LLM_MODE` : `real` en production ; `fake` pour tester sans appel payant.
+- Le port 8001 n'est publié que sur `127.0.0.1` : le public passe par Caddy.
+- Les dépendances Python ont changé : reconstruire les images.
+
+## 5. Démarrer
+
+Le **worker** doit tourner et servir les files `clipper` et `video`.
+
+```bash
+docker compose up -d --build orphee orphee-worker
+```
+
+Livrer le front **en même temps** : plusieurs réponses de l'API ont changé (accès admin, Bibliothèque, téléchargements,
+compte). Voir [openapi.json](openapi.json) et les documents de référence.
+
+## 6. Après le démarrage
+
+- **Conservation des téléchargements (48 h).** Au premier passage, le code enregistre la date de mise en service : les
+  téléchargements terminés avant gardent leur ancienne échéance. Après un retour en arrière, lire
+  [storage.md](storage.md) §12 **avant** de redéployer.
+- **Dimensions des anciens téléchargements**, simulation puis écriture :
+
+  ```bash
+  docker exec olympe-orphee python3 scripts/backfill_download_dimensions.py
+  docker exec olympe-orphee python3 scripts/backfill_download_dimensions.py --apply
+  ```
+
+  `--exclude-user NOM` laisse un compte de côté. Seuls les champs vides des fichiers encore présents sont remplis.
+- Essayer au moins une connexion, un téléchargement, une analyse et un rendu.
