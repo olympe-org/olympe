@@ -199,6 +199,7 @@ async def test_moment_texts_are_translated_once_and_stored(translation_env, monk
   monkeypatch.setattr(translations.translation_store, "db_get_content_translation", _async(None))
   monkeypatch.setattr(translations.translation_store, "db_insert_content_translation",
                       lambda *a: stored.append(a) or _async(None)())
+  monkeypatch.setattr(translations.publication_store, "get_current", _async(None))   # no edit by the user
   moment = {"id": "m1", "audio_language_used": "fr", "publish_title": "Le titre", "publish_hook": "",
             "publish_description": "desc", "publish_hashtags": ["#jeu"]}
   texts = await translations.moment_texts_in(moment, "en")

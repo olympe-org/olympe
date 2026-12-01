@@ -43,7 +43,9 @@ LEASE = task_queue.TaskLease(task_id="t1", worker_id="w", lease_token=1)
 @pytest.fixture
 def store(monkeypatch):
   fake = montage_store_fake.install(monkeypatch)
-  monkeypatch.setattr(admin_settings, "get_effective", _async(False))
+  async def default_settings(key, fallback, as_of=None):   # no admin override: kill switch off, default retention
+    return fallback
+  monkeypatch.setattr(admin_settings, "get_effective", default_settings)
   return fake
 
 
@@ -51,7 +53,8 @@ def store(monkeypatch):
 def mails(monkeypatch):
   sent = []
   monkeypatch.setattr(montage_task_handler, "send_montage_batch_report",
-                      lambda user_id, title, renders: sent.append((user_id, title, [r["status"] for r in renders])) or _async(None)())
+                      lambda user_id, title, renders, *_, **__:
+                        sent.append((user_id, title, [r["status"] for r in renders])) or _async(None)())
   return sent
 
 

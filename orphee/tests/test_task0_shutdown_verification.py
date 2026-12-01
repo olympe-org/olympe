@@ -1,6 +1,7 @@
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 from app import task_queue
 
@@ -18,7 +19,7 @@ def test_log_file_is_complete_on_disk_after_flush_and_os_exit(tmp_path):
     os._exit(0)
   """)
   proc = subprocess.run(
-    [sys.executable, "-c", script], capture_output=True, text=True, timeout=10, cwd="/app",
+    [sys.executable, "-c", script], capture_output=True, text=True, timeout=10, cwd=Path(__file__).resolve().parents[1],   # holds `app`: /app in the container
   )
   assert proc.returncode == 0, proc.stderr
 

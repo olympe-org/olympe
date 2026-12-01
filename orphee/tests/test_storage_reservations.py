@@ -2,6 +2,7 @@
 import asyncio
 import dataclasses
 import uuid
+from datetime import datetime, timezone
 
 import psycopg
 import pytest
@@ -265,7 +266,10 @@ def purge(monkeypatch):
 
   async def renders(ttl, user_id=None, only_before_age_hours=0.0, limit=None):
     state["min_age"] = only_before_age_hours
-    return [{"id": f"r{i}"} for i in range(5)]
+    return [{"id": f"r{i}", "finished_at": datetime(2026, 1, 1 + i, tzinfo=timezone.utc)} for i in range(5)]
+
+  async def jobs(rule, user_id=None, only_before_age_hours=0.0, limit=None):
+    return []
 
   async def purge_renders(rows, reason, state_name="expired", dry_run=False):
     state["purged"].append(("render", rows[0]["id"], reason))
@@ -275,6 +279,7 @@ def purge(monkeypatch):
   patch_package(monkeypatch, retention, "purge_source_files", purge_sources)
   patch_package(monkeypatch, retention, "find_expired_renders", renders)
   patch_package(monkeypatch, retention, "purge_render_files", purge_renders)
+  patch_package(monkeypatch, retention, "find_expired_jobs", jobs)
   return state
 
 
