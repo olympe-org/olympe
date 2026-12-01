@@ -62,3 +62,11 @@ async def test_no_public_get_route_gives_the_revenue(client, revenue):
     assert b"money_earned" not in answer.content and b"8765.43" not in answer.content, path
     tried.append(path)
   assert {"/metrics", "/status", "/clipper/costs"} <= set(tried)
+
+
+async def test_a_revenue_never_entered_is_null_not_zero(client, revenue):
+  await db_execute("UPDATE orphee_users SET is_admin = true WHERE id = %s", (str(revenue["id"]),))
+  await db_execute("UPDATE orphee_metrics SET money_earned = NULL")
+  assert client.get("/admin/metrics", headers=_signed_in(revenue)).json()["money_earned"] is None
+  client.patch("/admin/metrics", json={"money_earned": 0}, headers=_signed_in(revenue))
+  assert client.get("/admin/metrics", headers=_signed_in(revenue)).json()["money_earned"] is not None

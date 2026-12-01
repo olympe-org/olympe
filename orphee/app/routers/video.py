@@ -19,10 +19,13 @@ from ..media_access import authorize_file_request, missing_resource
 from ..projects.launch import launch_project
 from ..storage import fsops, paths, retention
 from ..videos import regeneration, shares
-from ..videos.constants import KIND_DOWNLOAD
+from ..videos.constants import (
+  FILE_DELETION_FAILED, KIND_DOWNLOAD, SOURCE_URL_MISSING, VIDEO_FILE_ALREADY_REMOVED, VIDEO_FILE_PRESENT,
+  VIDEO_NOT_FINISHED,
+)
 from ..db import get_db
 from ..job_store import (
-  DONE, ACTIVE_STATUSES, DownloadLimitReached, create_job, db_delete_job,
+  DONE, ACTIVE_STATUSES, DownloadDurationReached, DownloadLimitReached, create_job, db_delete_job,
   db_get_job, db_insert_job,
   final_path,
 )
@@ -121,6 +124,14 @@ async def _create_download(body: DownloadRequest, user: dict, previous_job_id: O
   has_start = bool(body.start_time and body.start_time.strip())
   if has_start != (body.duration is not None):
     raise api_error(400, "PASSAGE_INCOMPLETE", "Indique à la fois le début et la durée du passage, ou aucun des deux.")
+  start_seconds = downloads.passage_start(body.start_time) if has_start else None
+  if has_start:
+    if start_seconds is None or body.duration <= 0:
+      raise api_error(400, downloads.PASSAGE_INVALID, "Ce passage n'est pas valide.",
+                      action="Indique un début (HH:MM:SS) et une durée positive.")
+    if body.duration > config.DOWNLOAD_MAX_FULL_SECONDS:
+      raise api_error(400, downloads.PASSAGE_TOO_LONG, f"Un passage dure {full_limit_label()} au maximum.",
+                      action="Choisis un passage plus court.", limit_seconds=config.DOWNLOAD_MAX_FULL_SECONDS)
 
   user_id = str(user["id"])
 
@@ -130,15 +141,21 @@ async def _create_download(body: DownloadRequest, user: dict, previous_job_id: O
     raise _unreadable_link(e)
 
   source_duration = info.get("duration")
-  # Instagram often gives no duration, and without it no passage can be chosen: the whole video is
-  # accepted there, within the limits of _within_limits, and measured once downloaded.
-  unknown_duration = not has_start and not source_duration and detect_platform(body.url) == "instagram"
-  # A passage is required unless the video is known to be under one hour: an unknown duration (live,
-  # or an extractor without it) could mean an unlimited download.
-  if not has_start and not unknown_duration and (not source_duration or source_duration > config.DOWNLOAD_MAX_FULL_SECONDS):
+  if has_start and source_duration and start_seconds >= source_duration:
+    raise api_error(
+      400, downloads.PASSAGE_OUT_OF_RANGE,
+      f"Le début du passage ({downloads.clock(start_seconds)}) dépasse la fin de la vidéo "
+      f"({downloads.clock(source_duration)}).",
+      action="Choisis un début avant la fin de la vidéo.", source_duration_seconds=source_duration)
+  # A passage is required unless the video is known to be short enough: an unknown duration (live,
+  # or an extractor without it) could mean an unlimited download. Except on Instagram, where the
+  # whole video is then taken within the limits of _within_limits.
+  platform = detect_platform(body.url)
+  if not has_start and downloads.needs_passage(platform, source_duration, config.DOWNLOAD_MAX_FULL_SECONDS):
     raise api_error(
       400, "RANGE_REQUIRED", f"Cette vidéo dépasse {full_limit_label()}, ou sa durée est inconnue.",
       action="Indique un début et une durée.")
+  unknown_duration = not has_start and not source_duration
 
   now = datetime.now(ZoneInfo("Europe/Paris"))
   fallback_slug = info.get("title") or f"download-{user['username']}-{now.strftime('%Y-%m-%d-%Hh%M')}"
@@ -149,7 +166,18 @@ async def _create_download(body: DownloadRequest, user: dict, previous_job_id: O
     await db_insert_job(job["job_id"], user_id, slug, body.url, body.start_time, body.duration, previous_job_id,
                         project_id, info.get("thumbnail"),
                         requested_quality=body.quality, max_active=await max_active_downloads(),
-                        source_title=info.get("title"), source_channel=info.get("channel"))
+                        source_title=info.get("title"), source_channel=info.get("channel"),
+                        counted_seconds=downloads.counted_seconds(
+                          body.duration, start_seconds, source_duration, config.DOWNLOAD_MAX_FULL_SECONDS),
+                        max_total_seconds=config.DOWNLOAD_MAX_TOTAL_SECONDS)
+  except DownloadDurationReached as e:
+    fsops.delete_quietly(paths.job_dir(user_id, job["job_id"]), "téléchargement refusé : durée totale atteinte")
+    raise api_error(
+      409, downloads.DOWNLOAD_TOTAL_DURATION_REACHED,
+      f"Tes téléchargements en cours ou en attente totalisent {downloads.clock(e.active)} : avec celui-ci "
+      f"({downloads.clock(e.requested)}), ils dépasseraient {downloads.clock(e.limit)}.",
+      action="Attends la fin de l'un d'eux, ou annule-en un.",
+      limit_seconds=e.limit, active_seconds=e.active, requested_seconds=e.requested)
   except DownloadLimitReached as e:
     fsops.delete_quietly(paths.job_dir(user_id, job["job_id"]), "téléchargement refusé : limite atteinte")
     raise api_error(
@@ -229,7 +257,7 @@ async def download_job(
     raise missing_resource(token, media_tokens.KIND_JOB_FILE, job_id, "Job introuvable.")
   by_token = await authorize_file_request(token, credentials, conn, media_tokens.KIND_JOB_FILE, job_id, job["user_id"])
   if job["status"] != DONE:
-    raise HTTPException(status_code=409, detail=f"La vidéo n'est pas encore prête (statut : {job['status']}).")
+    raise api_error(409, VIDEO_NOT_FINISHED, "La vidéo n'est pas encore prête.", status=job["status"])
 
   _assert_job_file_available(job)
   user_id = str(job["user_id"])
@@ -265,11 +293,12 @@ async def regenerate_job(job_id: str, user: dict = Depends(require_auth)):
   if not job or str(job["user_id"]) != str(user["id"]):
     raise HTTPException(status_code=404, detail="Job introuvable.")
   if job["status"] != DONE:
-    raise HTTPException(status_code=409, detail="Seul un téléchargement terminé peut être régénéré.")
+    raise api_error(409, VIDEO_NOT_FINISHED, "Seul un téléchargement terminé peut être régénéré.", status=job["status"])
   if (job.get("file_state") or "available") == "available":
-    raise HTTPException(status_code=409, detail="Cette vidéo est toujours sur le serveur : télécharge-la.")
+    raise api_error(409, VIDEO_FILE_PRESENT, "Cette vidéo est toujours sur le serveur : télécharge-la.")
   if not job.get("source_url"):
-    raise HTTPException(status_code=409, detail="L'adresse d'origine de cette vidéo n'a pas été conservée : relance un téléchargement depuis son lien.")
+    raise api_error(409, SOURCE_URL_MISSING, "L'adresse d'origine de cette vidéo n'a pas été conservée.",
+                    action="Relance un téléchargement depuis son lien.")
   body = DownloadRequest(url=job["source_url"], start_time=job.get("dl_start_time"), duration=job.get("dl_duration"),
                          job_name=job.get("title"),
                          # Downloads made before qualities existed were capped at 720p.
@@ -286,12 +315,13 @@ async def delete_job_file(job_id: str, user: dict = Depends(require_auth)):
   if not job or str(job["user_id"]) != str(user["id"]):
     raise HTTPException(status_code=404, detail="Job introuvable.")
   if job["status"] != DONE:
-    raise HTTPException(status_code=409, detail="Seul un téléchargement terminé a un fichier à supprimer.")
+    raise api_error(409, VIDEO_NOT_FINISHED, "Seul un téléchargement terminé a un fichier à supprimer.", status=job["status"])
   if (job.get("file_state") or "available") != "available":
-    raise HTTPException(status_code=409, detail="Le fichier de cette vidéo n'est déjà plus sur le serveur.")
+    raise api_error(409, VIDEO_FILE_ALREADY_REMOVED, "Le fichier de cette vidéo n'est déjà plus sur le serveur.",
+                    file_status=job["file_state"])
   result = await retention.purge_job_files([job], "user_deleted", "deleted")
   if result.failures:
-    raise HTTPException(status_code=500, detail="Le fichier n'a pas pu être supprimé, réessaie.")
+    raise api_error(500, FILE_DELETION_FAILED, "Le fichier n'a pas pu être supprimé, réessaie.")
   return {"id": job_id, "file_status": "deleted", "freed_bytes": result.freed_bytes,
           "detail": "Fichier supprimé ; la vidéo reste dans ton historique et peut être régénérée."}
 
@@ -342,7 +372,7 @@ async def _remove_family(user_id: str, members: list[dict]) -> None:
   done = [m for m in members if m["status"] == DONE]
   rows = [{"id": m["id"], "user_id": user_id} for m in done if m["file_state"] == "available"]
   if rows and (await retention.purge_job_files(rows, "user_deleted", "deleted")).failures:
-    raise HTTPException(status_code=500, detail="Le fichier n'a pas pu être supprimé, réessaie.")
+    raise api_error(500, FILE_DELETION_FAILED, "Le fichier n'a pas pu être supprimé, réessaie.")
   for member in done:
     await shares.revoke_share(member["id"])
   await regeneration.mark_removed(KIND_DOWNLOAD, [m["id"] for m in done])

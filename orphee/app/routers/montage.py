@@ -107,6 +107,7 @@ async def get_montage_config(user: dict = Depends(require_auth)):
     "download": {
       "qualities": list(downloads.QUALITIES), "default_quality": downloads.DEFAULT_QUALITY,
       "max_full_seconds": config.DOWNLOAD_MAX_FULL_SECONDS,
+      "max_total_seconds": config.DOWNLOAD_MAX_TOTAL_SECONDS,
       "max_active_per_user": await video_router.max_active_downloads(),
     },
     "subtitle_modes": list(constants.SUBTITLE_MODES),

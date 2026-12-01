@@ -21,8 +21,12 @@ router = APIRouter()
 
 async def require_admin(user: dict = Depends(require_auth)) -> dict:
   if not user["is_admin"]:
-    raise HTTPException(status_code=403, detail="Accès réservé aux administrateurs.")
+    raise api_error(403, "ADMIN_ONLY", "Accès réservé aux administrateurs.")
   return user
+
+
+def _username_taken(username: str) -> HTTPException:
+  return api_error(409, "USERNAME_TAKEN", f"Le nom d'utilisateur '{username}' est déjà pris.")
 
 
 # ── Schemas ───────────────────────────────────────────────────────────────────
@@ -122,7 +126,7 @@ async def create_user(
       row = await cur.fetchone()
     await conn.commit()
   except UniqueViolation:
-    raise HTTPException(status_code=409, detail=f"Le nom d'utilisateur '{body.username}' est déjà pris.")
+    raise _username_taken(body.username)
   return {"id": str(row["id"]), "username": row["username"], "email": row["email"],
           "is_admin": row["is_admin"], "features": row["features"], "max_jobs": row["max_jobs"],
           "clipper_monthly_quota": row["clipper_monthly_quota"], "created_at": row["created_at"]}
@@ -147,14 +151,17 @@ async def update_user(
     fields.append("clipper_monthly_quota = %s"); values.append(body.clipper_monthly_quota)
 
   if not fields:
-    raise HTTPException(status_code=400, detail="Aucun champ à mettre à jour.")
+    raise api_error(400, "NOTHING_TO_UPDATE", "Aucun champ à mettre à jour.")
 
   values.append(user_id)
   async with conn.cursor() as cur:
-    await cur.execute(
-      f"UPDATE orphee_users SET {', '.join(fields)} WHERE id = %s RETURNING id",
-      values,
-    )
+    try:
+      await cur.execute(
+        f"UPDATE orphee_users SET {', '.join(fields)} WHERE id = %s RETURNING id",
+        values,
+      )
+    except UniqueViolation:
+      raise _username_taken(body.username)
     if not await cur.fetchone():
       raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
   await conn.commit()
@@ -243,13 +250,14 @@ async def admin_metrics(
   _: dict = Depends(require_admin),
   conn: psycopg.AsyncConnection = Depends(get_db),
 ):
-  """The totals of GET /metrics, and the revenue (`money_earned`): administrators only."""
+  """The totals of GET /metrics, and the revenue (`money_earned`, null until it is entered):
+  administrators only."""
   async with conn.cursor() as cur:
     await cur.execute(
       "SELECT total_videos_created, total_duration_seconds, total_clips_used, money_earned FROM orphee_metrics LIMIT 1")
     row = await cur.fetchone()
   if not row:
-    return {"total_videos_created": 0, "total_duration_seconds": 0, "total_clips_used": 0, "money_earned": 0}
+    return {"total_videos_created": 0, "total_duration_seconds": 0, "total_clips_used": 0, "money_earned": None}
   return dict(row)
 
 

@@ -84,6 +84,8 @@ def video_item(row: dict, signer: MediaSigner, viewer: dict) -> dict:
   status = FILE_STATE_TO_STATUS.get(row["file_state"] or "available", "ready")
   ready = status == "ready"
   own = str(row["user_id"]) == str(viewer["id"])
+  # Not while a regeneration is queued or running, nor once one replaced it (`regenerated_id`).
+  regenerable = not ready and not row.get("regenerated_id")
 
   item = {
     "id": video_id,
@@ -103,13 +105,13 @@ def video_item(row: dict, signer: MediaSigner, viewer: dict) -> dict:
     "thumbnail_url": _thumbnail(row, signer),
     "status": status,
     "status_label": STATUS_LABELS[status],
-    "can_regenerate": not ready,
+    "can_regenerate": regenerable,
     "file_size_bytes": row.get("file_size_bytes"),
     "expires_at": row.get("expires_at"),
     "pinned": row.get("pinned_at") is not None,
     "project_id": str(row["project_id"]) if row.get("project_id") else None,
     "file_url": file_url(kind, video_id) if ready else None,
-    "regenerate_url": f"/videos/{video_id}/regenerate" if not ready else None,
+    "regenerate_url": f"/videos/{video_id}/regenerate" if regenerable else None,
     "regenerated_id": str(row["regenerated_id"]) if row.get("regenerated_id") else None,
     "link": deeplinks.video_url(video_id),
     "share": _share_from_row(row) if own else None,

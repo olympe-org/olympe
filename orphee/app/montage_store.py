@@ -104,6 +104,28 @@ async def update_render(render_id: str, **fields) -> None:
   )
 
 
+async def list_failed_renders(user_id: str, limit: int, offset: int) -> tuple[list[dict], int]:
+  """(page, total) of one account's failed renders, latest first, each with the latest render
+  started from it (`relaunched_*`)."""
+  rows = await fetch_all(
+    """
+    SELECT r.id, coalesce(r.title, b.title) AS title, r.created_at, r.finished_at, r.error, r.error_code,
+           n.id AS relaunched_id, n.status AS relaunched_status
+    FROM orphee_montage_renders r
+    JOIN orphee_montage_batches b ON b.id = r.batch_id
+    LEFT JOIN LATERAL (
+      SELECT id, status FROM orphee_montage_renders c WHERE c.previous_render_id = r.id
+      ORDER BY c.created_at DESC LIMIT 1) n ON true
+    WHERE r.user_id = %s AND r.status = 'failed'
+    ORDER BY r.created_at DESC, r.id LIMIT %s OFFSET %s
+    """,
+    (user_id, limit, offset),
+  )
+  total = await fetch_one(
+    "SELECT count(*)::int AS n FROM orphee_montage_renders WHERE user_id = %s AND status = 'failed'", (user_id,))
+  return rows, total["n"]
+
+
 # ── Personal presets ──────────────────────────────────────────────────────
 
 async def create_user_preset(user_id: str, name: str, description: Optional[str], template: dict) -> dict:

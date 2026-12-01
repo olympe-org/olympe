@@ -24,7 +24,7 @@ rien n'est appliqué tout seul. Cette requête ne modifie rien :
 docker exec -i olympe-athena sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < orphee/docs/etat_migrations.sql
 ```
 
-`origin/main` s'arrête à la migration 78 : une base issue de cette version a besoin des migrations **79 à 93**.
+`origin/main` s'arrête à la migration 78 : une base issue de cette version a besoin des migrations **79 à 95**.
 
 ## 3. Appliquer, dans l'ordre, **avant** de démarrer le nouveau code
 
@@ -52,14 +52,16 @@ docker exec -i olympe-athena sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" 
 | 91 | archive des données d'un compte | journal et états des archives |
 | 92 | suppression de compte | **les statistiques conservées des comptes supprimés**, impossibles à recalculer |
 | 93 | dimensions des téléchargements | ces dimensions |
+| 94 | durée comptée de chaque téléchargement (limite de 3 h) | ces durées |
+| 95 | revenu non saisi = `NULL` (le `0` par défaut devient `NULL`, une seule fois) | rien : `NULL` redevient `0` |
 
 Les retours arrière se lancent à la main, **du plus grand numéro au plus petit**. La 88 peut être appliquée plus tard,
-ou pas du tout. Les migrations 85, 86, 87 et 89 sont indispensables à la connexion, à la Bibliothèque et aux
+ou pas du tout. Les migrations 85, 86, 87, 89 et **94** sont indispensables à la connexion, à la Bibliothèque et aux
 téléchargements ; les autres le sont à leur fonction.
 
 **Vérifié** sur une base PostgreSQL 16 jetable, presque vide : 79 à 93 s'appliquent et se rejouent sans changer la
 structure, et les retours arrière de 93 à 79 rendent exactement celle de la migration 78. **Pas essayé sur de vraies
-données.**
+données.** Pour 94 et 95 : application, rejeu et retour arrière vérifiés de la même façon, un `0` saisi après coup reste.
 
 ## 4. Configuration
 
@@ -69,6 +71,8 @@ données.**
 - `LLM_MODE` : `real` en production ; `fake` pour tester sans appel payant.
 - Le port 8001 n'est publié que sur `127.0.0.1` : le public passe par Caddy.
 - Les dépendances Python ont changé : reconstruire les images.
+- La police `orphee/fonts/Apple-Color-Emoji.ttc` est **ignorée par git** : une image construite depuis un clone ne
+  l'a pas, et les emojis des titres sortent alors vides, sans erreur. Vérifier sa présence avant de construire.
 
 ## 5. Démarrer
 

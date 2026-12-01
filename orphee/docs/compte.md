@@ -1,6 +1,7 @@
 # Compte de l'utilisateur
 
-Les erreurs ont la forme `{"detail": {"code", "message", "action"?, …}}` ; un champ invalide au sens du schéma donne
+Les refus ont la forme `{"detail": {"code", "message", "action"?, …}}`, sauf ceux que le
+[catalogue](error_catalogue.md) liste comme « sans code » (dont les `401`) ; un champ invalide au sens du schéma donne
 le `422` habituel de FastAPI. Schémas exacts : [openapi.json](openapi.json).
 
 ## Accès, connexion et mot de passe

@@ -69,8 +69,10 @@ async def list_videos(
   pinned: Optional[bool] = Query(None),
   project_id: Optional[uuid.UUID] = Query(None),
   q: Optional[str] = Query(None, max_length=100, description="Search in the title"),
-  created_after: Optional[datetime] = Query(None),
-  created_before: Optional[datetime] = Query(None),
+  created_after: Optional[datetime] = Query(None, description="`created_at` at or after (the original's)"),
+  created_before: Optional[datetime] = Query(None, description="`created_at` strictly before"),
+  origin: Optional[Literal["clip", "montage", "download"]] = Query(None, description="Where the video comes from"),
+  shared: Optional[bool] = Query(None, description="With an active share link, or without"),
   sort: Literal["created_at", "finished_at", "title", "duration", "size", "expires_at"] = Query("created_at"),
   order: Literal["asc", "desc"] = Query("desc"),
   limit: int = Query(20, ge=1, le=100),
@@ -80,6 +82,10 @@ async def list_videos(
 ):
   """MY finished videos (administrators too), renders AND downloads, in their current state (`ready`, `expired`,
   `evicted`, `deleted`). Thumbnails are signed URLs usable as-is in `<img>`, valid until `media_expires_at`.
+
+  `counts` (`all`, `clip`, `montage`, `download`, `pinned`, `shared`): over the WHOLE library, only
+  `created_after` / `created_before` applying; `total` counts what ALL the filters keep. Both dates
+  compare `created_at`, which a regeneration does not change.
 
   `expires_at`: when this file will be removed, with the duration of its kind (downloads 48 h by default, clips
   and montages 30 days; null if pinned or already gone). A `share.expires_at` is never later than the file's."""
@@ -91,11 +97,13 @@ async def list_videos(
 
   policy = await load_policy()
   filters = {"kind": kind, "status": status, "pinned": pinned, "project_id": str(project_id) if project_id else None,
-             "q": q, "created_after": created_after, "created_before": created_before}
+             "q": q, "created_after": created_after, "created_before": created_before, "origin": origin, "shared": shared}
   rows, total = await store.list_videos(target, filters, sort, order == "desc", limit, offset, policy)
+  counts = await store.library_counts(target, filters, policy)
 
   signer = _signer(user, policy)
-  return {"total": total, "items": [video_item(row, signer, user) for row in rows], "media_expires_at": signer.expires_at}
+  return {"total": total, "counts": counts, "items": [video_item(row, signer, user) for row in rows],
+          "media_expires_at": signer.expires_at}
 
 
 @router.get("/{video_id}")
@@ -108,6 +116,8 @@ async def get_video(video_id: str, user: dict = Depends(require_auth)):
   if row["kind"] != KIND_DOWNLOAD:  # the full render (scene, warnings), for "Edit" and "Regenerate"
     render = await montage_store.get_render(video_id)
     item["render"] = render_view(render, user["is_admin"], ttl_days=policy.render_ttl_days)
+    if item["render"].get("video"):
+      item["render"]["video"]["can_regenerate"] = item["can_regenerate"]
   item["media_expires_at"] = signer.expires_at
   return item
 

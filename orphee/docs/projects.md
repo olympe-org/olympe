@@ -194,7 +194,7 @@ dans une seule liste.
 
 | Route | Rôle |
 |---|---|
-| `GET /videos` | Filtres : `kind`, `status` (`ready`, `expired`, `evicted`, `deleted`), `pinned`, `project_id`, `q`, `created_after/before`. Toujours MES vidéos, admin compris (`user_id` : `400`). Tri `sort` : `created_at` (défaut), `finished_at`, `title`, `duration`, `size`, `expires_at` ; `order` `asc`/`desc` ; `limit` 1–100, `offset`. Réponse : `{total, items, media_expires_at}`. |
+| `GET /videos` | Filtres : `kind`, `origin` (`clip`, `montage`, `download`), `shared`, `status` (`ready`, `expired`, `evicted`, `deleted`), `pinned`, `project_id`, `q`, `created_after/before`. Toujours MES vidéos, admin compris (`user_id` : `400`). Tri `sort` : `created_at` (défaut), `finished_at`, `title`, `duration`, `size`, `expires_at` ; `order` `asc`/`desc` ; `limit` 1–100, `offset`. Réponse : `{total, counts, items, media_expires_at}` (voir ci-dessous). |
 | `GET /videos/{id}` | Un élément ; pour un rendu, `render` = rendu complet (scène, avertissements) pour « Modifier » / « Régénérer ». |
 | `PUT /videos/{id}/pin` · `DELETE …/pin` | Épingle / désépingle. Une vidéo épinglée **n'expire jamais et n'est jamais évincée** (elle compte dans le quota). Idempotent. Réponse : `{pinned, pinned_count, pinned_max}`. |
 | `POST /videos/{id}/play-url` | URL signée de lecture (`<video src>`, `Range` accepté ; `&download=1` pour télécharger), liée à l'utilisateur et à la vidéo. |
@@ -214,6 +214,23 @@ des sources) dans la langue de publication ; `null` pour un téléchargement.
 Aucune route de l'utilisateur ne donne accès aux vidéos d'un autre compte, admin compris (`404`).
 Un admin les consulte, en lecture seule et avec journal, par `/admin/users/{user_id}/videos`
 ([administration.md](administration.md)).
+
+### Onglets, compteurs et défilement
+
+- **Par 25** : `limit=25`, puis `offset=25`, `50`… jusqu'à `total`. Le décalage compte les lignes : après un retrait,
+  recharger depuis le début (ou reculer `offset` d'autant), sinon un élément est sauté.
+- **`origin`** sépare les clips des montages (`kind=render` les réunit).
+- **`shared=true`** : lien **actif** seulement (ni révoqué, ni expiré, fichier présent) ; `shared=false` : le reste.
+- **`counts`** `{all, clip, montage, download, pinned, shared}` : sur **toute** la Bibliothèque. Seuls `created_after`
+  et `created_before` s'y appliquent ; ni les autres filtres ni la page ne les changent. `total` suit tous les filtres.
+  `counts.pinned` compte les lignes épinglées, qui n'est pas forcément `pinned_count` (limite d'épingles).
+- **Date de la période : `created_at`** (borne `after` incluse, `before` exclue ; envoyer des dates avec fuseau). Une
+  régénération garde le `created_at` de l'original mais reçoit un nouveau `finished_at` : le front doit dater et
+  regrouper les cartes sur `created_at`, sinon une vieille vidéo régénérée s'afficherait « aujourd'hui » dans une
+  période ancienne.
+- **`can_regenerate`** : vrai seulement si le fichier est parti **et** qu'aucune régénération n'est en file, en cours ou
+  faite (`regenerated_id` à `null`) ; `regenerate_url` suit la même règle.
+- Admin (`GET /admin/users/{user_id}/videos`) : `origin` et `counts` sans `shared` ; pas de filtre `shared`.
 
 ### Régénération : une seule ligne par vidéo
 
@@ -500,6 +517,6 @@ Variables d'environnement (défaut) :
 | `queue.previous_title` | uniquement pour une tâche **du même compte** (la file est commune : la position compte tout le monde) |
 | Rendu en file ou en cours | `data.thumbnail_url` : image de la source du premier extrait, ou `null` |
 
-`GET /montage/config` donne aussi `montage_rules`, `supported_sources`, `download` et `limits.max_clips` (10). Un
+`GET /montage/config` donne aussi `montage_rules`, `supported_sources` (sites mis en avant, voir [telechargements.md](telechargements.md)), `download` et `limits.max_clips` (10). Un
 classement de moins de 3 extraits est refusé **au lancement** (`422 SCENE_INVALID`), pas à la validation ni à
 l'enregistrement. `GET /clipper/costs` est public.

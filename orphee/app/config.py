@@ -220,10 +220,11 @@ MONTAGE_MAX_CLIPS              = int(os.getenv("MONTAGE_MAX_CLIPS", "10"))
 MONTAGE_RANKING_MIN_CLIPS        = int(os.getenv("MONTAGE_RANKING_MIN_CLIPS", "3"))
 MONTAGE_VERTICAL_WARNING_SECONDS = int(os.getenv("MONTAGE_VERTICAL_WARNING_SECONDS", "180"))
 MONTAGE_DEFAULT_PASSAGE_SECONDS  = int(os.getenv("MONTAGE_DEFAULT_PASSAGE_SECONDS", "30"))
-# Sites a link can come from, for the three tools (`supported_sources`): "id:Label", comma-separated.
+# Sites the front ADVERTISES, for the three tools (`supported_sources`): "id:Label", comma-separated.
+# It is not the list of accepted links (services/platform.py): TikTok and Instagram are accepted too.
 SUPPORTED_SOURCES = [
   {"id": item.split(":", 1)[0].strip(), "label": item.split(":", 1)[-1].strip()}
-  for item in os.getenv("SUPPORTED_SOURCES", "youtube:YouTube,twitch:Twitch,tiktok:TikTok").split(",") if item.strip()
+  for item in os.getenv("SUPPORTED_SOURCES", "youtube:YouTube,twitch:Twitch").split(",") if item.strip()
 ]
 MONTAGE_MAX_TOTAL_SECONDS      = float(os.getenv("MONTAGE_MAX_TOTAL_SECONDS", "600"))
 MONTAGE_MAX_GLOBAL_TEXTS       = int(os.getenv("MONTAGE_MAX_GLOBAL_TEXTS", "10"))
@@ -364,7 +365,7 @@ DATA_EXPORT_RESERVED_MB = _env("DATA_EXPORT_RESERVED_MB", 200)
 DATA_EXPORT_PASSWORD_TRIES_PER_HOUR = _env("DATA_EXPORT_PASSWORD_TRIES_PER_HOUR", 10)
 
 # ── Plain downloads ──────────────────────────────────────────────────────────
-# Beyond this duration (or when it is unknown) a passage is required.
+# Longest download, whole or one passage. A longer video (or one of unknown duration) needs a passage.
 ADMIN_TASKS_MAX_ITEMS = _env("ADMIN_TASKS_MAX_ITEMS", 100)   # GET /admin/users/{id}/tasks
 # Reading a link (preview, check, launch): time limit, readings at once for the whole server process,
 # and for the PUBLIC preview: calls per minute and per address, and readings at once.
@@ -373,6 +374,8 @@ LINK_READ_CONCURRENCY = _env("LINK_READ_CONCURRENCY", 4)
 PREVIEW_LIMIT_PER_MINUTE = _env("PREVIEW_LIMIT_PER_MINUTE", 20)
 PREVIEW_CONCURRENCY = _env("PREVIEW_CONCURRENCY", 2)
 DOWNLOAD_MAX_FULL_SECONDS = _env("DOWNLOAD_MAX_FULL_SECONDS", 3600)
+# Total duration of one account's downloads queued or running (administrators included).
+DOWNLOAD_MAX_TOTAL_SECONDS = _env("DOWNLOAD_MAX_TOTAL_SECONDS", 10800)
 # A whole video whose duration the platform does not give (Instagram only): the download is stopped
 # past this size or this time; its duration is then measured on the file (limit above).
 DOWNLOAD_UNKNOWN_MAX_MB = _env("DOWNLOAD_UNKNOWN_MAX_MB", 500)

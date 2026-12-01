@@ -32,7 +32,10 @@ from ..services.clipper_errors import ClipperError
 from ..storage import quota, retention
 from ..storage.settings import load_policy
 from ..videos import regeneration, store as videos_store
-from ..videos.constants import KIND_RENDER
+from ..videos.constants import (
+  FILE_DELETION_FAILED, KIND_RENDER, VIDEO_FILE_ALREADY_REMOVED, VIDEO_FILE_PRESENT, VIDEO_NOT_FINISHED,
+)
+from ..http_errors import api_error
 from .montage import raise_montage_error
 
 router = APIRouter()
@@ -41,6 +44,8 @@ THUMBNAIL_MEDIA_TYPE = "image/jpeg"
 ACTIVE_TASK_STATUSES = ("queued", "leased", "running")
 MAX_BATCH_ITEMS = 50
 NAME_MAX_LENGTH = 100
+RENDER_NOT_ACTIVE = "RENDER_NOT_ACTIVE"
+RENDER_IN_PROGRESS = "RENDER_IN_PROGRESS"
 
 
 # ── Schemas ──────────────────────────────────────────────────────────────────
@@ -125,7 +130,12 @@ async def create_render(body: RenderRequest, user: dict = Depends(require_auth))
 async def get_render(render_id: str, user: dict = Depends(require_auth)):
   render = await _owned_render(render_id, user)
   task = await task_queue.get_latest_task_for_entity(RELATED_ENTITY_TYPE, render_id) if user["is_admin"] else None
-  return render_view(render, user["is_admin"], task, signer=await media_tokens.signer_for(user))
+  view = render_view(render, user["is_admin"], task, signer=await media_tokens.signer_for(user))
+  video = view.get("video")
+  if video and video["can_regenerate"]:
+    row = await videos_store.get_video(render_id, await load_policy())
+    video["can_regenerate"] = row is None or not row.get("regenerated_id")
+  return view
 
 
 @router.post("/renders/{render_id}/cancel")
@@ -133,7 +143,7 @@ async def cancel_render(render_id: str, user: dict = Depends(require_auth)):
   render = await _owned_render(render_id, user)
   task = await task_queue.get_latest_task_for_entity(RELATED_ENTITY_TYPE, render_id)
   if render["status"] in montage_store.TERMINAL_STATUSES or task is None or task["status"] not in ACTIVE_TASK_STATUSES:
-    raise HTTPException(status_code=409, detail=f"Ce rendu n'est pas en cours (statut : {render['status']}).")
+    raise api_error(409, RENDER_NOT_ACTIVE, "Ce rendu n'est pas en cours.", status=render["status"])
   await task_cancel.cancel(str(task["id"]))
   return {"id": render_id, "detail": "Annulation demandée."}
 
@@ -144,7 +154,8 @@ async def retry_render(render_id: str, body: RetryRequest, user: dict = Depends(
   one. With `scene`: a new scene version in the same lineage; without: the same version."""
   previous = await _owned_render(render_id, user)
   if previous["status"] not in montage_store.TERMINAL_STATUSES:
-    raise HTTPException(status_code=409, detail="Ce rendu est encore en cours.")
+    raise api_error(409, RENDER_IN_PROGRESS, "Ce rendu est encore en cours.", status=previous["status"],
+                    action="Attends sa fin, ou annule-le.")
   return await _relaunch(previous, body.scene, user)
 
 
@@ -322,12 +333,13 @@ async def delete_video_file(render_id: str, user: dict = Depends(require_auth)):
   Library and can be regenerated."""
   render = _owned(await montage_store.get_render(render_id), user, "Vidéo")
   if render["status"] != montage_store.DONE:
-    raise HTTPException(status_code=409, detail="Seule une vidéo terminée a un fichier à supprimer.")
+    raise api_error(409, VIDEO_NOT_FINISHED, "Seule une vidéo terminée a un fichier à supprimer.", status=render["status"])
   if (render.get("file_state") or FILE_AVAILABLE) != FILE_AVAILABLE:
-    raise HTTPException(status_code=409, detail="Le fichier de cette vidéo n'est déjà plus sur le serveur.")
+    raise api_error(409, VIDEO_FILE_ALREADY_REMOVED, "Le fichier de cette vidéo n'est déjà plus sur le serveur.",
+                    file_status=render["file_state"])
   result = await retention.purge_render_files([render], "user_deleted", "deleted")
   if result.failures:
-    raise HTTPException(status_code=500, detail="Le fichier n'a pas pu être supprimé, réessaie.")
+    raise api_error(500, FILE_DELETION_FAILED, "Le fichier n'a pas pu être supprimé, réessaie.")
   return {"id": render_id, "file_status": "deleted", "freed_bytes": result.freed_bytes,
           "detail": "Fichier supprimé ; la vidéo reste dans ton historique et peut être régénérée."}
 
@@ -338,9 +350,10 @@ async def regenerate_video(render_id: str, user: dict = Depends(require_auth)):
   to the former one, which stays in the history."""
   previous = _owned(await montage_store.get_render(render_id), user, "Vidéo")
   if previous["status"] != montage_store.DONE:
-    raise HTTPException(status_code=409, detail="Seule une vidéo terminée peut être régénérée.")
+    raise api_error(409, VIDEO_NOT_FINISHED, "Seule une vidéo terminée peut être régénérée.", status=previous["status"])
   if (previous.get("file_state") or FILE_AVAILABLE) == FILE_AVAILABLE:
-    raise HTTPException(status_code=409, detail="Cette vidéo est toujours sur le serveur : télécharge-la, ou relance-la via /retry.")
+    raise api_error(409, VIDEO_FILE_PRESENT, "Cette vidéo est toujours sur le serveur : télécharge-la.",
+                    action="Pour en faire une autre : POST /montage/renders/{id}/retry.")
   return await _relaunch(previous, None, user)
 
 

@@ -3,7 +3,7 @@
 ## Protections sur les liens
 
 1. **Un seul contrôle** (`services/safe_links.check_link`) avant toute lecture : `http(s)`, site pris en charge
-   (YouTube, Twitch, TikTok, Instagram), sans identifiant, port inhabituel, espace ni `\`.
+   (YouTube, Twitch, TikTok, Instagram ; seuls les deux premiers sont annoncés), sans identifiant, port inhabituel, espace ni `\`.
 2. **Un seul constructeur** des commandes `yt-dlp` (`yt_dlp.command`) : `--` juste avant la cible, `--ignore-config`,
    et seuls les lecteurs de ces sites (le lecteur « generic » est désactivé).
 3. `curl` (mesure du débit) : `http(s)` seulement, après `--`.

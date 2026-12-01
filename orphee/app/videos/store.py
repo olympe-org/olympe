@@ -109,9 +109,34 @@ def _expiry_params(policy: Policy) -> dict:
   return {"ttl": policy.render_ttl_days * SECONDS_PER_DAY, **retention.download_expiry_params(policy.downloads)}
 
 
+# An ACTIVE link: neither revoked nor expired (the join), on a file still there (else the link only
+# answers "unavailable", and its announced end is past).
+_SHARED = "(v.share_token IS NOT NULL AND v.file_state = 'available')"
+_PINNED = "v.pinned_at IS NOT NULL"
+# The counters of the Library's tabs: name -> condition.
+_COUNTERS = {
+  "all": "true", "clip": "v.origin = 'clip'", "montage": "v.origin = 'montage'", "download": "v.origin = 'download'",
+  "pinned": _PINNED, "shared": _SHARED,
+}
+
+
+def _period(filters: dict) -> tuple[list[str], dict]:
+  clauses, params = [], {}
+  for key, op in (("created_after", ">="), ("created_before", "<")):
+    if filters.get(key) is not None:
+      clauses.append(f"v.created_at {op} %({key})s")
+      params[key] = filters[key]
+  return clauses, params
+
+
 def _where(filters: dict) -> tuple[str, dict]:
   clauses, params = ["true"], {}
 
+  if filters.get("origin"):
+    clauses.append("v.origin = %(origin)s")
+    params["origin"] = filters["origin"]
+  if filters.get("shared") is not None:
+    clauses.append(_SHARED if filters["shared"] else f"NOT {_SHARED}")
   if filters.get("kind"):
     clauses.append("v.kind = %(kind)s")
     params["kind"] = filters["kind"]
@@ -125,10 +150,9 @@ def _where(filters: dict) -> tuple[str, dict]:
     clauses.append("v.project_id = %(project_id)s::uuid")
     params["project_id"] = filters["project_id"]
 
-  for key, op in (("created_after", ">="), ("created_before", "<")):
-    if filters.get(key) is not None:
-      clauses.append(f"v.created_at {op} %({key})s")
-      params[key] = filters[key]
+  period, period_params = _period(filters)
+  clauses += period
+  params.update(period_params)
 
   if filters.get("q"):
     clauses.append("v.title ILIKE %(q)s")
@@ -153,6 +177,16 @@ async def list_videos(user_id: Optional[str], filters: dict, sort: str, descendi
   )
   total = await pg.fetch_one(f"SELECT count(*)::int AS n FROM ({_SELECT}) v WHERE {where}", base)
   return rows, total["n"]
+
+
+async def library_counts(user_id: str, filters: dict, policy: Policy) -> dict:
+  """How many videos each tab holds, over the WHOLE library of the account. Only the period of
+  `filters` applies: the other filters and the page never change these numbers."""
+  period, params = _period(filters)
+  columns = ", ".join(f'count(*) FILTER (WHERE {condition})::int AS "{name}"' for name, condition in _COUNTERS.items())
+  where = " AND ".join(["v.id = v.current_id", *period])
+  return await pg.fetch_one(f"SELECT {columns} FROM ({_SELECT}) v WHERE {where}",
+                            {"user": user_id, **_expiry_params(policy), **params})
 
 
 async def get_video(video_id: str, policy: Policy) -> Optional[dict]:

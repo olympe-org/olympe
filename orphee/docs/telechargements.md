@@ -9,8 +9,17 @@ Conservation, quota et espace disque : [storage.md](storage.md). Régénération
 
 - **Plusieurs à la fois**, jusqu'à `download.max_active_per_user` (`GET /montage/config`, 10) ; au-delà,
   `409 DOWNLOAD_LIMIT_REACHED` `{limit, active}`. Aucun fichier n'est retiré à cause d'un **nombre** de téléchargements.
-- **Durée :** au-delà de `download.max_full_seconds` (1 h), ou si elle est inconnue, un passage est obligatoire
-  (`RANGE_REQUIRED`) ; début et durée vont ensemble (`PASSAGE_INCOMPLETE`).
+- **Une vidéo :** `download.max_full_seconds` (1 h) au plus, entière ou en passage. Au-delà, ou si la durée est
+  inconnue, un passage est obligatoire (`RANGE_REQUIRED`) ; début et durée vont ensemble (`PASSAGE_INCOMPLETE`) ; un
+  passage plus long est refusé (`PASSAGE_TOO_LONG`), de même qu'un début après la fin (`PASSAGE_OUT_OF_RANGE`) ou une
+  valeur illisible (`PASSAGE_INVALID`).
+- **Une liste :** les téléchargements en file ou en cours d'un compte totalisent `download.max_total_seconds` (3 h,
+  `DOWNLOAD_MAX_TOTAL_SECONDS`) au plus, sinon `409 DOWNLOAD_TOTAL_DURATION_REACHED`
+  `{limit_seconds, active_seconds, requested_seconds}`. **Les admins ne sont pas exemptés** (comme pour la limite de 10).
+  Chaque téléchargement compte pour : la durée du passage (réduite à ce qui reste de la vidéo), sinon celle de la
+  vidéo ; **durée inconnue** (Instagram) : le maximum d'une vidéo, 1 h. Ce poids est fixé au lancement.
+- **Sonde :** `POST /clipper/probe` donne `requires_range` (règle de l'**analyse**) et `download_requires_range`
+  (règle du téléchargement).
 - **Aperçu** `GET /jobs/preview`, public et limité (voir [securite.md](securite.md)).
 
 ## Qualité et dimensions
@@ -42,11 +51,18 @@ Conservation, quota et espace disque : [storage.md](storage.md). Régénération
 
 La vidéo entière n'est **jamais** livrée à la place d'un passage. Si la découpe directe échoue, la source entière est
 téléchargée puis découpée sur le serveur, seulement si sa durée est connue et d'au plus `DOWNLOAD_MAX_FULL_SECONDS`.
-La durée du résultat est contrôlée (plus longue que demandé, à 1 s près : échec). Un début après la fin échoue ; un
-passage qui dépasse la fin donne un fichier plus court, et `duration_seconds` sa durée réelle.
+La durée du résultat est contrôlée (plus longue que demandé, à 1 s près : échec). Un début après la fin est refusé au
+lancement ; une tâche déjà en file échoue alors sans rien télécharger ni réessayer. Si la plateforme n'annonce **aucune**
+durée, ce cas ne se voit qu'à la découpe et peut finir en échec ordinaire. Un passage qui dépasse la fin donne un
+fichier plus court, et `duration_seconds` sa durée réelle.
 `FFMPEG_HTTP_PROXY` n'est utilisé que si `YTDLP_PROXY` est défini.
 
 ## Particularités des plateformes
+
+**Annoncées** (`supported_sources` de `GET /montage/config`) : YouTube et Twitch. C'est la liste que le front **met en
+avant**, pas celle des liens acceptés : TikTok et Instagram le sont aussi, sans être annoncés. Réglage :
+`SUPPORTED_SOURCES`. Exception : un lien collé dans la recherche (`GET /youtube/search`) accepte YouTube, Twitch et
+TikTok, pas Instagram.
 
 - **TikTok**, téléchargement vidéo : le H.264 est pris d'abord, même en résolution inférieure ; la version H.264 avec
   filigrane est écartée. Sans autre H.264, la vidéo vient souvent en HEVC (journal `TikTok sans H.264`).

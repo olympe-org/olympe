@@ -32,7 +32,8 @@ Ce qui attend une décision ou une vérification. Retirer une ligne quand elle e
 
 ## Choix produit
 
-- **Limites choisies par défaut** : 10 téléchargements actifs par compte ; mot de passe d'au moins 8 caractères ; lien
+- **Limites choisies par défaut** : 10 téléchargements actifs par compte, 3 h au total (admins compris, durée
+  inconnue comptée 1 h : trois vidéos Instagram sans durée remplissent donc la liste) ; mot de passe d'au moins 8 caractères ; lien
   de réinitialisation valable 1 h, lien de nouvelle adresse 24 h, 5 demandes par heure ; 3 extraits au moins pour un
   classement.
 - **Adresse partagée par plusieurs comptes** : elle ne permet pas de se connecter ; la réinitialisation envoie un lien
@@ -53,7 +54,8 @@ Ce qui attend une décision ou une vérification. Retirer une ligne quand elle e
 - Le code réorganisé n'a **jamais tourné dans les conteneurs**.
 - Aucun appel réel aux fournisseurs d'IA ni mail réellement envoyé pour les fonctions récentes ; la réponse de Gemini
   au plafond de dépense mensuel n'est pas documentée ([erreurs_ia_et_alertes.md](erreurs_ia_et_alertes.md)).
-- Les sources annoncées (YouTube, Twitch, TikTok) par de vrais téléchargements.
+- Les sources annoncées (YouTube, Twitch) et acceptées (TikTok, Instagram) par de vrais téléchargements.
+- Avec le vrai `yt-dlp`, un passage dont le début dépasse la fin d'une vidéo de durée inconnue.
 - La comparaison de la vidéo rendue avec l'aperçu dans les navigateurs visés.
 - La suppression et l'archive d'un **gros** compte (durée, mémoire ; les 200 Mo réservés sont un forfait).
 - L'estimation d'espace d'un téléchargement 1080p.

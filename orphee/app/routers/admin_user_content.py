@@ -30,8 +30,17 @@ from .admin import require_admin
 router = APIRouter()
 
 
+class AdminVideoCounts(ApiModel):
+  all: int
+  clip: int
+  montage: int
+  download: int
+  pinned: int
+
+
 class AdminVideos(ApiModel):
   total: int
+  counts: AdminVideoCounts      # no `shared`: an administrator is never shown the user's links
   items: list[dict]
   media_expires_at: datetime
 
@@ -94,22 +103,26 @@ async def list_user_videos(
   q: Optional[str] = Query(None, max_length=100),
   created_after: Optional[datetime] = Query(None),
   created_before: Optional[datetime] = Query(None),
+  origin: Optional[Literal["clip", "montage", "download"]] = Query(None),
   sort: Literal["created_at", "finished_at", "title", "duration", "size", "expires_at"] = Query("created_at"),
   order: Literal["asc", "desc"] = Query("desc"),
   limit: int = Query(20, ge=1, le=100),
   offset: int = Query(0, ge=0),
   admin: dict = Depends(require_admin),
 ):
-  """That account's videos, with the filters of `GET /videos`."""
+  """That account's videos, with the filters of `GET /videos` except `shared`, and its `counts`."""
   target = await _target(user_id)
   await admin_access.record(admin, target, "videos.list")
   policy = await load_policy()
   filters = {"kind": kind, "status": status, "pinned": pinned, "project_id": str(project_id) if project_id else None,
-             "q": q, "created_after": created_after, "created_before": created_before}
+             "q": q, "created_after": created_after, "created_before": created_before, "origin": origin}
   rows, total = await store.list_videos(str(target["id"]), filters, sort, order == "desc", limit, offset,
                                         policy)
+  counts = await store.library_counts(str(target["id"]), filters, policy)
+  del counts["shared"]                       # nothing about the user's links, not even their number
   signer = media_tokens.MediaSigner.for_admin(admin, str(target["id"]), config.ADMIN_MEDIA_URL_TTL_MINUTES)
-  return {"total": total, "items": [_admin_item(r, signer, admin) for r in rows], "media_expires_at": signer.expires_at}
+  return {"total": total, "counts": counts, "items": [_admin_item(r, signer, admin) for r in rows],
+          "media_expires_at": signer.expires_at}
 
 
 @router.get("/videos/{video_id}")
@@ -123,6 +136,8 @@ async def get_user_video(user_id: str, video_id: str, admin: dict = Depends(requ
   if row["kind"] != KIND_DOWNLOAD:
     render = await montage_store.get_render(video_id)
     item["render"] = render_view(render, True, ttl_days=policy.render_ttl_days, signer=signer)
+    if item["render"].get("video"):
+      item["render"]["video"]["can_regenerate"] = item["can_regenerate"]
     if "file_url" in item["render"]:
       item["render"]["file_url"] = None
   item["media_expires_at"] = signer.expires_at
@@ -208,6 +223,44 @@ async def list_user_tasks(user_id: str, admin: dict = Depends(require_admin)):
       "cancel": {"method": method, "url": url.format(user=owner, item=item_id)},
     })
   return {"total": len(items), "items": items}
+
+
+# ── Failed renders (read only) ───────────────────────────────────────────────
+
+class AdminFailedRender(ApiModel):
+  id: str
+  title: Optional[str] = None             # the render's, else its batch's
+  created_at: datetime
+  finished_at: Optional[datetime] = None
+  error: Optional[str] = None             # the message the owner reads
+  error_code: Optional[str] = None
+  relaunched_id: Optional[str] = None     # the latest render started from this one, if any
+  relaunched_status: Optional[str] = None
+  retry: CancelAction                     # the route that relaunches it
+
+
+class AdminFailedRenders(ApiModel):
+  total: int
+  items: list[AdminFailedRender]
+
+
+@router.get("/renders/failed", response_model=AdminFailedRenders)
+async def list_user_failed_renders(
+  user_id: str,
+  limit: int = Query(20, ge=1, le=100),
+  offset: int = Query(0, ge=0),
+  admin: dict = Depends(require_admin),
+):
+  """The account's failed renders, latest first: they appear neither in `…/videos` (finished videos)
+  nor in `…/tasks` (queued or running)."""
+  target = await _target(user_id)
+  await admin_access.record(admin, target, "renders.failed.list")
+  owner = str(target["id"])
+  rows, total = await montage_store.list_failed_renders(owner, limit, offset)
+  return {"total": total, "items": [
+    {**row, "id": str(row["id"]), "relaunched_id": str(row["relaunched_id"]) if row["relaunched_id"] else None,
+     "retry": {"method": "POST", "url": f"/admin/users/{owner}/renders/{row['id']}/retry"}}
+    for row in rows]}
 
 
 # ── Actions an administrator could already do through the user routes ────────

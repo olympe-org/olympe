@@ -34,6 +34,7 @@ class TechnicalError(str):
 
 
 _PASSAGE_FAILED = "Le passage demandé n'a pas pu être découpé. Réessaie plus tard, ou télécharge la vidéo entière."
+_PASSAGE_PAST_END = "Le début du passage demandé dépasse la fin de la vidéo."
 _DOWNLOAD_FAILED = "Le téléchargement a échoué. Réessaie, ou contacte le support si ça persiste."
 
 
@@ -174,6 +175,9 @@ async def run_download_pipeline(
     options = ({"audio_only": True, "audio_quality": "0"} if audio
                else {"best_height": downloads.target_height(quality), "faststart": True})
     passage = start_time is not None and duration is not None
+    # Known before downloading anything: refused at once, never tried again.
+    if passage and source_duration and yt_dlp.parse_seconds(start_time) >= source_duration:
+      raise PassageError(_PASSAGE_PAST_END)
     # A failed range cut may fall back to the WHOLE video, cut here afterwards — only for a source
     # known to be short enough to be downloaded whole (same rule as a download without a passage).
     short = source_duration is not None and source_duration <= config.DOWNLOAD_MAX_FULL_SECONDS
@@ -211,8 +215,7 @@ async def run_download_pipeline(
     await quota.evict_after_batch(user_id, [job_id])   # over quota: the oldest videos (never this one) lose their file
     job = await db_get_job(job_id)
     await send_video_ready(
-      user_id, job_id, job["title"] if job else job_id, clip_duration or 0,
-      file_size=file_size, clip_count=1, template="download",
+      user_id, job_id, job["title"] if job else job_id, clip_duration or 0, file_size=file_size, audio=audio,
     )
   except asyncio.CancelledError:
     pass
@@ -241,7 +244,7 @@ async def _cut_to_passage(job_id: str, source: str, work_dir: str, start_time: s
   start = 0.0 if sections_used else yt_dlp.parse_seconds(start_time)
   total = await ffmpeg.probe_duration(source)
   if total is not None and start >= total:
-    raise PassageError("Le début demandé dépasse la fin de la vidéo.")
+    raise PassageError(_PASSAGE_PAST_END)
   output = os.path.join(work_dir, "passage" + (".mp3" if audio else ".mp4"))
   update_job(job_id, status=PROCESSING, message="Découpe du passage...")
   try:

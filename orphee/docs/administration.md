@@ -18,8 +18,9 @@ Compte inconnu : `404 USER_NOT_FOUND` ; élément qui n'est pas à `{user_id}` :
 
 | Route (sous `/admin/users/{user_id}`) | Rôle |
 |---|---|
-| `GET …/videos`, `GET …/videos/{video_id}` | comme `GET /videos`, avec `share`, `file_url` et `regenerate_url` à `null` |
+| `GET …/videos`, `GET …/videos/{video_id}` | comme `GET /videos` (sans filtre ni compteur `shared`), avec `share`, `file_url` et `regenerate_url` à `null` |
 | `POST …/videos/{video_id}/play-url` | `{url, expires_at}` ; `&download=1` pour télécharger ; `409 VIDEO_NOT_READY` sans fichier |
+| `GET …/renders/failed` | rendus **ratés** (`limit`, `offset`), les plus récents d'abord : `{total, items: [{id, title, created_at, finished_at, error, error_code, relaunched_id, relaunched_status, retry: {method, url}}]}` |
 | `GET …/tasks` | téléchargements, analyses et rendus en file ou en cours (`ADMIN_TASKS_MAX_ITEMS`, 100) |
 | `DELETE …/jobs/{job_id}` | annule ou supprime un téléchargement ; le propriétaire est prévenu par mail |
 | `POST …/renders/{id}/cancel`, `/retry`, `/regenerate` ; `DELETE …/renders/{id}/file` | actions sur un rendu ; `retry` garde **la même scène** ; les limites du compte visé s'appliquent |
@@ -66,6 +67,11 @@ default_bytes, default_gb}, render_daily_limit: {applied, source, configured, de
 de limite de rendus (`applied: 0`, `configured` donne celle qui s'appliquerait) ; le quota de stockage s'applique à lui.
 `PUT` sur la même adresse les change.
 
+## Revenus
+
+`GET /admin/metrics` : `money_earned` vaut `null` tant qu'aucun montant n'a été saisi (migration 95) ;
+`PATCH /admin/metrics` l'enregistre.
+
 ## Demandes d'accès
 
 `GET /admin/access-requests` → `{total, items}`.
@@ -76,6 +82,12 @@ de limite de rendus (`applied: 0`, `configured` donne celle qui s'appliquerait) 
   `queue`, `analysis`, `render`, `download`, `storage`, avec 30 jours (`days`) et `availability_30d` (part des contrôles
   qui n'étaient pas `down`). **Un jour sans contrôle est `unknown`** : une panne complète de l'API apparaît ainsi.
 - `task_durations` : moyenne sur 30 jours (`null` sans donnée) ; `queue_length` : tâches en attente.
+- Seules comptent les files que le service exécute (`clipper`, `video`) : une file d'essai ne pèse ni sur
+  `queue_length` ni sur les états.
+- **« Dégradé » après 15 min d'attente** (`STATUS_QUEUE_WAIT_DEGRADED_SECONDS`) : le service concerné, et `queue` quel
+  que soit le type de tâche. Une tâche jamais commencée attend depuis sa création, même remise en file faute de place ;
+  une tâche déjà essayée, depuis le moment où elle redevient prête. L'attente due à la limite de tâches simultanées
+  par compte compte aussi.
 - Incidents : `POST /admin/incidents` `{title, impact, components, status, message}`, puis
   `POST /admin/incidents/{incident_id}/updates` `{status, message}` ; `resolved` clôt (`404 INCIDENT_NOT_FOUND`,
   `409 INCIDENT_CLOSED`). Ces textes sont **publics tels quels** et ne se modifient ni ne s'effacent par l'API.

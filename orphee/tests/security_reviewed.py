@@ -56,6 +56,9 @@ BUILT_SQL = {
   ('routers/admin.py', "', '.join(fields)"),
   ('service_status.py', 'TIMEZONE'),
   ('service_status.py', 'where'),
+  ('service_status.py', '_WAIT'),                 # 1 December: a fixed expression of the code
+  ('videos/store.py', 'columns'),                 # 1 December: names and conditions of store._COUNTERS, all constants
+  ('videos/store.py', 'condition'),
   ('storage/quota.py', "', '.join(sets)"),
   ('storage/retention/sources.py', '_NO_ACTIVE_TASK'),
   ('storage/retention/downloads.py', "download_expiry_sql('j')"),    # constant text and a fixed alias; dates and durations are parameters

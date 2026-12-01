@@ -1,5 +1,6 @@
 """Plain downloads: the qualities offered, the quality obtained, and the progress read from yt-dlp's
 output. Pure functions (no database, no network)."""
+import math
 import re
 from typing import Optional
 
@@ -8,6 +9,54 @@ QUALITIES = (QUALITY_1080P, QUALITY_720P, QUALITY_AUDIO)
 DEFAULT_QUALITY = QUALITY_1080P
 MEDIA_VIDEO, MEDIA_AUDIO = "video", "audio"
 DOWNLOAD_LIMIT_REACHED = "DOWNLOAD_LIMIT_REACHED"
+DOWNLOAD_TOTAL_DURATION_REACHED = "DOWNLOAD_TOTAL_DURATION_REACHED"
+PASSAGE_INVALID = "PASSAGE_INVALID"
+PASSAGE_TOO_LONG = "PASSAGE_TOO_LONG"
+PASSAGE_OUT_OF_RANGE = "PASSAGE_OUT_OF_RANGE"
+
+
+def needs_passage(platform: str, source_duration: Optional[float], max_full_seconds: int) -> bool:
+  """Whether this video can only be downloaded as a passage: it is longer than the limit, or its
+  duration is unknown. Instagram often gives none, and without it no passage can be chosen: the
+  whole video is accepted there, then measured once downloaded."""
+  if source_duration:
+    return source_duration > max_full_seconds
+  return platform != "instagram"
+
+
+def passage_start(start_time: str) -> Optional[float]:
+  """The start of a passage in seconds ("90", "01:30", "00:01:30"), None when it cannot be read."""
+  parts = start_time.strip().split(":")
+  if len(parts) > 3:
+    return None
+  total = 0.0
+  for part in parts:
+    try:
+      value = float(part)
+    except ValueError:
+      return None
+    if not 0 <= value < float("inf"):
+      return None
+    total = total * 60 + value
+  return total
+
+
+def counted_seconds(passage_seconds: Optional[int], start_seconds: Optional[float],
+                    source_duration: Optional[float], max_full_seconds: int) -> int:
+  """What one download weighs in the account's total: what it will produce. A passage that runs past
+  the end counts only what exists; an unknown duration counts as the longest video allowed."""
+  if passage_seconds is not None:
+    if source_duration:
+      return max(1, math.ceil(min(passage_seconds, source_duration - (start_seconds or 0))))
+    return passage_seconds
+  return math.ceil(source_duration) if source_duration else max_full_seconds
+
+
+def clock(seconds: float) -> str:
+  """"0:19", "1:00:00": a duration or a position, as a person reads it."""
+  total = int(seconds)
+  hours, minutes, rest = total // 3600, total % 3600 // 60, total % 60
+  return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
 
 
 def target_height(quality: str) -> Optional[int]:

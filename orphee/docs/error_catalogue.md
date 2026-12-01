@@ -111,6 +111,10 @@ Même forme `{code, message, action?}`. Aucun n'a d'`error_kind` : refus immédi
 | `ACCESS_LINK_INVALID` | 422 | Ce lien n'est pas accepté. Colle une adresse en https://, ou un pseudo. | `POST /access-requests` : lien en `javascript:`, `data:`, `vbscript:` ou `file:` |
 | `PASSAGE_INCOMPLETE` | 400 | Indique à la fois le début et la durée du passage, ou aucun des deux. | `POST /jobs/download` |
 | `RANGE_REQUIRED` | 400 | Cette vidéo dépasse 1 h, ou sa durée est inconnue. | `POST /jobs/download` sans passage (sauf Instagram de durée inconnue) |
+| `PASSAGE_INVALID` | 400 | Ce passage n'est pas valide. | Début illisible ou négatif, durée nulle ou négative |
+| `PASSAGE_TOO_LONG` | 400 | Un passage dure 1 h au maximum. | Durée demandée > `DOWNLOAD_MAX_FULL_SECONDS`. Corps : `limit_seconds` |
+| `PASSAGE_OUT_OF_RANGE` | 400 | Le début du passage (X) dépasse la fin de la vidéo (Y). | Début ≥ durée annoncée par la plateforme. Corps : `source_duration_seconds` |
+| `DOWNLOAD_TOTAL_DURATION_REACHED` | 409 | Tes téléchargements en cours ou en attente totalisent X : avec celui-ci (Y), ils dépasseraient 3:00:00. | `POST /jobs/download` et régénération. Corps : `limit_seconds`, `active_seconds`, `requested_seconds` |
 | `DOWNLOAD_LIMIT_REACHED` | 409 | Tu as déjà N téléchargements en cours ou en attente (maximum M). | `POST /jobs/download` |
 | `ACCESS_ALREADY_REQUESTED` | 409 | Une demande existe déjà pour cette adresse. | Demande d'accès |
 | `ACCESS_EMAIL_INVALID` / `EMAIL_INVALID` | 422 | Cette adresse mail n'est pas valide. | Demande d'accès / mot de passe oublié, nouvelle adresse |
@@ -148,3 +152,29 @@ Même forme `{code, message, action?}`. Aucun n'a d'`error_kind` : refus immédi
 | `DATA_EXPORT_TOO_SOON` | 429 | Une archive vient d'être préparée. / Trop de demandes d'archive aujourd'hui. | Demande |
 | `DATA_EXPORT_NOT_FOUND` / `DATA_EXPORT_NOT_READY` / `DATA_EXPORT_EXPIRED` | 404 / 409 / 410 | Aucune archive demandée. / L'archive n'est pas disponible. / Cette archive a expiré. | Téléchargement |
 | `EXPORT_FAILED` / `EXPORT_DISK_FULL` / `EXPORT_LEGACY_REQUEST` | (état `failed`) | L'archive n'a pas pu être préparée. / L'espace du serveur manque. / Ancienne demande non produite. | Préparation |
+
+## Refus sur les vidéos, les rendus, les analyses et l'administration
+
+Même forme `{code, message, action?}`, sans `error_kind`.
+
+| Code | HTTP | Message utilisateur (FR) | Déclencheur et corps |
+|---|---|---|---|
+| `VIDEO_NOT_FINISHED` | 409 | La vidéo n'est pas encore prête. / Seul un téléchargement terminé… / Seule une vidéo terminée… | Lecture, suppression du fichier ou régénération avant la fin. `status` |
+| `VIDEO_FILE_PRESENT` | 409 | Cette vidéo est toujours sur le serveur : télécharge-la. | Régénérer une vidéo dont le fichier existe |
+| `VIDEO_FILE_ALREADY_REMOVED` | 409 | Le fichier de cette vidéo n'est déjà plus sur le serveur. | Supprimer un fichier absent. `file_status` |
+| `SOURCE_URL_MISSING` | 409 | L'adresse d'origine de cette vidéo n'a pas été conservée. | Régénérer un ancien téléchargement |
+| `FILE_DELETION_FAILED` | 500 | Le fichier n'a pas pu être supprimé, réessaie. | Suppression d'un fichier ou retrait d'une vidéo |
+| `RENDER_NOT_ACTIVE` | 409 | Ce rendu n'est pas en cours. | Annuler un rendu fini. `status` |
+| `RENDER_IN_PROGRESS` | 409 | Ce rendu est encore en cours. | `/retry` d'un rendu non fini. `status` |
+| `CLIPPER_NOT_ENABLED` | 403 | Fonctionnalité clipper non activée pour ton compte. | `POST /clipper/sources` |
+| `ANALYSIS_ALREADY_RUNNING` | 409 | Une analyse est déjà en cours, impossible d'en lancer une nouvelle. | `POST /clipper/sources`. `source_id`, `status` |
+| `ANALYSIS_IN_PROGRESS` | 409 | L'analyse de cette source est encore en cours. | `POST /clipper/sources/{id}/prepare`. `status` |
+| `ANALYSIS_NOT_ACTIVE` | 409 | Cette analyse n'est pas en cours. / Aucune tâche en cours à annuler pour cette source. | Annulation. `status` |
+| `RANGE_INVALID` | 400 | début et fin ensemble / fin après début / fin dans la vidéo | Plage d'analyse de `POST /clipper/sources` |
+| `ADMIN_ONLY` | 403 | Accès réservé aux administrateurs. | Toute route d'administration |
+| `USERNAME_TAKEN` | 409 | Le nom d'utilisateur 'X' est déjà pris. | `POST` et `PATCH /admin/users` |
+| `NOTHING_TO_UPDATE` | 400 | Aucun champ à mettre à jour. | `PATCH /admin/users/{id}` vide |
+
+**Sans code** (simple phrase dans `detail`) : les `401` de connexion et de session, les `404` « introuvable » ou
+« indisponible » des anciennes routes, les liens de lecture refusés (`403`), `416`, et quelques `400` des routes de
+réglages et de coûts réservées aux administrateurs.

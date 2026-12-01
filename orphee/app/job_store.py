@@ -7,7 +7,7 @@ from typing import Optional
 import psycopg
 from psycopg.rows import dict_row
 
-from .config import DATABASE_URL
+from .config import DATABASE_URL, DOWNLOAD_MAX_FULL_SECONDS
 from .storage import fsops, paths
 
 # Progress of a job run by a worker, reported to orphee_tasks.progress (rate limited) without
@@ -172,27 +172,34 @@ async def db_insert_job(job_id: str, user_id: str, title: str, source_url: Optio
                         previous_job_id: Optional[str] = None, project_id: Optional[str] = None,
                         thumbnail_url: Optional[str] = None, requested_quality: Optional[str] = None,
                         max_active: Optional[int] = None, source_title: Optional[str] = None,
-                        source_channel: Optional[str] = None) -> None:
+                        source_channel: Optional[str] = None, counted_seconds: Optional[int] = None,
+                        max_total_seconds: Optional[int] = None) -> None:
   """`source_url`, `start_time` and `duration`: what was asked, kept so the download can be
   regenerated after its file expired.
-  `project_id`: the project it starts from; `thumbnail_url`: the platform's thumbnail."""
+  `project_id`: the project it starts from; `thumbnail_url`: the platform's thumbnail.
+  `max_active` and `max_total_seconds`: limits on the account's downloads queued or running, in
+  number (DownloadLimitReached) and in total duration (DownloadDurationReached)."""
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     if max_active is not None:
       # Count and insert under one per-account lock: simultaneous requests never exceed the limit.
       await conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"downloads:{user_id}",))
+      # A row older than migration 94 has no counted duration: its passage, else the longest video.
       cursor = await conn.execute(
-        "SELECT count(*) AS n FROM orphee_jobs WHERE user_id = %s AND status IN ('pending', 'downloading', 'processing')",
-        (user_id,),
+        "SELECT count(*) AS n, coalesce(sum(coalesce(dl_counted_seconds, dl_duration, %s)), 0) AS seconds "
+        "FROM orphee_jobs WHERE user_id = %s AND status IN ('pending', 'downloading', 'processing')",
+        (DOWNLOAD_MAX_FULL_SECONDS, user_id),
       )
-      active = (await cursor.fetchone())["n"]
-      if active >= max_active:
-        raise DownloadLimitReached(max_active, active)
+      row = await cursor.fetchone()
+      if row["n"] >= max_active:
+        raise DownloadLimitReached(max_active, row["n"])
+      if max_total_seconds is not None and row["seconds"] + counted_seconds > max_total_seconds:
+        raise DownloadDurationReached(max_total_seconds, int(row["seconds"]), counted_seconds)
     await conn.execute(
       "INSERT INTO orphee_jobs (id, user_id, title, status, source_url, dl_start_time, dl_duration, previous_job_id, "
-      "project_id, thumbnail_url, requested_quality, source_title, source_channel) "
-      "VALUES (%s, %s, %s, 'pending', %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+      "project_id, thumbnail_url, requested_quality, source_title, source_channel, dl_counted_seconds) "
+      "VALUES (%s, %s, %s, 'pending', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
       (job_id, user_id, title, source_url, start_time, duration, previous_job_id, project_id, thumbnail_url,
-       requested_quality, source_title, source_channel),
+       requested_quality, source_title, source_channel, counted_seconds),
     )
 
 
@@ -200,6 +207,12 @@ class DownloadLimitReached(Exception):
   def __init__(self, limit: int, active: int):
     super().__init__(f"{active}/{limit} active downloads")
     self.limit, self.active = limit, active
+
+
+class DownloadDurationReached(Exception):
+  def __init__(self, limit: int, active: int, requested: int):
+    super().__init__(f"{active}+{requested}/{limit} seconds")
+    self.limit, self.active, self.requested = limit, active, requested
 
 
 async def db_set_local_thumbnail(job_id: str) -> None:

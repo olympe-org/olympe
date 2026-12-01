@@ -320,7 +320,7 @@
           "admin"
         ],
         "summary": "Admin Metrics",
-        "description": "The totals of GET /metrics, and the revenue (`money_earned`): administrators only.",
+        "description": "The totals of GET /metrics, and the revenue (`money_earned`, null until it is entered):\nadministrators only.",
         "operationId": "admin_metrics_admin_metrics_get",
         "responses": {
           "200": {
@@ -1523,7 +1523,7 @@
           "admin"
         ],
         "summary": "List User Videos",
-        "description": "That account's videos, with the filters of `GET /videos`.",
+        "description": "That account's videos, with the filters of `GET /videos` except `shared`, and its `counts`.",
         "operationId": "list_user_videos_admin_users__user_id__videos_get",
         "security": [
           {
@@ -1664,6 +1664,27 @@
                 }
               ],
               "title": "Created Before"
+            }
+          },
+          {
+            "name": "origin",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "clip",
+                    "montage",
+                    "download"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Origin"
             }
           },
           {
@@ -1888,6 +1909,77 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminTasks"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/users/{user_id}/renders/failed": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List User Failed Renders",
+        "description": "The account's failed renders, latest first: they appear neither in `…/videos` (finished videos)\nnor in `…/tasks` (queued or running).",
+        "operationId": "list_user_failed_renders_admin_users__user_id__renders_failed_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminFailedRenders"
                 }
               }
             }
@@ -5952,7 +6044,7 @@
           "videos"
         ],
         "summary": "List Videos",
-        "description": "MY finished videos (administrators too), renders AND downloads, in their current state (`ready`, `expired`,\n`evicted`, `deleted`). Thumbnails are signed URLs usable as-is in `<img>`, valid until `media_expires_at`.\n\n`expires_at`: when this file will be removed, with the duration of its kind (downloads 48 h by default, clips\nand montages 30 days; null if pinned or already gone). A `share.expires_at` is never later than the file's.",
+        "description": "MY finished videos (administrators too), renders AND downloads, in their current state (`ready`, `expired`,\n`evicted`, `deleted`). Thumbnails are signed URLs usable as-is in `<img>`, valid until `media_expires_at`.\n\n`counts` (`all`, `clip`, `montage`, `download`, `pinned`, `shared`): over the WHOLE library, only\n`created_after` / `created_before` applying; `total` counts what ALL the filters keep. Both dates\ncompare `created_at`, which a regeneration does not change.\n\n`expires_at`: when this file will be removed, with the duration of its kind (downloads 48 h by default, clips\nand montages 30 days; null if pinned or already gone). A `share.expires_at` is never later than the file's.",
         "operationId": "list_videos_videos_get",
         "security": [
           {
@@ -6072,8 +6164,10 @@
                   "type": "null"
                 }
               ],
+              "description": "`created_at` at or after (the original's)",
               "title": "Created After"
-            }
+            },
+            "description": "`created_at` at or after (the original's)"
           },
           {
             "name": "created_before",
@@ -6089,8 +6183,51 @@
                   "type": "null"
                 }
               ],
+              "description": "`created_at` strictly before",
               "title": "Created Before"
-            }
+            },
+            "description": "`created_at` strictly before"
+          },
+          {
+            "name": "origin",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "clip",
+                    "montage",
+                    "download"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where the video comes from",
+              "title": "Origin"
+            },
+            "description": "Where the video comes from"
+          },
+          {
+            "name": "shared",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "With an active share link, or without",
+              "title": "Shared"
+            },
+            "description": "With an active share link, or without"
           },
           {
             "name": "sort",
@@ -8020,6 +8157,119 @@
         ],
         "title": "AdminAccessRequests"
       },
+      "AdminFailedRender": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "relaunched_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relaunched Id"
+          },
+          "relaunched_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relaunched Status"
+          },
+          "retry": {
+            "$ref": "#/components/schemas/CancelAction"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "retry"
+        ],
+        "title": "AdminFailedRender"
+      },
+      "AdminFailedRenders": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AdminFailedRender"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "total",
+          "items"
+        ],
+        "title": "AdminFailedRenders"
+      },
       "AdminTask": {
         "properties": {
           "kind": {
@@ -8150,11 +8400,48 @@
         ],
         "title": "AdminTasks"
       },
+      "AdminVideoCounts": {
+        "properties": {
+          "all": {
+            "type": "integer",
+            "title": "All"
+          },
+          "clip": {
+            "type": "integer",
+            "title": "Clip"
+          },
+          "montage": {
+            "type": "integer",
+            "title": "Montage"
+          },
+          "download": {
+            "type": "integer",
+            "title": "Download"
+          },
+          "pinned": {
+            "type": "integer",
+            "title": "Pinned"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "all",
+          "clip",
+          "montage",
+          "download",
+          "pinned"
+        ],
+        "title": "AdminVideoCounts"
+      },
       "AdminVideos": {
         "properties": {
           "total": {
             "type": "integer",
             "title": "Total"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/AdminVideoCounts"
           },
           "items": {
             "items": {
@@ -8174,6 +8461,7 @@
         "type": "object",
         "required": [
           "total",
+          "counts",
           "items",
           "media_expires_at"
         ],

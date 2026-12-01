@@ -8,13 +8,15 @@ from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
-from .. import clipper_store, task_cancel, task_queue
+from .. import clipper_store, downloads, task_cancel, task_queue
 from ..auth import require_auth
 from ..clipper_task_handler import (
   EXTRACT_TRANSCRIBE_TASK_TYPE as CLIPPER_EXTRACT_TRANSCRIBE_TASK_TYPE,
   QUEUE_NAME as CLIPPER_QUEUE_NAME, RESTORE_ENTITY_TYPE, RESTORE_TASK_TYPE, TASK_TYPE as CLIPPER_TASK_TYPE,
 )
-from ..config import CLIPPER_MAX_ANALYSIS_SECONDS, CLIPPER_TRANSCRIBE_DEFAULT, YTDLP_PROXY_PLATFORMS
+from ..config import (
+  CLIPPER_MAX_ANALYSIS_SECONDS, CLIPPER_TRANSCRIBE_DEFAULT, DOWNLOAD_MAX_FULL_SECONDS, YTDLP_PROXY_PLATFORMS,
+)
 from .. import media_tokens
 from ..api_models import ApiModel
 from ..videos import extras as video_extras
@@ -112,7 +114,10 @@ async def probe_source(body: ProbeRequest, _user: dict = Depends(require_auth)):
     "thumbnail":        info["thumbnail"],
     "platform":         platform,
     "channel_name":     info["channel_name"],
+    # Two tools, two limits: `requires_range` is the ANALYSIS's, `download_requires_range` the
+    # download's (the very rule of POST /jobs/download).
     "requires_range":   bool(info["duration"] and info["duration"] > CLIPPER_MAX_ANALYSIS_SECONDS),
+    "download_requires_range": downloads.needs_passage(platform, info["duration"], DOWNLOAD_MAX_FULL_SECONDS),
     "audio_tracks":     info["audio_tracks"],
   }
 
@@ -140,7 +145,7 @@ async def create_source(
 ):
   """Creates a clipper source and starts the analysis in the background."""
   if "clipper" not in (user.get("features") or []):
-    raise HTTPException(status_code=403, detail="Fonctionnalité clipper non activée pour ton compte.")
+    raise api_error(403, "CLIPPER_NOT_ENABLED", "Fonctionnalité clipper non activée pour ton compte.")
 
   thinking_level = _resolve_thinking_level(body.thinking_level)
   project = await launch_project(user, body.project_id)  # before any write (credit, row, task)
@@ -151,14 +156,8 @@ async def create_source(
 
   active = await clipper_store.db_get_active_source_for_user(user_id)
   if active:
-    raise HTTPException(
-      status_code=409,
-      detail={
-        "message": "Une analyse est déjà en cours, impossible d'en lancer une nouvelle.",
-        "source_id": active["source_id"],
-        "status": active["status"],
-      },
-    )
+    raise api_error(409, "ANALYSIS_ALREADY_RUNNING", "Une analyse est déjà en cours, impossible d'en lancer une nouvelle.",
+                    source_id=active["source_id"], status=active["status"])
 
   # Billing breaker and budget caps are checked BEFORE any write (credit, queue). They only affect new
   # launches, never analyses already running.
@@ -185,7 +184,7 @@ async def create_source(
   try:
     start_s, end_s = resolve_analysis_range(info["duration"], body.start, body.end)
   except ValueError as e:
-    raise HTTPException(status_code=400, detail=str(e))
+    raise api_error(400, "RANGE_INVALID", str(e))
   except ClipperError as e:
     _raise(e)
     return  # pragma: no cover
@@ -476,7 +475,7 @@ async def prepare_source_files(source_id: str, user: dict = Depends(require_auth
   else the task is queued. Follow it with GET /tracking/source_files/{id}[/stream]."""
   source = await _owned_source(source_id, user)
   if source["status"] in clipper_store.ACTIVE_STATUSES:
-    raise HTTPException(status_code=409, detail="L'analyse de cette source est encore en cours.")
+    raise api_error(409, "ANALYSIS_IN_PROGRESS", "L'analyse de cette source est encore en cours.", status=source["status"])
   await retention.touch_source(source_id)
   state = retention.source_files_state(source)
   if state == "ready":
@@ -540,11 +539,11 @@ async def cancel_source_analysis(source_id: str, user: dict = Depends(require_au
   if not source or str(source["user_id"]) != str(user["id"]):
     raise HTTPException(status_code=404, detail="Source introuvable.")
   if source["status"] not in clipper_store.ACTIVE_STATUSES:
-    raise HTTPException(status_code=409, detail=f"Cette analyse n'est pas en cours (statut : {source['status']}).")
+    raise api_error(409, "ANALYSIS_NOT_ACTIVE", "Cette analyse n'est pas en cours.", status=source["status"])
 
   task = await task_queue.get_latest_task_for_entity("clipper_source", source_id)
   if task is None or task["status"] not in ("queued", "leased", "running"):
-    raise HTTPException(status_code=409, detail="Aucune tâche en cours à annuler pour cette source.")
+    raise api_error(409, "ANALYSIS_NOT_ACTIVE", "Aucune tâche en cours à annuler pour cette source.", status=source["status"])
 
   await task_cancel.cancel(str(task["id"]))
   return {"source_id": source_id, "detail": "Annulation demandée."}

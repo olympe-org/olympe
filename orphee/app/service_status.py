@@ -23,6 +23,13 @@ COMPONENTS = {
   "download": ("Téléchargement", "video", "video_download"),
   "storage": ("Stockage", None, None),
 }
+# The queues the service runs: a task of any other one (tests, experiments) counts nowhere.
+QUEUES = sorted({queue for _, queue, _ in COMPONENTS.values() if queue})
+# How long a queued task has waited. One never started waits since it was created, even when it was
+# put back for lack of a free slot (that moves `run_at` every few seconds); one tried before waits
+# since it became due again.
+_WAIT = "extract(epoch FROM now() - min(CASE WHEN attempt = 0 THEN created_at ELSE run_at END) " \
+        "FILTER (WHERE status = 'queued' AND (attempt = 0 OR run_at <= now())))::float8"
 _SEVERITY = {OPERATIONAL: 0, UNKNOWN: 1, DEGRADED: 2, DOWN: 3}
 
 
@@ -78,14 +85,21 @@ async def _alive_queues() -> set[str]:
   return {r["name"].split(":", 1)[1] for r in rows}
 
 
-async def _task_figures(task_type: str) -> dict:
+async def _oldest_wait() -> Optional[float]:
+  """Across every kind of task of the service's queues."""
+  row = await pg.fetch_one(f"SELECT {_WAIT} AS oldest_wait FROM orphee_tasks WHERE queue_name = ANY(%s)", (QUEUES,))
+  return row["oldest_wait"]
+
+
+async def _task_figures(task_type: str, queue: str) -> dict:
   return await pg.fetch_one(
     "SELECT count(*) FILTER (WHERE status = 'failed' AND finished_at > now() - make_interval(mins => %(m)s)"
     "                        AND error_kind IS DISTINCT FROM 'permanent')::int AS failures,"
     "  count(*) FILTER (WHERE (status = 'done' OR (status = 'failed' AND error_kind IS DISTINCT FROM 'permanent'))"
     "                   AND finished_at > now() - make_interval(mins => %(m)s))::int AS finished,"
-    "  extract(epoch FROM now() - min(run_at) FILTER (WHERE status = 'queued' AND run_at <= now()))::float8 AS oldest_wait "
-    "FROM orphee_tasks WHERE task_type = %(type)s", {"m": config.STATUS_FAILURE_WINDOW_MINUTES, "type": task_type})
+    f"  {_WAIT} AS oldest_wait "
+    "FROM orphee_tasks WHERE task_type = %(type)s AND queue_name = %(queue)s",
+    {"m": config.STATUS_FAILURE_WINDOW_MINUTES, "type": task_type, "queue": queue})
 
 
 async def _suspended(component: str) -> bool:
@@ -107,7 +121,7 @@ async def check() -> dict[str, str]:
     for component, (_, queue, task_type) in COMPONENTS.items():
       if task_type is None:
         continue
-      figures = await _task_figures(task_type)
+      figures = await _task_figures(task_type, queue)
       state = task_state(queue in alive, figures["failures"], figures["finished"], figures["oldest_wait"])
       if state != DOWN and await _suspended(component):
         state = DOWN
@@ -116,8 +130,12 @@ async def check() -> dict[str, str]:
         if breaker and breaker.get("state") == "open":
           state = DEGRADED
       states[component] = state
-    needed = {queue for _, queue, _ in COMPONENTS.values() if queue}
+    needed = set(QUEUES)
     states["queue"] = OPERATIONAL if needed <= alive else DEGRADED if needed & alive else DOWN
+    if states["queue"] == OPERATIONAL:
+      waiting = await _oldest_wait()
+      if waiting is not None and waiting > config.STATUS_QUEUE_WAIT_DEGRADED_SECONDS:
+        states["queue"] = DEGRADED
   except Exception as e:  # noqa: BLE001
     print(f"[status] contrôle impossible : {e}")
     return {"api": OPERATIONAL, **{c: DOWN for c in COMPONENTS if c != "api"}}
@@ -242,7 +260,8 @@ async def public_view(now: Optional[datetime] = None) -> dict:
      "sample_size": times[task_type]["n"] if task_type in times else 0}
     for component, (name, _, task_type) in COMPONENTS.items() if task_type
   ]
-  queued = await pg.fetch_one("SELECT count(*)::int AS n FROM orphee_tasks WHERE status = 'queued'")
+  queued = await pg.fetch_one(
+    "SELECT count(*)::int AS n FROM orphee_tasks WHERE status = 'queued' AND queue_name = ANY(%s)", (QUEUES,))
   return {
     "state": worst([s["state"] for s in services]), "generated_at": now, "history_days": days,
     "services": services, "task_durations": durations, "queue_length": queued["n"],

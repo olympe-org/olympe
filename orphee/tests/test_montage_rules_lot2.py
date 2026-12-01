@@ -37,6 +37,6 @@ def test_the_config_publishes_the_rules_and_the_sources(api, monkeypatch):
     "compilation": {"min": 1, "max": 10}, "ranking": {"min": 3, "max": 10},
     "vertical_warning_seconds": 180, "default_passage_seconds": 30,
   }
-  assert [s["id"] for s in body["supported_sources"]] == ["youtube", "twitch", "tiktok"]
+  assert [s["id"] for s in body["supported_sources"]] == ["youtube", "twitch"]
   monkeypatch.setattr(config, "SUPPORTED_SOURCES", [{"id": "youtube", "label": "YouTube"}])
   assert api.get("/montage/config").json()["supported_sources"] == [{"id": "youtube", "label": "YouTube"}]
