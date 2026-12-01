@@ -1,9 +1,4 @@
-"""Écritures DB concurrentes depuis plusieurs tranches en parallèle (brief
-phase A, résistance, suite, 2026-11-18, point 1, garde-fou 2) : chaque
-appel à db_start/finish/fail_gemini_chunk_run ouvre sa PROPRE connexion
-(jamais partagée entre coroutines concurrentes) — sûr sans verrou explicite.
-Vérifié ici avec une vraie concurrence réelle (CLIPPER_CHUNK_CONCURRENCY=3),
-sur une vraie base PostgreSQL."""
+"""Concurrent database writes from parallel slices."""
 import asyncio
 import uuid
 
@@ -51,14 +46,11 @@ async def source_id(real_db):
     await conn.commit()
   yield src_id
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
-    await conn.execute("DELETE FROM orphee_users WHERE id = %s", (user_id,))  # CASCADE nettoie la source
+    await conn.execute("DELETE FROM orphee_users WHERE id = %s", (user_id,))
     await conn.commit()
 
 
 async def test_concurrent_chunk_start_calls_do_not_cross_contaminate(source_id):
-  """3 tranches 'démarrent' en même temps (concurrency=3 réelle) — chacune
-  doit obtenir SON PROPRE run_id, sans écraser ni mélanger les bornes des
-  autres (la connexion par appel garantit l'isolation)."""
   results = await asyncio.gather(*(
     clipper_store.db_start_gemini_chunk_run(
       source_id, chunk_index=i, attempt=1, chunk_start_seconds=float(i * 100), chunk_end_seconds=float(i * 100 + 90),
@@ -67,7 +59,7 @@ async def test_concurrent_chunk_start_calls_do_not_cross_contaminate(source_id):
     for i in range(3)
   ))
 
-  assert len(set(results)) == 3  # 3 run_id distincts
+  assert len(set(results)) == 3  # 3 distinct run ids
 
   rows = await clipper_store.db_get_gemini_runs(source_id)
   assert len(rows) == 3
@@ -79,9 +71,6 @@ async def test_concurrent_chunk_start_calls_do_not_cross_contaminate(source_id):
 
 
 async def test_concurrent_start_then_finish_or_fail_resolve_independently(source_id):
-  """3 tranches démarrent en parallèle, puis se terminent en parallèle (2
-  réussissent, 1 échoue) — chaque résolution ne doit affecter QUE sa propre
-  ligne."""
   run_ids = await asyncio.gather(*(
     clipper_store.db_start_gemini_chunk_run(
       source_id, chunk_index=i, attempt=1, chunk_start_seconds=float(i * 100), chunk_end_seconds=float(i * 100 + 90),
@@ -106,6 +95,4 @@ async def test_concurrent_start_then_finish_or_fail_resolve_independently(source
   failed_row = next(r for r in rows if r["chunk_index"] == 2)
   assert failed_row["status"] == "failed"
   assert failed_row["error"] == "panne réseau simulée"
-  # Jamais confondue avec une réussite (brief point 1 — "marquée peut-être
-  # facturée") : pas dans db_get_done_gemini_chunks.
   assert 2 not in done_chunks

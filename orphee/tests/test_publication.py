@@ -10,7 +10,7 @@ from app.main import app
 from app.montage import translations
 from app.routers import publication as router
 from app.services.clipper_contents import parse_contents_response
-from app.services.prompts.clipper_moments import PROMPT_VERSION, build_prompt_v4
+from app.services.prompts.clipper_moments import PROMPT_VERSION, build_prompt
 
 from test_clipper_contents import _solo, _wrap
 
@@ -60,7 +60,7 @@ def test_a_valid_edit_is_cleaned():
   ({"hashtags": ["deux mots"]}, "hashtags[0]"),
   ({"hashtags": ["#"]}, "hashtags[0]"),
   ({"hashtags": [f"t{i}" for i in range(9)]}, "hashtags"),
-  ({"description": "x" * 2200}, "description"),                                    # plus credits: too long
+  ({"description": "x" * 2200}, "description"),                                    # with the credits: too long
 ])
 def test_invalid_edits_report_their_field(kwargs, path):
   args = {"title": "Titre", "description": "Texte", "hashtags": ["a"], **kwargs}
@@ -82,8 +82,6 @@ def test_exactly_at_the_limit_is_accepted():
   publication.validate_edit("T", "x" * (2200 - credit_len - 2), [], CREDITS, "fr")
 
 
-# ── Ce que l'IA propose ─────────────────────────────────────────────────────
-
 def test_generated_description_and_hashtags_are_bounded():
   item = _solo(publish_description="Phrase. " * 600, publish_hashtags=[f"tag{i}" for i in range(12)])
   parsed = parse_contents_response(_wrap(item), 3600.0)[0]
@@ -92,7 +90,7 @@ def test_generated_description_and_hashtags_are_bounded():
 
 
 def test_the_prompt_asks_for_a_long_description_and_3_to_8_hashtags_without_credits():
-  prompt = build_prompt_v4("youtube", "Zerator", "Titre", 3600.0, output_language="anglais")
+  prompt = build_prompt("youtube", "Zerator", "Titre", 3600.0, output_language="anglais")
   assert "3 à 8 hashtags" in prompt and "1 500 caractères" in prompt and "NI crédit" in prompt
   assert "3 à 6 hashtags" not in prompt
   assert PROMPT_VERSION == "contents-v5"                                          # the substance of the prompt changed

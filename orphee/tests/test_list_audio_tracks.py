@@ -1,9 +1,5 @@
 from app.services.yt_dlp import list_audio_tracks
 
-# Gabarits basés sur une vraie extraction yt-dlp (vidéo YouTube multi-doublage,
-# voir conversation) : language_preference=10 + "original" dans format_note +
-# "acont=original:lang=xx" (url-encodé) pour la piste originale ; -1/None +
-# "dubbed" + "acont=dubbed:lang=xx" pour les doublages.
 
 def _fmt(language, pref, note, acont, vcodec="none", acodec="opus"):
   return {
@@ -49,7 +45,7 @@ def test_multiple_quality_variants_of_same_language_are_grouped_once():
     _fmt("fr", None, "French, medium", "dubbed", acodec="mp4a.40.2"),
   ]}
   tracks = list_audio_tracks(info)
-  assert len(tracks) == 2  # un groupe par langue, pas par variante de qualité
+  assert len(tracks) == 2
 
 
 def test_language_preference_used_as_last_resort_without_other_signals():

@@ -1,4 +1,3 @@
-import pytest
 
 from app.services.download_strategy import (
   SECTION_THROTTLE_MULTIPLIER,
@@ -23,7 +22,7 @@ def _audio_fmt(language, abr, url="https://example.com/a"):
 
 def test_estimate_bitrate_picks_highest_720p_video_and_matching_audio():
   info = {"formats": [
-    _video_fmt(360, 500), _video_fmt(720, 2000), _video_fmt(1080, 5000),  # 1080p ignoré (> 720)
+    _video_fmt(360, 500), _video_fmt(720, 2000), _video_fmt(1080, 5000),
     _audio_fmt("en", 128), _audio_fmt("fr", 96),
   ]}
   bps = estimate_format_bitrate_bps(info, "fr")
@@ -51,10 +50,6 @@ def test_estimate_bitrate_empty_formats():
 
 
 def test_estimate_bitrate_ignores_hls_manifest_formats():
-  # Un format HLS (m3u8_native) annonce un tbr plus élevé que le vrai flux
-  # https, mais son `url` pointe vers une playlist texte, pas des octets
-  # vidéo — doit être ignoré même s'il a le plus gros chiffre. Bug réel
-  # rencontré en conversation (itag 232 vs itag 398 sur une vraie vidéo).
   info = {"formats": [
     {"vcodec": "avc1", "acodec": "none", "height": 720, "tbr": 2566.0, "protocol": "m3u8_native", "url": "manifest"},
     {"vcodec": "avc1", "acodec": "none", "height": 720, "tbr": 849.0, "protocol": "https", "url": "real"},
@@ -88,7 +83,6 @@ def test_pick_probe_url_ignores_hls_manifest_even_with_higher_bitrate():
 # ── should_download_whole ───────────────────────────────────────────────────
 
 def test_hard_cap_blocks_videos_longer_than_max_analysis():
-  # Même avec des mesures très favorables, jamais au-delà du plafond.
   assert should_download_whole(4000, 60, 1_000_000, 100_000_000, MAX_ANALYSIS) is False
 
 
@@ -105,8 +99,6 @@ def test_missing_throughput_measurement_defaults_to_false():
 
 
 def test_clear_win_short_video_small_clip_fast_connection():
-  # Vidéo de 34 min, débit ~260 Ko/s estimé, connexion mesurée à 40 Mo/s —
-  # reproduit le cas réel testé en conversation.
   duration = 2037.0
   bitrate_bps = 260_000
   throughput_bps = 40_000_000
@@ -114,11 +106,9 @@ def test_clear_win_short_video_small_clip_fast_connection():
 
 
 def test_clear_loss_tiny_clip_on_long_video_slow_connection():
-  # 10s demandées sur une vidéo de 55 min, connexion mesurée lente (comme un
-  # proxy résidentiel chargé) — télécharger le tout ne doit pas valoir le coup.
   duration = 3300.0
   bitrate_bps = 260_000
-  throughput_bps = 300_000  # à peine plus vite que le débit du flux lui-même
+  throughput_bps = 300_000
   assert should_download_whole(duration, 10.0, bitrate_bps, throughput_bps, MAX_ANALYSIS) is False
 
 

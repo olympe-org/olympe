@@ -1,19 +1,13 @@
-"""Quota d'espace par utilisateur (éviction, jamais de blocage) et limite
-d'usage des rendus par jour.
+"""Per user storage quota (eviction, never blocking) and daily render limit.
 
-Quota : 2 Go par défaut pour les rendus finaux conservés sur le serveur,
-réglable globalement (`storage_user_quota_gb`) et par utilisateur
-(`orphee_users.storage_quota_bytes`). Il ne bloque JAMAIS un rendu : quand un
-lot de rendus termine et que l'utilisateur dépasse son quota, les fichiers de
-ses rendus les PLUS ANCIENS sont supprimés (statut « retirée du serveur »,
-métadonnées et scène conservées, bouton « Régénérer »), jusqu'à repasser sous
-le quota. Jamais un rendu de moins de 24 h, jamais un rendu en cours de
-téléchargement, jamais un rendu du lot qui vient de se terminer ; si ça ne
-suffit pas, le dépassement est toléré. Un seul mail récapitulatif par éviction.
+Quota: 2 GB by default, set globally (`storage_user_quota_gb`) or per user. It NEVER blocks a
+render: when a batch ends over quota, the files of the OLDEST videos are removed (metadata and
+scene kept, regeneration offered) until back under it. Never a video younger than 24 h, being
+downloaded, or from the batch that just ended; if that is not enough the excess is tolerated. One
+summary e-mail per eviction.
 
-Limite d'usage : nombre maximal de rendus par jour (heure de Paris),
-désactivée par défaut (0 = illimité), globale + surcharge par utilisateur,
-pour réagir à un abus. Un lot est accepté ou refusé EN ENTIER."""
+Limit: renders per day (Paris time), off by default (0 = unlimited), global with per user
+overrides, to react to abuse. A batch is accepted or refused as a WHOLE."""
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -26,13 +20,16 @@ from . import retention
 from .settings import GB, Policy, load_policy
 
 DAY_TIMEZONE = ZoneInfo("Europe/Paris")
+# The quota NEVER removes a file during its first day, whatever the admin setting says: several
+# downloads sent together must all be there. A longer `storage_eviction_min_age_hours` applies.
+QUOTA_PROTECTION_FLOOR_HOURS = 24.0
 RENDER_LIMIT_REACHED = "RENDER_LIMIT_REACHED"
 
 
 # ── Quota ────────────────────────────────────────────────────────────────────
 
 def effective_quota_bytes(user: dict, policy: Policy) -> int:
-  """0 = pas de quota. La surcharge de l'utilisateur prime sur la valeur globale."""
+  """0 = no quota. The user's override wins over the global value."""
   override = user.get("storage_quota_bytes")
   return int(override) if override is not None else policy.user_quota_bytes
 
@@ -56,7 +53,7 @@ async def used_bytes(user_id: str) -> int:
 class EvictionResult:
   evicted: list[str]
   freed_bytes: int
-  over_quota_bytes: int      # dépassement restant (toléré) après éviction
+  over_quota_bytes: int      # excess left, and tolerated, after eviction
   mail_sent: bool = False
 
 
@@ -73,11 +70,12 @@ async def evict_for_user(user: dict, protected_render_ids: list[str], policy: Op
   protected = {str(i) for i in protected_render_ids}
   evicted: list[str] = []
   freed = 0
-  # Les plus anciens d'abord ; la fonction de recherche exclut déjà les
-  # rendus de moins de `eviction_min_age_hours` et ceux en cours de lecture.
-  candidates = [("render", r) for r in await retention.find_expired_renders(0, user_id=user_id, only_before_age_hours=policy.eviction_min_age_hours)]
-  candidates += [("job", r) for r in await retention.find_expired_jobs(0, user_id=user_id, only_before_age_hours=policy.eviction_min_age_hours)]
-  candidates.sort(key=lambda c: c[1]["finished_at"])        # rendus et téléchargements simples, les plus anciens d'abord
+  # Oldest first; the search already excludes videos younger than `eviction_min_age_hours` and those
+  # being read.
+  protected_hours = max(policy.eviction_min_age_hours, QUOTA_PROTECTION_FLOOR_HOURS)
+  candidates = [("render", r) for r in await retention.find_expired_renders(0, user_id=user_id, only_before_age_hours=protected_hours)]
+  candidates += [("job", r) for r in await retention.find_expired_jobs(None, user_id=user_id, only_before_age_hours=protected_hours)]
+  candidates.sort(key=lambda c: c[1]["finished_at"])        # renders and plain downloads, oldest first
   for kind, row in candidates:
     if freed >= over:
       break
@@ -93,7 +91,7 @@ async def evict_for_user(user: dict, protected_render_ids: list[str], policy: Op
     try:
       await email.send_render_eviction_notice(user_id, len(evicted))
       mail_sent = True
-    except Exception as e:  # le mail ne doit jamais défaire l'éviction
+    except Exception as e:  # the e-mail never undoes the eviction
       print(f"[storage] mail d'éviction non envoyé à {user_id} : {e}")
   return EvictionResult(evicted, freed, max(over - freed, 0), mail_sent)
 
@@ -103,7 +101,7 @@ async def get_user(user_id: str) -> Optional[dict]:
 
 
 async def evict_after_batch(user_id: str, batch_render_ids: list[str]) -> Optional[EvictionResult]:
-  """Appelé à la clôture d'un lot de rendus (un seul passage, un seul mail)."""
+  """Called when a batch of renders ends: one pass, one e-mail."""
   user = await get_user(user_id)
   if user is None:
     return None
@@ -114,7 +112,7 @@ async def evict_after_batch(user_id: str, batch_render_ids: list[str]) -> Option
   return result
 
 
-# ── Limite d'usage ───────────────────────────────────────────────────────────
+# ── Daily limit ───────────────────────────────────────────────────────────
 
 class RenderLimitReached(ClipperError):
   def __init__(self, limit: int, used: int, requested: int, resets_at: datetime):
@@ -136,7 +134,7 @@ class RenderLimitReached(ClipperError):
 
 
 def day_bounds(now: Optional[datetime] = None) -> tuple[datetime, datetime]:
-  """[minuit, minuit suivant[ heure de Paris, en UTC."""
+  """[midnight, next midnight[ in Paris time, as UTC."""
   local = (now or datetime.now(timezone.utc)).astimezone(DAY_TIMEZONE)
   start = local.replace(hour=0, minute=0, second=0, microsecond=0)
   end = (start + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -144,7 +142,7 @@ def day_bounds(now: Optional[datetime] = None) -> tuple[datetime, datetime]:
 
 
 def effective_daily_limit(user: dict, policy: Policy) -> int:
-  """0 = illimité. La surcharge de l'utilisateur (même 0) prime sur la valeur globale."""
+  """0 = unlimited. The user's override, even 0, wins over the global value."""
   override = user.get("render_daily_limit")
   return int(override) if override is not None else policy.render_daily_limit
 
@@ -158,8 +156,8 @@ async def renders_today(user_id: str, now: Optional[datetime] = None) -> int:
 
 
 async def assert_within_daily_limit(user: dict, requested: int = 1, now: Optional[datetime] = None) -> None:
-  """Lève RenderLimitReached si `requested` rendus feraient dépasser la limite
-  du jour. Tout ou rien pour un lot. Les comptes admin sont exemptés."""
+  """Raises RenderLimitReached if `requested` renders would exceed the daily limit: all or nothing for
+  a batch. Admins are exempt."""
   if user.get("is_admin"):
     return
   policy = await load_policy()
@@ -173,7 +171,7 @@ async def assert_within_daily_limit(user: dict, requested: int = 1, now: Optiona
 
 async def set_user_limits(user_id: str, quota_gb: Optional[float], daily_limit: Optional[int],
                           reset_quota: bool, reset_daily_limit: bool) -> Optional[dict]:
-  """Surcharges par utilisateur ; `reset_*` remet la valeur globale (NULL)."""
+  """Per user overrides; `reset_*` restores the global value (NULL)."""
   sets, params = [], []
   if reset_quota or quota_gb is not None:
     sets.append("storage_quota_bytes = %s")

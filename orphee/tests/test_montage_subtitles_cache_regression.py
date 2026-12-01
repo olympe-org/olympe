@@ -1,13 +1,3 @@
-"""Régression du rendu 801561b9 (2026-11-19) : moment en anglais, sous-titres
-fr, bornes de scène à plus de 3 décimales (849.017233 → 894.517233).
-
-Les colonnes start/end_seconds sont NUMERIC(.., 3) : la ligne stockée vaut
-849.017, la recherche par égalité exacte de 849.017233 ne la retrouvait jamais.
-Conséquences : Whisper refacturé à chaque tentative (3 fois), puis
-AttributeError ('NoneType'.get) sur la relecture, classé INTERNAL et retenté.
-
-Tout est simulé (Whisper, traduction, base) : aucun appel payant. Le faux
-magasin reproduit l'arrondi NUMERIC(.., 3) et l'égalité exacte de la base."""
 import asyncio
 import os
 import re
@@ -32,11 +22,12 @@ from app.montage.variables import ClipVariables
 from app.services import clipper_extract_transcribe as extract_module
 from app.services import translate as translate_service
 from app.services.clipper_errors import ClipperError, error_kind_for_code
+from patching import patch_package
 
 pytestmark = pytest.mark.asyncio
 
 MOMENT_ID = "5a3aefc9-f954-4858-8442-b3c8417c9a21"
-START, END = 849.017233, 894.517233  # bornes réelles de la scène
+START, END = 849.017233, 894.517233
 LEASE = None
 FRENCH = {"Hello world.": "Bonjour le monde.", "How are you": "Comment ça va"}
 
@@ -46,18 +37,17 @@ def _milli(value) -> Decimal:
 
 
 class FakeDatabase:
-  """orphee_clipper_extract_transcripts + traductions + journal des coûts."""
 
   def __init__(self):
     self.rows, self.translations, self.costs = {}, {}, []
     self.whisper_calls, self.translate_calls = 0, 0
 
   async def get(self, moment_id, start, end, language, model):
-    key = (moment_id, Decimal(str(start)), Decimal(str(end)), language or "", model)  # égalité exacte, comme SQL
+    key = (moment_id, Decimal(str(start)), Decimal(str(end)), language or "", model)
     return next((r for r in self.rows.values() if r["key"] == key), None)
 
   async def create_pending(self, moment_id, start, end, language, model):
-    key = (moment_id, _milli(start), _milli(end), language or "", model)  # NUMERIC(.., 3) arrondit à l'insertion
+    key = (moment_id, _milli(start), _milli(end), language or "", model)
     existing = next((r for r in self.rows.values() if r["key"] == key), None)
     if existing:
       return existing["id"]
@@ -91,12 +81,12 @@ def db(monkeypatch, tmp_path):
   async def log_cost(source, amount):
     database.costs.append((source, amount))
 
-  monkeypatch.setattr(clipper_store, "db_get_moment_for_transcription", fake_moment)
-  monkeypatch.setattr(clipper_store, "db_get_extract_transcript", database.get)
-  monkeypatch.setattr(clipper_store, "db_create_extract_transcript_pending", database.create_pending)
-  monkeypatch.setattr(clipper_store, "db_finish_extract_transcript", database.finish)
-  monkeypatch.setattr(clipper_store, "db_fail_extract_transcript", noop)
-  monkeypatch.setattr(clipper_store, "db_log_global_cost", log_cost)
+  patch_package(monkeypatch, clipper_store, "db_get_moment_for_transcription", fake_moment)
+  patch_package(monkeypatch, clipper_store, "db_get_extract_transcript", database.get)
+  patch_package(monkeypatch, clipper_store, "db_create_extract_transcript_pending", database.create_pending)
+  patch_package(monkeypatch, clipper_store, "db_finish_extract_transcript", database.finish)
+  patch_package(monkeypatch, clipper_store, "db_fail_extract_transcript", noop)
+  patch_package(monkeypatch, clipper_store, "db_log_global_cost", log_cost)
   monkeypatch.setattr(extract_module.ffmpeg, "ensure_valid_media", noop)
   monkeypatch.setattr(extract_module.ffmpeg, "extract_audio_segment_mono", noop)
   monkeypatch.setattr(extract_module.transcribe_service, "transcribe_words", whisper)
@@ -135,7 +125,7 @@ def _scene(start=START, end=END):
 
 async def test_three_attempts_pay_whisper_and_translation_only_once(db, tmp_path):
   scene = _scene()
-  for attempt in range(3):  # les 3 tentatives du rendu 801561b9
+  for attempt in range(3):
     path = await subtitles_module.build_subtitles_file(scene, {0: "en"}, str(tmp_path / f"a{attempt}"), LEASE) \
       if os.makedirs(tmp_path / f"a{attempt}") is None else None
     assert path and os.path.isfile(path)
@@ -148,7 +138,7 @@ async def test_three_attempts_pay_whisper_and_translation_only_once(db, tmp_path
 async def test_the_stored_row_is_found_again_with_unrounded_scene_bounds(db):
   record = await extract_module.transcribe_extract(MOMENT_ID, START, END)
   assert record["status"] == "done" and len(record["words"]) == 5
-  assert record["key"][1:3] == (Decimal("849.017"), Decimal("894.517"))  # une seule ligne, à la milliseconde
+  assert record["key"][1:3] == (Decimal("849.017"), Decimal("894.517"))
   await extract_module.transcribe_extract(MOMENT_ID, START, END)
   assert db.whisper_calls == 1 and len(db.rows) == 1
 
@@ -156,15 +146,15 @@ async def test_the_stored_row_is_found_again_with_unrounded_scene_bounds(db):
 async def test_ass_has_the_french_translation_at_absolute_scene_times(db, tmp_path):
   path = await subtitles_module.build_subtitles_file(_scene(), {0: "en"}, str(tmp_path), LEASE)
   content = open(path, encoding="utf-8").read()
-  text = re.sub(r"\{[^}]*\}", "", content)  # sans balises \k : les mots d'une piste traduite ont des temps approximés
+  text = re.sub(r"\{[^}]*\}", "", content)
   assert "Bonjour le monde." in text and "Comment ça va" in text
-  assert "0:00:00.00" in content and "0:00:01.20" in content  # le 1er mot (à la borne exacte) n'est pas filtré
+  assert "0:00:00.00" in content and "0:00:01.20" in content
   assert "Dialogue:" in content
 
 
 async def test_unexpected_failure_is_a_permanent_subtitles_error_not_internal(db, tmp_path, monkeypatch):
   async def broken(*a, **kw):
-    return None  # relecture qui ne trouve rien après l'écriture : l'ancien AttributeError
+    return None
   monkeypatch.setattr(subtitles_module, "transcribe_extract", broken)
   with pytest.raises(ClipperError) as error:
     await subtitles_module.build_subtitles_file(_scene(), {0: "en"}, str(tmp_path), LEASE)
@@ -184,13 +174,12 @@ async def test_service_errors_keep_their_own_code_and_are_not_masked(db, tmp_pat
 
 
 async def test_real_render_burns_the_translated_subtitles(db, tmp_path):
-  """Même scène (bornes à 6 décimales, preset clipper_video, sous-titres fr) jusqu'au MP4, ffmpeg réel."""
   source = str(tmp_path / "source.mp4")
   subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=3",
                   "-f", "lavfi", "-i", "sine=f=440:d=3", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
                   "-shortest", source], check=True)
   scene_payload = _scene().model_dump(mode="json")
-  scene_payload["timeline"][0]["source"].update(start=0.017233, end=2.517233)  # même défaut : plus de 3 décimales
+  scene_payload["timeline"][0]["source"].update(start=0.017233, end=2.517233)
   parsed = parse_scene(scene_payload, SceneLimits())
   work = tmp_path / "work"
   work.mkdir()

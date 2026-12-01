@@ -1,8 +1,8 @@
-"""The signed-in user's settings: default watermark and theme (orphee/docs/projects.md, "Réglages de l'utilisateur")."""
+"""The signed-in user's settings: default watermark and theme (docs/projects.md)."""
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from .. import user_settings
 from ..auth import require_auth
@@ -15,7 +15,11 @@ class PatchSettingsRequest(BaseModel):
 
   # Missing: unchanged. An object: changes the fields it names. null: goes back to the account's @.
   watermark: Optional[user_settings.WatermarkPatch] = None
-  theme: Optional[Literal["dark", "light"]] = None
+  theme: Optional[Literal["dark", "light", "auto"]] = None
+  # Language code of the subtitles proposed first ("fr", "en"...); null: no preference.
+  subtitle_language: Optional[str] = Field(None, min_length=2, max_length=16)
+  accent_color: Optional[Literal["yellow", "white", "pink", "blue"]] = None
+  notifications: Optional[user_settings.NotificationsPatch] = None
 
 
 @router.get("/settings")
@@ -35,4 +39,9 @@ async def patch_my_settings(body: PatchSettingsRequest, user: dict = Depends(req
     changes["watermark"] = body.watermark.model_dump(exclude_unset=True) if body.watermark is not None else None
   if "theme" in sent and body.theme is not None:
     changes["theme"] = body.theme
+  for key in user_settings.DEFAULT_PREFERENCES:
+    if key in sent:
+      changes[key] = getattr(body, key)
+  if body.notifications is not None:
+    changes["notifications"] = body.notifications.model_dump(exclude_unset=True)
   return await user_settings.update_settings(user, changes)

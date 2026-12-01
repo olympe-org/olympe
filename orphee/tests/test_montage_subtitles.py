@@ -1,6 +1,3 @@
-"""Phase M3 — sous-titres : découpage des lignes, karaoké ASS, décalage
-multi-clips avec transitions, traduction (TOUJOURS mockée, aucun appel
-payant), cache, mode approx_words."""
 import pytest
 
 from app.montage import subtitles as subtitles_module
@@ -15,6 +12,7 @@ from app.services import translate as translate_service
 from app.services.clipper_errors import ClipperError
 
 from montage_fixtures import clip, scene, subtitle_track
+from patching import patch_package
 
 pytestmark = pytest.mark.asyncio
 
@@ -28,8 +26,6 @@ def _async(value):
     return value
   return f
 
-
-# ── Découpage ───────────────────────────────────────────────────────────────
 
 async def test_lines_respect_max_words_pauses_and_sentence_ends():
   words = [_w("Un", 0, .2), _w("deux", .2, .4), _w("trois", .4, .6), _w("quatre.", .6, .8),
@@ -90,7 +86,6 @@ async def test_multi_clip_offsets_include_fade_transitions_and_skip_disabled_cli
   ])
   captions = [ClipCaptions(i, (_w(f"mot{i}", 0.5, 1.0),)) for i in range(3)]
   events = [l for l in build_ass(parsed, parsed.subtitles[0], captions).splitlines() if l.startswith("Dialogue")]
-  # clip 2 commence à 4 + 4 - 1 (fondu) = 7 s ; sa fenêtre d'affichage débute à 7.5 s.
   assert [e.split(",")[1:3] for e in events] == [["0:00:00.50", "0:00:01.30"], ["0:00:07.50", "0:00:08.30"]]
   assert "mot1" not in "".join(events)
 
@@ -100,8 +95,6 @@ async def test_ass_text_is_escaped():
   ass = build_ass(parsed, parsed.subtitles[0], [ClipCaptions(0, (_w("{piège}\\N", 0, 1),))])
   assert "(piège)N" in ass
 
-
-# ── Service de traduction (modèle mocké) ────────────────────────────────────
 
 async def test_translate_texts_batches_and_sums_tokens(monkeypatch):
   monkeypatch.setattr(translate_service, "GEMINI_API_KEY", "fake")
@@ -131,8 +124,6 @@ async def test_translate_without_model_is_unavailable(monkeypatch):
   assert exc.value.code == "AI_UNAVAILABLE"
 
 
-# ── Cache, persistance, coûts ───────────────────────────────────────────────
-
 @pytest.fixture
 def translation_env(monkeypatch):
   state = {"calls": [], "finished": [], "costs": [], "failed": [], "cached": None}
@@ -154,7 +145,7 @@ def translation_env(monkeypatch):
                       lambda *a: state["failed"].append(a) or _async(None)())
   monkeypatch.setattr(translations, "translate_texts", fake_translate)
   monkeypatch.setattr(translations, "estimate_translate_cost", _async(0.0012))
-  monkeypatch.setattr(translations.clipper_store, "db_log_global_cost",
+  patch_package(monkeypatch, translations.budget.clipper_store, "db_log_global_cost",
                       lambda source, amount: state["costs"].append((source, amount)) or _async(None)())
   return state
 
@@ -181,7 +172,7 @@ async def test_billing_exhausted_arms_the_existing_kill_switch(translation_env, 
     raise ClipperError("PROVIDER_BILLING_EXHAUSTED", "Solde épuisé", is_payment_exhausted=True)
   armed = []
   monkeypatch.setattr(translations, "translate_texts", exhausted)
-  monkeypatch.setattr(translations.budget, "handle_billing_exhausted", lambda m: armed.append(m) or _async(None)())
+  monkeypatch.setattr(translations.budget, "handle_billing_exhausted", lambda e: armed.append(e.message) or _async(None)())
   with pytest.raises(ClipperError):
     await translations.translated_phrases("et-1", WORDS, "fr", "en")
   assert armed == ["Solde épuisé"]
@@ -220,7 +211,7 @@ async def test_moment_texts_are_translated_once_and_stored(translation_env, monk
 
 @pytest.mark.parametrize("language,mode,expect_karaoke,expect_text", [
   ("fr", "karaoke_fill", True, "{\\k"),
-  ("en", "karaoke_fill", True, "BONJOUR"),          # piste traduite : mots aux temps approximés
+  ("en", "karaoke_fill", True, "BONJOUR"),
   ("en", "plain", False, "BONJOUR LE MONDE"),
   ("fr", "plain", False, "Bonjour le monde"),
 ])
@@ -248,7 +239,7 @@ async def test_build_subtitles_file(tmp_path, monkeypatch, language, mode, expec
   assert transcribed == [("11111111-1111-1111-1111-111111111111", 100.0, 104.0)]
   assert ("\\k" in content.split("[Events]")[1]) == expect_karaoke
   assert expect_text in content
-  assert "Dialogue: 2,0:00:00.50" in content  # 100.5 s source -> 0.5 s dans la vidéo
+  assert "Dialogue: 2,0:00:00.50" in content
 
 
 async def test_no_subtitle_file_without_enabled_clip(tmp_path):

@@ -1,7 +1,4 @@
-"""Phase M4 — préparation des sources, tâche de rendu sur la file, lots et
-mail unique. Téléchargements SIMULÉS (copie d'une vidéo générée localement
-par ffmpeg) : jamais de réseau ; ffmpeg et ffprobe, eux, tournent pour de vrai."""
-import asyncio
+"""Montage render task: source preparation, queue, batches and the single e-mail. Downloads are simulated."""
 import os
 import shutil
 import subprocess
@@ -17,6 +14,7 @@ from app.services.clipper_errors import ClipperError
 
 import montage_store_fake
 from montage_fixtures import clip, scene, text
+from patching import patch_package
 
 pytestmark = pytest.mark.asyncio
 
@@ -26,8 +24,6 @@ def _async(value):
     return value
   return f
 
-
-# ── Regroupement des téléchargements ────────────────────────────────────────
 
 async def test_close_extracts_of_the_same_video_share_one_segment():
   requests = [SegmentRequest(0, "u1", 100, 110), SegmentRequest(1, "u1", 130, 140), SegmentRequest(2, "u1", 500, 510),
@@ -40,8 +36,6 @@ async def test_close_extracts_of_the_same_video_share_one_segment():
 async def test_segment_margin_never_goes_below_zero():
   assert plan_segments([SegmentRequest(0, "u", 1, 5)], margin=3, merge_gap=0)[0].start == 0
 
-
-# ── Tâche de file ───────────────────────────────────────────────────────────
 
 LEASE = task_queue.TaskLease(task_id="t1", worker_id="w", lease_token=1)
 
@@ -120,7 +114,7 @@ async def test_batch_mail_waits_for_every_render_and_is_sent_once(store, mails, 
   monkeypatch.setattr(montage_task_handler, "run_render", succeed)
 
   await montage_task_handler.handle_montage_render(_task(first["id"]), LEASE)
-  assert mails == []  # le second n'est pas fini
+  assert mails == []
   await montage_task_handler.handle_montage_render_cancelled(_task(second["id"]))
   assert mails == [("u1", "Mon lot", ["done", "cancelled"])]
   await montage_task_handler.finalize_batch_if_complete(first["batch_id"])
@@ -135,8 +129,6 @@ async def test_batch_email_content_lists_successes_with_links_and_failures_with_
   assert "1 vidéo(s) prête(s) sur 2" in html and "/montage/videos/r1/file?token=" in html
   assert "Plateforme bloquée" in html and "Réessaie plus tard." in html
 
-
-# ── Rendu de bout en bout (ffmpeg réel, sources simulées) ───────────────────
 
 @pytest.fixture(scope="module")
 def source_video(tmp_path_factory) -> str:
@@ -162,10 +154,10 @@ async def test_full_render_downloads_each_segment_and_merges_close_url_extracts(
   monkeypatch.setattr(source_prep.yt_dlp, "get_video_info", _async({"title": "Vidéo web", "channel": "Chaîne web"}))
   monkeypatch.setattr(source_prep, "record_pi_download_outcome", _async(None))
   slots = []
-  monkeypatch.setattr(task_queue, "circuit_breaker_may_proceed", _async(True))
-  monkeypatch.setattr(task_queue, "acquire_resource_slot", lambda name, lease: slots.append(name) or _async(True)())
-  monkeypatch.setattr(task_queue, "release_resource_slot", _async(None))
-  monkeypatch.setattr(clipper_store, "db_get_moment_for_montage", _async({
+  patch_package(monkeypatch, task_queue, "circuit_breaker_may_proceed", _async(True))
+  patch_package(monkeypatch, task_queue, "acquire_resource_slot", lambda name, lease: slots.append(name) or _async(True)())
+  patch_package(monkeypatch, task_queue, "release_resource_slot", _async(None))
+  patch_package(monkeypatch, clipper_store, "db_get_moment_for_montage", _async({
     "id": "m1", "user_id": "u1", "source_id": "s1", "url": "https://youtu.be/abc", "platform": "youtube",
     "channel_name": "Chaîne clipper", "proxy_path": source_video, "requested_start_seconds": 100.0,
     "requested_end_seconds": 112.0, "purged_at": None, "audio_language_used": "fr", "publish_title": "Titre Gemini",
@@ -185,17 +177,15 @@ async def test_full_render_downloads_each_segment_and_merges_close_url_extracts(
 
   row = store.renders[render["id"]]
   assert row["status"] == "done", row
-  # Aucun brut local : l'extrait du moment est téléchargé (1080p, son propre segment) ;
-  # les deux extraits url proches, eux, partagent un seul segment.
   assert len(downloads) == 2
-  assert slots == [task_queue.RESOURCE_FFMPEG_CPU]  # le créneau ffmpeg_cpu est enfin consommé
+  assert slots == [task_queue.RESOURCE_FFMPEG_CPU]
   assert os.path.isfile(row["output_path"]) and os.path.isfile(row["thumbnail_path"])
   assert (row["width"], row["height"]) == (1080, 1920)
   assert float(row["duration_seconds"]) == pytest.approx(4.0)
   assert row["credits"] == [{"channel": "Chaîne clipper", "url": "https://youtu.be/abc"},
                             {"channel": "Chaîne web", "url": "https://www.youtube.com/watch?v=abc"}]
-  assert row["output_path"] == paths.render_final_path(render["id"])  # rangé sous renders/{id}/
-  assert not os.path.exists(paths.tmp_dir(LEASE.task_id))  # intermédiaires nettoyés (dossier temporaire supprimé)
+  assert row["output_path"] == paths.render_final_path(render["id"])
+  assert not os.path.exists(paths.tmp_dir(LEASE.task_id))
   assert mails == [("u1", "Bout en bout", ["done"])]
 
 

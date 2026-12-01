@@ -1,5 +1,5 @@
-"""Informations par clip déduites de la scène elle-même (rang, index) et
-des métadonnées de sa source (titre, chaîne, lien) — pour les variables."""
+"""Per clip information derived from the scene (rank, index) and its source's metadata (title,
+channel, link), used by variables."""
 from typing import Optional
 
 from ..services.platform import timestamped_link
@@ -8,8 +8,7 @@ from .variables import ClipVariables
 
 
 def clip_ranks(scene: Scene) -> list[str]:
-  """Rang de chaque clip : celui de l'item de ranked_list qui le cite, sinon
-  sa position (1-based) dans la timeline."""
+  """Rank of each clip: that of the ranked_list item citing it, else its 1-based timeline position."""
   ranks = [str(index + 1) for index in range(len(scene.timeline))]
   for component in scene.components:
     if isinstance(component, RankedList) and component.from_clips:

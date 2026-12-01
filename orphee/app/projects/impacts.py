@@ -1,13 +1,12 @@
-"""What a change to a source would cost the user, worded so the front can show THE confirmation.
+"""What a change to a source would cost the user, worded so that the front shows THIS confirmation.
 
-The text comes from here and is never written by hand in the front. Nothing is deleted: what is
-"removed" is only marked (date and reason) and stays in the database; the sentences only describe
-what the user will no longer see.
+The text comes from here and is never rewritten in the front. Nothing is deleted: what is
+"removed" is only marked (date and reason); the sentences describe what the user will no longer see.
 
-    {"requires_confirmation": true,
-     "impacts": [{"code": "selections_discarded", "count": 3, "message": "Changer de vidéo va retirer tes 3 passages."}],
-     "kept":    [{"code": "montage_style", "message": "Ton style de montage est conservé."}],
-     "confirmation_message": "Changer de vidéo va retirer tes 3 passages. Ton style de montage est conservé. Continuer ?"}"""
+{"requires_confirmation": true,
+ "impacts": [{"code": "selections_discarded", "count": 3, "message": "..."}],
+ "kept":    [{"code": "montage_style", "message": "..."}],
+ "confirmation_message": "..."}"""
 from typing import Optional
 
 REPLACE, REMOVE, RANGE = "replace", "remove", "range"

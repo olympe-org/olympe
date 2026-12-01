@@ -51,7 +51,7 @@ def http_error(error: ClipperError) -> HTTPException:
   return HTTPException(status_code=STATUS_BY_CODE.get(error.code, 500), detail=error.to_dict(), headers=headers)
 
 
-def api_error(status: int, code: str, message: str, **extra) -> HTTPException:
+def api_error(status: int, code: str, message: str, /, **extra) -> HTTPException:
   """An HTTP error with the standard `{code, message, ...extra}` body, for routes that raise
   a code of their own without going through a `ClipperError`."""
   return HTTPException(status_code=status, detail={"code": code, "message": message, **extra})

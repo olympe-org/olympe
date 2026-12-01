@@ -1,31 +1,29 @@
-"""RenderPlan -> arguments ffmpeg (fonction pure, testable par snapshot).
+"""RenderPlan -> ffmpeg arguments (pure function, snapshot tested).
 
-Graphe généré :
-1. par clip : découpe exacte, cadence fixe, fond (flou du clip ou couleur),
-   couches recadrées puis mises à l'échelle en « cover » dans leur zone ;
-   audio rééchantillonné, volume, complété en silence jusqu'à la durée ;
-2. enchaînement : concat (cut) ou xfade + acrossfade (fade) ;
-3. calques des composants (ranked_list), textes, sous-titres ASS ;
-4. encodage final (réglages du moteur historique)."""
+The graph:
+1. per clip: exact cut, fixed frame rate, background (blurred clip or colour), layers cropped and
+   scaled in "cover" mode into their area; audio resampled, volume applied, padded with silence;
+2. chaining: concat (cut) or xfade + acrossfade (fade);
+3. component layers (ranked_list), texts, ASS subtitles;
+4. final encoding."""
 import os
 from dataclasses import dataclass
 from typing import Union
 
 from .plan import ClipPlan, RenderPlan, TextOverlay
 
-# Encodage final (moteur historique).
+# Final encoding.
 VIDEO_CODEC_ARGS = ("-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p")
 AUDIO_CODEC_ARGS = ("-c:a", "aac", "-b:a", "192k")
 MUX_ARGS = ("-max_muxing_queue_size", "9999", "-movflags", "+faststart")
 AUDIO_SAMPLE_RATE = 48000
 
-# Fond flou (recette historique) : flou calculé sur une image réduite 4x
-# puis remise à l'échelle, et assombri.
+# Blurred background: computed on a 4x smaller image, scaled back up and darkened.
 BLUR_DOWNSCALE = 4
 BLUR_BOX = "6:2"
 BLUR_BRIGHTNESS = 0.3
 
-# Fond d'un clip sans source (aperçu avant téléchargement).
+# background of a clip without a source (preview before download)
 PLACEHOLDER_COLOR = "0x303030"
 
 
@@ -36,7 +34,7 @@ class VideoOutput:
 
 @dataclass(frozen=True)
 class FrameOutput:
-  """Une seule image PNG à l'instant `at` (aperçu)."""
+  """A single PNG at instant `at` (preview)."""
   path: str
   at: float
 
@@ -45,7 +43,7 @@ Output = Union[VideoOutput, FrameOutput]
 
 
 def _escape(value: str) -> str:
-  """Échappement d'une valeur entre quotes dans un filtergraph."""
+  """Escapes a quoted value inside a filtergraph."""
   return value.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:")
 
 
@@ -152,8 +150,8 @@ def _overlay(graph: _Graph, base: str, overlay: TextOverlay, input_index: int) -
 
 
 def build_filter_complex(plan: RenderPlan, sink_audio: bool = False) -> tuple[str, str, str]:
-  """(filter_complex, label vidéo de sortie, label audio de sortie).
-  sink_audio : l'audio est consommé dans le graphe (sortie image seule)."""
+  """(filter_complex, output video label, output audio label).
+  sink_audio: audio is consumed inside the graph (image-only output)."""
   graph = _Graph()
   streams = [(_clip_video(graph, plan, i, c), _clip_audio(graph, i, c)) for i, c in enumerate(plan.clips)]
   video, audio = _join(graph, plan, streams)
@@ -185,8 +183,8 @@ def build_filter_complex(plan: RenderPlan, sink_audio: bool = False) -> tuple[st
 
 
 def build_command(plan: RenderPlan, overlay_dir: str, output: Output) -> list[str]:
-  """Arguments ffmpeg complets, sans le binaire ni les options d'exécution
-  (-y, -progress), ajoutées par montage/renderer.py."""
+  """Full ffmpeg arguments, without the binary or the runtime options (-y, -progress) that
+  montage/renderer.py adds."""
   frame = isinstance(output, FrameOutput)
   filter_complex, video, audio = build_filter_complex(plan, sink_audio=frame)
   args = _inputs(plan, overlay_dir) + ["-filter_complex", filter_complex, "-map", f"[{video}]"]

@@ -1,11 +1,10 @@
 from datetime import datetime, timezone
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from .. import clipper_store, task_queue
-from ..config import BUDGET_DAILY_CAP_USD, BUDGET_MONTHLY_CAP_USD
+from ..services import budget
 from .admin import require_admin
 
 router = APIRouter()
@@ -28,8 +27,7 @@ async def get_user_stats(
   period: str = Query("current"),
   _: dict = Depends(require_admin),
 ):
-  """Visibilité admin complète pour un compte — tokens et coûts inclus,
-  jamais exposés par les routes utilisateur (voir /clipper/credits)."""
+  """Full view of one account, tokens and costs included, which user routes never expose."""
   current_only = _period_flag(period)
   credits = await clipper_store.db_get_quota_and_remaining(user_id)
   stats = await clipper_store.db_get_usage_stats(user_id, current_only)
@@ -68,9 +66,7 @@ async def get_user_stats(
     },
     "cost_estimate": stats["cost_estimate"],
     "averages": averages,
-    # Rejet/correction de l'étape verify (brief qualité, suite) — requêté
-    # live, pas depuis ce bloc de compteurs dénormalisés (voir
-    # db_get_verify_stats pour pourquoi).
+    # verify rejection and correction rates are computed live (see db_get_verify_stats).
     "verify": verify,
   }
 
@@ -82,8 +78,7 @@ async def list_user_sources(
   offset: int = Query(0, ge=0),
   _: dict = Depends(require_admin),
 ):
-  """Dernières analyses d'un compte — cliquable vers le détail via
-  GET /clipper/sources/{id} (déjà accessible à un admin)."""
+  """An account's latest analyses; details through GET /clipper/sources/{id}."""
   sources = await clipper_store.db_list_sources_for_user(user_id, limit, offset)
   return [
     {
@@ -115,7 +110,7 @@ async def get_global_stats(
   limit: int = Query(20, ge=1, le=100),
   _: dict = Depends(require_admin),
 ):
-  """Vue agrégée tous comptes + classement par coût."""
+  """Totals over all accounts and ranking by cost."""
   current_only = _period_flag(period)
   stats = await clipper_store.db_get_global_usage_stats(current_only)
   ranking = await clipper_store.db_rank_users_by_cost(current_only, limit)
@@ -154,8 +149,7 @@ async def grant_credits(
   body: GrantCreditsRequest,
   admin: dict = Depends(require_admin),
 ):
-  """Ajuste le solde bonus (positif ou négatif) — journalisé avec le motif
-  et l'admin qui l'a fait, dans la même transaction (voir clipper_store)."""
+  """Adjusts the bonus balance (either way), logged with its reason and author in the same transaction."""
   try:
     new_balance = await clipper_store.db_grant_bonus_credits(
       user_id, str(admin["id"]), body.bonus_delta, body.reason,
@@ -180,14 +174,12 @@ async def get_credits_history(user_id: str, _: dict = Depends(require_admin)):
   ]
 
 
-# ── Argent et erreurs (brief phase B, tâche 3, 2026-11-18) — admin seulement,
-# jamais exposé aux routes utilisateur (voir tableau de visibilité du brief). ─
+# ── Money and incidents: admin only, never exposed to user routes ─────────────
 
 @router.get("/billing-status")
 async def get_billing_status(_: dict = Depends(require_admin)):
-  """État du disjoncteur de facturation + dépense réelle vs. plafonds
-  configurés (0 = désactivé) — tout ce qu'un admin a besoin de voir pour
-  diagnostiquer un service IA suspendu ou des analyses refusées."""
+  """Billing breaker state and real spending against the caps (0 = disabled): what an admin needs to
+  diagnose a suspended AI service or refused analyses."""
   kill_switch = await clipper_store.db_get_billing_kill_switch_state()
 
   now = datetime.now(timezone.utc)
@@ -196,6 +188,7 @@ async def get_billing_status(_: dict = Depends(require_admin)):
   spent_today = await clipper_store.db_get_global_cost_since(since_today)
   spent_month = await clipper_store.db_get_global_cost_since(since_month)
 
+  daily_cap, monthly_cap = await budget.effective_caps()   # the ones a launch is checked against
   pi_breaker = await task_queue.get_circuit_breaker_state(task_queue.RESOURCE_PI_DOWNLOAD)
 
   return {
@@ -207,9 +200,9 @@ async def get_billing_status(_: dict = Depends(require_admin)):
       "rearmed_at": kill_switch.get("billing_kill_switch_rearmed_at"),
     },
     "budget": {
-      "daily_cap_usd":    BUDGET_DAILY_CAP_USD or None,
+      "daily_cap_usd":    daily_cap or None,
       "spent_today_usd":  round(spent_today, 4),
-      "monthly_cap_usd":  BUDGET_MONTHLY_CAP_USD or None,
+      "monthly_cap_usd":  monthly_cap or None,
       "spent_month_usd":  round(spent_month, 4),
     },
     "pi_circuit_breaker": pi_breaker,
@@ -218,18 +211,15 @@ async def get_billing_status(_: dict = Depends(require_admin)):
 
 @router.post("/billing-status/rearm")
 async def rearm_billing_kill_switch(admin: dict = Depends(require_admin)):
-  """Referme le disjoncteur de facturation — jamais automatique (brief
-  phase B, tâche 3) : seule cette action admin explicite débloque les
-  nouvelles analyses après un solde épuisé."""
+  """Closes the billing breaker. Never automatic: only this admin action allows new analyses again after
+  credit ran out."""
   await clipper_store.db_rearm_billing_kill_switch(str(admin["id"]))
   return {"active": False}
 
 
 @router.get("/sources/{source_id}/extract-transcripts")
 async def list_extract_transcripts(source_id: str, _: dict = Depends(require_admin)):
-  """Transcriptions Whisper par extrait sélectionné (brief phase C, tâche 5,
-  2026-11-18) — coûts inclus, admin seulement (jamais exposé côté
-  utilisateur telle quelle, voir le tableau de visibilité du brief)."""
+  """Whisper transcripts of selected extracts, with costs. Admin only."""
   rows = await clipper_store.db_get_extract_transcripts_for_source(source_id)
   return [
     {

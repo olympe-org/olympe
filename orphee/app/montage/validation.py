@@ -1,19 +1,19 @@
-"""Validation d'une scène côté back (même si le front limite aussi) — toutes
-les erreurs sont renvoyées d'un coup, chacune avec le chemin du champ fautif.
+"""Server-side scene validation: all errors are returned at once, each with its field path.
 
-`parse_scene` : structure (Pydantic) puis règles sémantiques ci-dessous ;
-lève SceneValidationError. Les fonctions `_check_*` sont pures et
-n'accumulent que des SceneIssue."""
+`parse_scene`: structure (Pydantic) then the semantic rules below; raises SceneValidationError. The
+`_check_*` functions are pure and only collect SceneIssue."""
 from typing import Iterator, Optional
 
 from pydantic import ValidationError
 
-from .constants import CROP_ASPECT_TOLERANCE, DEFAULT_SOURCE_ASPECT, DEST_ASPECT_TOLERANCE, MIN_SLOT_WIDTH_PX, SHAPE_RATIOS
+from .constants import (
+  CROP_ASPECT_TOLERANCE, DEFAULT_SOURCE_ASPECT, DEST_ASPECT_TOLERANCE, FREE_SHAPE, MIN_SLOT_WIDTH_PX, SHAPE_RATIOS,
+)
 from .errors import SceneIssue, SceneValidationError
 from .fonts import FONTS
 from .limits import SceneLimits
 from .pydantic_errors import issues_from_validation_error
-from .geometry import apply_side_margins, rect_px
+from .geometry import apply_side_margins, rect_px, slot_ratio
 from .scene import Canvas, Clip, RankedList, Rect, Scene, SubtitleTrack, TextDest, TextElement, UrlSource
 from .timing import clip_duration, total_duration, transition_seconds
 from .variables import literal_length, unknown_variables
@@ -24,10 +24,10 @@ _EPSILON = 1e-6
 def parse_scene(
   payload: dict, limits: SceneLimits, source_aspects: Optional[dict[int, float]] = None,
 ) -> Scene:
-  """Scène validée, ou SceneValidationError avec toutes les erreurs.
+  """The validated scene, or SceneValidationError with every error.
 
-  source_aspects : ratio largeur/hauteur RÉEL de la source de certains clips
-  (index -> ratio), quand il est connu ; DEFAULT_SOURCE_ASPECT sinon."""
+  source_aspects: REAL width/height of some clips' sources (index -> ratio) when known, else
+  DEFAULT_SOURCE_ASPECT."""
   try:
     scene = Scene.model_validate(payload)
   except ValidationError as e:
@@ -57,7 +57,7 @@ def validate_scene(
   return issues
 
 
-# ── Canevas et limites globales ─────────────────────────────────────────────
+# ── Canvas and global limits ──────────────────────────────────────────────
 
 def _check_canvas(scene: Scene, limits: SceneLimits) -> list[SceneIssue]:
   issues = []
@@ -102,7 +102,8 @@ def _check_video_margin(scene: Scene) -> list[SceneIssue]:
   for index, clip in enumerate(scene.timeline):
     for slot_index, slot in enumerate(clip.slots):
       dest = rect_px(slot.dest, canvas, even=True)
-      if apply_side_margins(dest, canvas.width, margin.left, margin.right, slot.shape).w < MIN_SLOT_WIDTH_PX:
+      ratio = slot_ratio(slot.shape, slot.dest, canvas)
+      if apply_side_margins(dest, canvas.width, margin.left, margin.right, ratio).w < MIN_SLOT_WIDTH_PX:
         issues.append(SceneIssue(f"timeline[{index}].slots[{slot_index}].dest", "Les marges ne laissent plus de place à la vidéo."))
   return issues
 
@@ -113,7 +114,7 @@ def _check_watermark(scene: Scene) -> list[SceneIssue]:
   return []
 
 
-# ── Géométrie ───────────────────────────────────────────────────────────────
+# ── Geometry ────────────────────────────────────────────────────────────────
 
 def _check_rect(path: str, rect: Rect) -> list[SceneIssue]:
   issues = []
@@ -136,26 +137,30 @@ def _check_font(path: str, font: str) -> list[SceneIssue]:
   return []
 
 
-def _check_crop(path: str, shape: str, crop: Rect, source_aspect: float, source_known: bool) -> list[SceneIssue]:
-  """Le recadrage, converti en pixels de la source, doit avoir le ratio de la
-  forme. Ratio réel de la source connu : vérifié dessus ; sinon on suppose
-  une source 16:9 (le rendu revérifie sur la vraie source)."""
+def _check_crop(path: str, shape: str, crop: Rect, expected: float, source_aspect: float,
+                source_known: bool) -> list[SceneIssue]:
+  """The crop, in source pixels, must have the shape's ratio (`expected`; that of `dest` for the free
+  shape). Checked on the real source ratio when known, else assuming 16:9 (rendering checks again)."""
   crop_ratio = (crop.w * source_aspect) / crop.h
-  expected = SHAPE_RATIOS[shape]
   if abs(crop_ratio - expected) / expected > CROP_ASPECT_TOLERANCE:
     basis = f"source de ratio {source_aspect:.3f}" if source_known else "source supposée 16:9"
+    target = "de la zone (forme libre)" if shape == FREE_SHAPE else f"de la forme {shape}"
     return [SceneIssue(
-      path, f"Le recadrage n'a pas le ratio de la forme {shape} : {crop_ratio:.3f} en pixels de la source "
+      path, f"Le recadrage n'a pas le ratio {target} : {crop_ratio:.3f} en pixels de la source "
             f"({basis}), attendu {expected:.3f}.",
     )]
   return []
 
 
 def _check_dest(path: str, shape: str, dest: Rect, canvas: Canvas) -> list[SceneIssue]:
-  """La zone d'affichage, convertie en pixels du canevas, doit avoir le ratio
-  de la forme : sinon le moteur remplit la zone (object-fit: cover) et rogne
-  silencieusement ce que le recadrage avait choisi."""
+  """The display area, in canvas pixels, must have the shape's ratio, otherwise the engine would fill it
+  (cover) and silently cut what the crop had chosen. The free shape takes any ratio above a minimum size."""
   width_px, height_px = dest.w * canvas.width, dest.h * canvas.height
+  if shape == FREE_SHAPE:
+    if min(width_px, height_px) < MIN_SLOT_WIDTH_PX:
+      return [SceneIssue(path, f"La zone est trop petite : {width_px:.0f}×{height_px:.0f} px "
+                               f"(minimum {MIN_SLOT_WIDTH_PX} px par côté).")]
+    return []
   ratio, expected = width_px / height_px, SHAPE_RATIOS[shape]
   if abs(ratio - expected) / expected <= DEST_ASPECT_TOLERANCE:
     return []
@@ -173,7 +178,7 @@ def _check_dest(path: str, shape: str, dest: Rect, canvas: Canvas) -> list[Scene
   )]
 
 
-# ── Textes ──────────────────────────────────────────────────────────────────
+# ── Texts ─────────────────────────────────────────────────────────────────
 
 def _check_text_content(path: str, text: str, limits: SceneLimits) -> list[SceneIssue]:
   issues = []
@@ -189,6 +194,7 @@ def _check_texts(
   path: str, texts: list[TextElement], limits: SceneLimits, clip: Optional[Clip],
 ) -> Iterator[SceneIssue]:
   yield from _check_unique([t.id for t in texts], path, "id de texte")
+  yield from _check_below(path, texts)
   for index, text in enumerate(texts):
     item = f"{path}[{index}]"
     yield from _check_text_content(f"{item}.text", text.text, limits)
@@ -204,6 +210,29 @@ def _check_texts(
         yield SceneIssue(f"{item}.timing", "Le texte commence après la fin du clip.")
 
 
+def _check_below(path: str, texts: list[TextElement]) -> Iterator[SceneIssue]:
+  """`below.id` names another text of the same list, without any loop."""
+  by_id = {t.id: t for t in texts}
+  for index, text in enumerate(texts):
+    if text.below is None:
+      continue
+    where = f"{path}[{index}].below.id"
+    if text.below.id == text.id:
+      yield SceneIssue(where, "Un texte ne peut pas être placé sous lui-même.")
+      continue
+    if text.below.id not in by_id:
+      yield SceneIssue(where, f"Aucun texte « {text.below.id} » dans la même liste.")
+      continue
+    seen, current = [text.id], by_id[text.below.id]
+    while current is not None:
+      if current.id in seen:
+        if current.id == text.id:   # reported on the members of the loop only
+          yield SceneIssue(where, f"Placement en boucle : {' → '.join([*seen, current.id])}.")
+        break
+      seen.append(current.id)
+      current = by_id.get(current.below.id) if current.below is not None else None
+
+
 def _check_unique(values: list[str], path: str, label: str) -> list[SceneIssue]:
   seen, issues = set(), []
   for value in values:
@@ -213,7 +242,7 @@ def _check_unique(values: list[str], path: str, label: str) -> list[SceneIssue]:
   return issues
 
 
-# ── Sous-titres ─────────────────────────────────────────────────────────────
+# ── Subtitles ───────────────────────────────────────────────────────────────
 
 def _check_subtitles(scene: Scene) -> list[SceneIssue]:
   issues = []
@@ -226,7 +255,7 @@ def _check_subtitles(scene: Scene) -> list[SceneIssue]:
 
 
 def _check_subtitle_mode_options(path: str, track: SubtitleTrack) -> list[SceneIssue]:
-  """Réglages incompatibles avec le mode : refusés plutôt qu'ignorés en silence."""
+  """Settings incompatible with the mode are refused rather than silently ignored."""
   issues = []
   if track.words_per_group != 1 and track.mode != "word_reveal":
     issues.append(SceneIssue(
@@ -255,7 +284,8 @@ def _check_clip(
     yield from _check_rect(f"{slot_path}.crop", slot.crop)
     yield from _check_dest(f"{slot_path}.dest", slot.shape, slot.dest, scene.canvas)
     yield from _check_crop(
-      f"{slot_path}.crop", slot.shape, slot.crop, source_aspect or DEFAULT_SOURCE_ASPECT, source_aspect is not None,
+      f"{slot_path}.crop", slot.shape, slot.crop, slot_ratio(slot.shape, slot.dest, scene.canvas),
+      source_aspect or DEFAULT_SOURCE_ASPECT, source_aspect is not None,
     )
   if len(clip.texts) > limits.max_clip_texts:
     yield SceneIssue(f"{path}.texts", f"Trop de textes pour ce clip ({len(clip.texts)}, maximum {limits.max_clip_texts}).")
@@ -301,7 +331,9 @@ def _check_transition(path: str, index: int, clip: Clip, scene: Scene) -> Iterat
 
 def _check_ranked_list(path: str, component: RankedList, scene: Scene, limits: SceneLimits) -> Iterator[SceneIssue]:
   yield from _check_rect(f"{path}.zone", component.zone)
-  if component.rank_column_width >= component.zone.w:
+  if component.rank_gap is not None and component.rank_gap >= component.zone.w:
+    yield SceneIssue(f"{path}.rank_gap", "L'écart entre repère et titre est plus large que la zone.")
+  if component.rank_gap is None and component.rank_column_width >= component.zone.w:
     yield SceneIssue(f"{path}.rank_column_width", "La colonne des rangs est plus large que la zone.")
   for style_name in ("rank_style", "title_style", "subtitle_style"):
     style = getattr(component, style_name)

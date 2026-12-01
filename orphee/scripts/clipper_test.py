@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
-"""Teste le clipper IA de bout en bout, sans front.
+"""End to end test of the AI clipper, without the front. Calls PAID services in real mode.
 
-Lancé via `docker exec` dans le conteneur olympe-orphee — utilise directement
-l'API HTTP locale (pas de dépendance au port 8001 exposé côté hôte) et mint
-son propre JWT via app.auth (pas besoin du mot de passe du compte).
+Run it with `docker exec` in olympe-orphee: it uses the local HTTP API and mints its own JWT with
+app.auth (no password needed).
 
-Usage :
-  docker exec -it olympe-orphee python3 scripts/clipper_test.py <url> [--start SEC --end SEC] [--username anthony]
+Usage:
+  docker exec -it olympe-orphee python3 scripts/clipper_test.py <url> [--start SEC --end SEC] [--username NAME]
   docker exec -it olympe-orphee python3 scripts/clipper_test.py <url> --list-languages
   docker exec -it olympe-orphee python3 scripts/clipper_test.py <url> --audio-language fr
   docker exec -it olympe-orphee python3 scripts/clipper_test.py <url> --no-transcribe
   docker exec -it olympe-orphee python3 scripts/clipper_test.py --retry <source_id>
   docker exec -it olympe-orphee python3 scripts/clipper_test.py --retry <source_id> --retry-steps thumbnails
-  docker exec -it olympe-orphee python3 scripts/clipper_test.py --retry <source_id> --retry-steps gemini --retry-force
-"""
+  docker exec -it olympe-orphee python3 scripts/clipper_test.py --retry <source_id> --retry-steps gemini --retry-force"""
 import argparse
 import asyncio
 import hashlib
@@ -39,7 +37,7 @@ from app.storage import paths  # noqa: E402
 API_BASE = "http://localhost:8000"
 TERMINAL_STATUSES = {"analyzed", "failed", "cancelled", "expired"}
 
-# Suivi par étape (steps JSONB, voir clipper_store.ALL_STEPS) — ordre d'affichage.
+# Steps in display order (see clipper_store.ALL_STEPS).
 _STEP_ORDER = (
   "download", "lowres_audio", "gemini", "whisper", "recalibrate", "thumbnails", "proxy_720p", "verify",
 )
@@ -82,10 +80,7 @@ def print_header(text: str) -> None:
 
 
 def _results_dir() -> Path:
-  """Un dossier réellement inscriptible (brief point 6 — l'incident de
-  l'historique récent a crashé ici même, sur un volume monté devenu
-  read-only). On vérifie en écrivant pour de vrai, pas juste en supposant
-  que le point de montage habituel est disponible."""
+  """A folder that is really writable, checked by writing to it."""
   candidates = [
     Path(os.getenv("CLIPPER_TEST_RESULTS_DIR", paths.test_results_dir())),
     Path("/tmp/clipper_test_results"),
@@ -103,8 +98,7 @@ def _results_dir() -> Path:
 
 
 def _save_results(source_id: str, payload: dict) -> None:
-  """Ne doit JAMAIS faire planter le script — les résultats sont déjà
-  affichés dans le terminal indépendamment de cette sauvegarde."""
+  """Must never crash the script: results are already printed."""
   try:
     out_dir = _results_dir()
     out_path = out_dir / f"{source_id}.json"
@@ -137,8 +131,7 @@ async def run(args: argparse.Namespace) -> None:
       return
 
     body: dict = {"url": args.url}
-    # Ni --transcribe ni --no-transcribe : on ne force rien, le défaut
-    # serveur (CLIPPER_TRANSCRIBE_DEFAULT) s'applique.
+    # Without --transcribe or --no-transcribe the server default applies.
     if args.transcribe is not None:
       body["transcribe"] = args.transcribe
     if args.start is not None:
@@ -177,9 +170,7 @@ async def run(args: argparse.Namespace) -> None:
 
 
 def _all_moments(payload: dict) -> list[dict]:
-  """Actifs + écartés par verify — un moment qui bascule de l'un à l'autre
-  entre deux runs (brief qualité, suite) est un vrai signal de variabilité,
-  pas à exclure du tableau de stabilité."""
+  """Active moments plus those rejected by verify: switching between the two is part of the variability."""
   return (payload.get("moments") or []) + (payload.get("rejected_moments") or [])
 
 
@@ -187,17 +178,9 @@ async def _do_repeat(
   client: httpx.AsyncClient, source_id: str, source_url: str | None, total: int, first_run_moments: list[dict],
   thinking_level: str | None = None,
 ) -> None:
-  """--repeat N (brief, variabilité Gemini) : la 1ère analyse a déjà tourné
-  (download + Gemini inclus) — ne rappelle que Gemini + verify pour les N-1
-  suivantes via /retry force=true, en réutilisant les fichiers déjà
-  téléchargés. verify est explicitement inclus : sans elle, un retry
-  gemini-only ne la relance pas automatiquement (brief qualité, retriable
-  séparément par design) et le tableau de stabilité n'aurait aucun signal
-  de confirmation à montrer.
-
-  thinking_level : le MÊME niveau est renvoyé à chaque run (y compris le 1er,
-  côté `run()`) — sinon comparer la stabilité entre runs mélangerait des
-  niveaux différents (brief variabilité, suite)."""
+  """--repeat N: the first analysis already ran; the N-1 others only replay Gemini and verify through
+  /retry force=true, reusing the downloaded files. verify is listed explicitly because a Gemini only
+  retry does not rerun it. The same thinking_level is sent every time so that runs are comparable."""
   all_runs_moments = [first_run_moments]
   for i in range(2, total + 1):
     print_header(f"Reprise Gemini + verify — run {i}/{total}")
@@ -218,13 +201,8 @@ async def _do_repeat(
 
 
 async def _print_gemini_run_history(source_id: str) -> None:
-  """Vérifie, depuis l'historique dédié (orphee_clipper_gemini_runs, un
-  run = un appel réellement facturé), que force=true a bien produit des
-  réponses Gemini distinctes à chaque fois — les `moments` comparés par
-  _print_stability passent par le recalage/l'offset et peuvent masquer une
-  réponse brute en fait identique (ou, avant le correctif du 2026-11-17,
-  masquer le bug inverse : un nouveau run facturé mais jamais remplacé en
-  base, donc des moments inchangés d'un run à l'autre)."""
+  """Checks in the run history (one row per billed call) that each forced run really produced its own
+  answer: compared moments go through recalibration and offset, which can hide identical raw answers."""
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     async with conn.cursor() as cur:
       await cur.execute(
@@ -270,26 +248,16 @@ def _segments_intersection(a: list[dict], b: list[dict]) -> float:
 
 
 def _segments_overlap_ratio(a: list[dict], b: list[dict]) -> float:
-  """Intersection / plus courte des deux durées — PAS l'IoU (intersection/
-  union), qui sous-estime le recouvrement quand le même moment est découpé
-  plus ou moins large d'un run à l'autre (brief qualité, suite, 2026-11-17
-  — ex. sacrifice MrBeast 19:20-20:13 vs 19:43-20:49 : IoU ~34%, sous le
-  seuil de 50%, alors que le plus court des deux segments est recouvert à
-  ~57%). Généralisé à plusieurs segments (compilations) : somme des
-  recouvrements par paire au numérateur comme au dénominateur."""
+  """Intersection over the SHORTER duration, not IoU, which underestimates the overlap when the same
+  moment is cut wider or narrower. With several segments, overlaps are summed pairwise."""
   inter = _segments_intersection(a, b)
   shortest = min(_segments_duration(a), _segments_duration(b))
   return inter / shortest if shortest > 0 else 0.0
 
 
 def _print_stability(all_runs_moments: list[list[dict]], overlap_threshold: float = 0.5) -> None:
-  """Regroupe les moments de chaque run par RECOUVREMENT de leurs segments
-  (intersection / plus court des deux segments >= overlap_threshold), pas
-  par proximité de l'heure de début — un moment « stable » revient dans la
-  plupart des runs malgré le caractère non déterministe de Gemini ; les
-  clusters à faible effectif signalent les moments qui varient d'un run à
-  l'autre. Affiche aussi, par moment, combien de fois verify l'a confirmé
-  (statuts verified/verified_corrected) parmi les runs où il apparaît."""
+  """Groups the moments of all runs by the OVERLAP of their segments (>= overlap_threshold), not by
+  start time: a stable moment comes back in most runs. Also shows how often verify confirmed each."""
   total_runs = len(all_runs_moments)
   anchors: list[tuple[int, list[dict], dict]] = []
   for run_idx, moments in enumerate(all_runs_moments):
@@ -317,8 +285,7 @@ def _print_stability(all_runs_moments: list[list[dict]], overlap_threshold: floa
   for c in clusters:
     count = len(c["runs"])
     marker = "✓" if count == total_runs else ("~" if count > 1 else "✗")
-    # Exemple affiché : le membre au score le plus haut (probablement le
-    # texte le plus abouti), pas forcément le premier observé.
+    # the example shown is the best scored member
     example = max(c["members"], key=lambda mb: mb.get("score") or 0)
     confirmed = sum(1 for mb in c["members"] if mb.get("verify_status") in ("verified", "verified_corrected"))
     verify_txt = f"  — verify : {confirmed}/{len(c['members'])}"
@@ -338,9 +305,8 @@ async def _do_retry(client: httpx.AsyncClient, args: argparse.Namespace) -> None
   if args.thinking_level:
     body["thinking_level"] = args.thinking_level
 
-  # Snapshot AVANT la reprise : l'URL d'origine n'est pas dans le flux SSE
-  # (/clipper/sources/{id}), et le coût d'AVANT sert à isoler le coût propre
-  # à cette reprise (0 $ si aucun appel IA) du coût cumulé de la source.
+  # Snapshot BEFORE the retry: the original URL is not in the live stream, and the former cost isolates
+  # what this retry cost.
   prior_resp = await client.get(f"/clipper/history/{source_id}")
   prior = prior_resp.json() if prior_resp.status_code == 200 else {}
   source_url = prior.get("url")
@@ -363,13 +329,7 @@ async def _do_retry(client: httpx.AsyncClient, args: argparse.Namespace) -> None
 
 
 def _print_retry_cost(prior: dict, final_payload: dict) -> None:
-  """Bug réel constaté (brief qualité, suite, 2026-11-17) : affichait
-  « réservés aux comptes admin » même sur un compte admin, dès que l'un des
-  deux cost_estimate valait None — distingue maintenant la CLÉ absente (vrai
-  cas non-admin, la vue admin ne l'ajoute pas du tout) de la clé PRÉSENTE
-  mais nulle (admin, mais ce point de mesure n'a jamais atteint le calcul du
-  coût — ex. le run précédent a planté avant, comme la toute première
-  analyse de ce script)."""
+  """Tells a missing key (not an admin) apart from a null value (admin, cost never computed)."""
   print_header("Coût de cette reprise")
   if "cost_estimate" not in prior or "cost_estimate" not in final_payload:
     print("indisponible (coûts réservés aux comptes admin).")
@@ -381,11 +341,8 @@ def _print_retry_cost(prior: dict, final_payload: dict) -> None:
       "(probablement un run précédent qui n'a jamais atteint le calcul du coût)."
     )
     return
-  # cost_estimate est NUMERIC(10,4) en base, mais la valeur en mémoire (lue
-  # via le flux SSE juste après coup) garde le float brut non arrondi — sans
-  # ce round(), comparer un "avant" déjà arrondi en base à un "après" encore
-  # non arrondi affiche un delta fantôme de l'ordre de 0.00001-0.00009 $
-  # même quand aucun appel IA n'a eu lieu.
+  # cost_estimate is NUMERIC(10,4) in the database while the live value is unrounded: round both
+  # before comparing, to avoid a phantom difference.
   prior_cost, final_cost = round(prior_cost, 4), round(final_cost, 4)
   delta = max(0.0, round(final_cost - prior_cost, 4))
   suffix = " (aucun appel IA)" if delta == 0 else ""
@@ -394,11 +351,8 @@ def _print_retry_cost(prior: dict, final_payload: dict) -> None:
 
 
 def _describe_task_status(task_status: dict | None) -> str | None:
-  """Traduit l'état de la file en une phrase lisible (brief tâche 1,
-  2026-11-18) — le statut/message de la SOURCE ne dit rien de "en file, pas
-  encore pris par un worker" ni de "tentative n/m" tant que l'étape en
-  échec n'a pas eu la chance de reposer son propre message. None si
-  l'appelant n'est pas admin (champ absent de la réponse)."""
+  """Turns the queue state into a sentence (the source status does not say "queued" or "attempt n/m").
+  None for non admins, who do not receive the field."""
   if not task_status:
     return None
   status = task_status.get("status")
@@ -425,7 +379,7 @@ async def _stream_and_report(client: httpx.AsyncClient, source_id: str, source_u
   final_payload = None
   timeline: list[tuple[float, str, str | None]] = []
 
-  # Suivi unifié (orphee/docs/montage_scene_v1.md) : la vue de la source est dans `data`.
+  # unified tracking: the source view is in `data`
   async with client.stream("GET", f"/tracking/analysis/{source_id}/stream", timeout=None) as stream:
     async for line in stream.aiter_lines():
       if not line.startswith("data: "):
@@ -447,8 +401,7 @@ async def _stream_and_report(client: httpx.AsyncClient, source_id: str, source_u
           line_out += f"  {task_desc}"
         print(line_out)
         last_key = key
-      # Champ à part (pas un message) : suivi séparément pour mesurer le
-      # proxy 720p, qui tourne en tâche de fond sans message dédié.
+      # tracked apart: the proxy runs in the background without a message of its own
       if not proxy_seen and payload.get("proxy_ready"):
         elapsed = time.monotonic() - t0
         timeline.append((elapsed, status, "__proxy_ready__"))
@@ -480,9 +433,7 @@ async def _stream_and_report(client: httpx.AsyncClient, source_id: str, source_u
 
 
 def _print_steps(payload: dict) -> None:
-  """Statut par étape + avertissements non bloquants (brief points 2-3) —
-  affiché avant tout le reste, succès ou échec, pour voir immédiatement où
-  le pipeline en est."""
+  """Step status and warnings, printed first, to see where the pipeline stands."""
   steps = payload.get("steps") or {}
   if steps:
     print_header("Étapes du pipeline" + (" (transcribe=false)" if not payload.get("transcribe", True) else ""))
@@ -540,9 +491,7 @@ def _print_contents(payload: dict, source_url: str | None) -> None:
   for i, m in enumerate(moments, 1):
     _print_moment(i, m, source_url)
 
-  # Écartés par verify (brief qualité, suite) — jamais cachés côté API,
-  # juste affichés à part ici pour ne pas les confondre avec les contenus
-  # retenus.
+  # moments rejected by verify, printed apart from the kept ones
   rejected = sorted(payload.get("rejected_moments") or [], key=lambda m: m.get("score") or 0, reverse=True)
   if rejected:
     print_header(f"{len(rejected)} contenu(s) écarté(s) par verify")
@@ -565,7 +514,7 @@ async def _print_cost(payload: dict) -> None:
   input_price, output_price = await gemini_prices_per_million()
   input_cost = input_tokens / 1_000_000 * input_price
   output_cost = output_tokens / 1_000_000 * output_price
-  thinking_cost = thinking_tokens / 1_000_000 * output_price  # tarif de sortie, voir pricing.py
+  thinking_cost = thinking_tokens / 1_000_000 * output_price  # output rate, see pricing.py
   whisper_cost = whisper_minutes * WHISPER_PRICE_PER_MINUTE
 
   print(f"Modèle Gemini          : {payload.get('gemini_model') or '?'}  (tarifs {input_price}$/M entrée, {output_price}$/M sortie)")
@@ -582,8 +531,7 @@ async def _print_cost(payload: dict) -> None:
   print(f"Coût total estimé      : {cost:.5f} $" if cost is not None else "Coût total estimé      : indisponible")
   print(f"Version du prompt      : {payload.get('prompt_version') or '?'}")
 
-  # Toujours affiché À PART du coût ci-dessus (brief qualité point 2) — pas
-  # le même modèle, jamais mélangé à cost_estimate côté serveur non plus.
+  # always shown apart from the cost above: another model
   v_in = payload.get("verify_input_tokens")
   v_out = payload.get("verify_output_tokens")
   v_think = payload.get("verify_thinking_tokens")
@@ -608,12 +556,8 @@ def _step_duration(info: dict, start_key: str = "started_at", end_key: str = "fi
 
 
 def _print_timing(final_payload: dict, elapsed_total: float) -> None:
-  """Durée par étape, lue depuis les horodatages persistés de `steps`
-  (started_at/finished_at/progress) — pas depuis les messages du flux SSE :
-  ceux-ci sont transitoires et peuvent être écrasés par l'étape suivante
-  avant le prochain sondage (toutes les 0.5s), ce qui les rendait invisibles
-  côté script sur une sous-phase courte (symptôme : durées affichées « n/d »
-  alors que l'étape s'est bien déroulée)."""
+  """Duration per step from the saved timestamps in `steps`, not from stream messages, which can be
+  overwritten before they are polled."""
   steps = final_payload.get("steps") or {}
 
   def _row(label: str, value: float | None) -> None:
@@ -627,9 +571,7 @@ def _print_timing(final_payload: dict, elapsed_total: float) -> None:
   lowres_audio = steps.get("lowres_audio") or {}
   if lowres_audio.get("started_at"):
     _row("360p + audio", _step_duration(lowres_audio))
-    # Mesurées séparément (pas un seul bloc) — utile pour repérer une
-    # contention CPU entre 360p, audio et le proxy 720p (tous trois tournent
-    # en parallèle sur le même conteneur).
+    # measured apart, to spot CPU contention between 360p, audio and the proxy
     started_at = _parse_iso(lowres_audio.get("started_at"))
     progress = lowres_audio.get("progress") or {}
     lowres_done, audio_done = _parse_iso(progress.get("lowres_360p")), _parse_iso(progress.get("audio"))
@@ -639,8 +581,7 @@ def _print_timing(final_payload: dict, elapsed_total: float) -> None:
   gemini = steps.get("gemini") or {}
   whisper = steps.get("whisper") or {}
   if gemini.get("started_at") or whisper.get("started_at"):
-    # Tournent en parallèle, mais chacun a son propre started_at/finished_at :
-    # pas besoin de les mesurer depuis un point de départ commun.
+    # they run in parallel, each with its own timestamps
     _row("Gemini (détection)", _step_duration(gemini))
     _row("Whisper (transcription)", _step_duration(whisper))
 
@@ -685,8 +626,7 @@ def main() -> None:
     "--thinking-level", dest="thinking_level", default=None, choices=["LOW", "MEDIUM", "HIGH"],
     help="Surcharge GEMINI_THINKING_LEVEL pour ce run (et chaque run de --repeat) — défaut : réglage serveur",
   )
-  # Ni l'un ni l'autre : on n'envoie pas `transcribe` du tout, le défaut
-  # serveur (CLIPPER_TRANSCRIBE_DEFAULT) s'applique.
+  # neither: `transcribe` is not sent and the server default applies
   parser.set_defaults(transcribe=None)
   args = parser.parse_args()
 

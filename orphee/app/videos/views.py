@@ -1,9 +1,11 @@
 """JSON view of a video in "My videos" (a render or a plain download).
 
 It never carries AI costs or tokens; an admin also sees the owner."""
+from datetime import datetime
 from typing import Optional
 
 from .. import deeplinks, publication
+from ..downloads import media_type
 from ..media_tokens import MediaSigner
 from .constants import FILE_STATE_TO_STATUS, KIND_DOWNLOAD
 
@@ -35,14 +37,25 @@ def publication_view(row: dict) -> Optional[dict]:
   }
 
 
-def share_view(row: Optional[dict]) -> Optional[dict]:
+def announced_expiry(link_end: Optional[datetime], video: dict) -> Optional[datetime]:
+  """The date to show for a share link: its own end (None for `until_file_expires`) or the end of
+  the file, whichever comes first. None only when neither ends (a pinned video, no link duration).
+  `video` is a row of videos/store."""
+  available = (video.get("file_state") or "available") == "available"
+  file_end = video.get("expires_at") if available else video.get("file_deleted_at")
+  return min((d for d in (link_end, file_end) if d is not None), default=None)
+
+
+def share_view(row: Optional[dict], video: dict) -> Optional[dict]:
+  """The share link `row` of `video`. The stored duration is unchanged: only the announced date is
+  capped, since pinning or an admin setting can move the file's."""
   if row is None:
     return None
   return {
     "url": deeplinks.share_url(row["token"]),
     "token": row["token"],
     "duration": row["duration"],
-    "expires_at": row.get("expires_at"),
+    "expires_at": announced_expiry(row.get("expires_at"), video),
     "created_at": row.get("created_at"),
   }
 
@@ -52,7 +65,7 @@ def _share_from_row(row: dict) -> Optional[dict]:
   if not row.get("share_token"):
     return None
   return share_view({"token": row["share_token"], "duration": row["share_duration"],
-                     "expires_at": row["share_expires_at"], "created_at": row["share_created_at"]})
+                     "expires_at": row["share_expires_at"], "created_at": row["share_created_at"]}, row)
 
 
 def file_url(kind: str, video_id: str) -> str:
@@ -60,9 +73,9 @@ def file_url(kind: str, video_id: str) -> str:
 
 
 def _thumbnail(row: dict, signer: MediaSigner) -> Optional[str]:
-  """A download keeps the platform's remote thumbnail; a render has one on the server (signed URL)."""
+  """The picture on the server (signed URL) when there is one; else, for a download, the platform's."""
   if row["kind"] == KIND_DOWNLOAD:
-    return row.get("remote_thumbnail_url")
+    return signer.job_thumbnail(str(row["id"])) if row.get("has_thumbnail") else row.get("remote_thumbnail_url")
   return signer.render_thumbnail(str(row["id"])) if row.get("has_thumbnail") else None
 
 
@@ -77,6 +90,14 @@ def video_item(row: dict, signer: MediaSigner, viewer: dict) -> dict:
     "kind": kind,
     "title": row.get("title"),
     "duration_seconds": row.get("duration_seconds"),
+    # Downloads: the quality obtained ("1080p", "480p", "audio"; null when not recorded) and the
+    # kind of file ("audio" = MP3, to play in <audio>).
+    "quality": row.get("quality"),
+    "requested_quality": row.get("requested_quality"),
+    "media_type": media_type(row.get("quality") or row.get("requested_quality")),
+    "origin": row.get("origin"),                      # clip | montage | download
+    "montage_type": row.get("montage_type"),          # compilation | ranking, montages only
+    "source": {"title": row.get("source_title"), "channel": row.get("source_channel"), "url": row.get("source_url")},
     "width": row.get("width"),
     "height": row.get("height"),
     "thumbnail_url": _thumbnail(row, signer),

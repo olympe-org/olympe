@@ -1,6 +1,4 @@
-"""Tests d'intégration PostgreSQL RÉELLE pour admin_settings.py (brief phase
-B, tâche 4, 2026-11-18) — versionnement, rollback, audit, cache court,
-sémantique "prix en vigueur à une date passée" (effective_from)."""
+"""Versioned admin settings on a real PostgreSQL database."""
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -30,11 +28,7 @@ async def real_db():
 
 @pytest.fixture
 async def setting_key(real_db):
-  """Clé unique par test — jamais de collision avec un réglage réel, le
-  cache (keyed par chaîne) ne peut jamais mélanger deux tests entre eux, et
-  les lignes écrites (orphee_admin_settings + son audit) sont supprimées en
-  fin de test : aucune donnée laissée en base (brief, suite tâche 4,
-  2026-11-18 — "confirme qu'ils ne laissent aucune donnée")."""
+  """A unique key per test, so no real setting is touched; its rows are deleted afterwards."""
   key = f"test-setting-{uuid.uuid4().hex[:10]}"
   yield key
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
@@ -87,7 +81,7 @@ async def test_set_value_never_overwrites_increments_version(setting_key):
 
   assert (v1, v2) == (1, 2)
   versions = await admin_settings.list_versions(setting_key)
-  assert len(versions) == 2  # les deux existent toujours, jamais supprimées
+  assert len(versions) == 2
   assert {v["version"] for v in versions} == {1, 2}
   current = await admin_settings.get_current_row(setting_key)
   assert current["value"] == "b"
@@ -102,20 +96,18 @@ async def test_rollback_adds_a_new_version_copying_the_old_value(setting_key):
 
   new_version = await admin_settings.rollback_to_version(setting_key, 1, ADMIN_ID_2)
 
-  assert new_version == 3  # jamais une réactivation de la version 1 en place
+  assert new_version == 3
   current = await admin_settings.get_current_row(setting_key)
   assert current["value"] == "a"
   assert current["version"] == 3
   versions = await admin_settings.list_versions(setting_key)
-  assert len(versions) == 3  # les 3 existent, aucune supprimée
+  assert len(versions) == 3
 
 
 async def test_rollback_to_unknown_version_raises():
   with pytest.raises(ValueError):
     await admin_settings.rollback_to_version(f"test-{uuid.uuid4().hex[:8]}", 99, ADMIN_ID)
 
-
-# ── Audit (qui/quoi/quand/avant/après) ──────────────────────────────────────
 
 async def test_set_value_writes_an_audit_entry_with_before_and_after(setting_key):
   await admin_settings.set_value(setting_key, "a", ADMIN_ID)
@@ -151,11 +143,9 @@ async def test_first_set_has_before_value_none(setting_key):
   assert entries[0]["before_value"] is None
 
 
-# ── Cache court + invalidation à l'écriture ─────────────────────────────────
-
 async def test_get_current_row_is_cached_for_now_lookups(setting_key, monkeypatch):
   await admin_settings.set_value(setting_key, "a", ADMIN_ID)
-  await admin_settings.get_current_row(setting_key)  # remplit le cache
+  await admin_settings.get_current_row(setting_key)
 
   calls = []
   real_connect = admin_settings.psycopg.AsyncConnection.connect
@@ -166,17 +156,17 @@ async def test_get_current_row_is_cached_for_now_lookups(setting_key, monkeypatc
 
   await admin_settings.get_current_row(setting_key)
 
-  assert calls == []  # servi depuis le cache, aucune connexion DB
+  assert calls == []
 
 
 async def test_set_value_invalidates_the_cache_immediately(setting_key):
   await admin_settings.set_value(setting_key, "a", ADMIN_ID)
-  await admin_settings.get_current_row(setting_key)  # remplit le cache avec "a"
+  await admin_settings.get_current_row(setting_key)
 
   await admin_settings.set_value(setting_key, "b", ADMIN_ID)
 
   row = await admin_settings.get_current_row(setting_key)
-  assert row["value"] == "b"  # jamais la valeur "a" périmée du cache
+  assert row["value"] == "b"
 
 
 async def test_cache_expires_after_ttl(setting_key, monkeypatch):
@@ -188,13 +178,10 @@ async def test_cache_expires_after_ttl(setting_key, monkeypatch):
   time.sleep(0.1)
 
   hit, _ = admin_settings._cache_get(setting_key)
-  assert hit is False  # expiré, doit retomber sur une vraie lecture DB
+  assert hit is False
 
 
 async def test_historical_as_of_lookup_is_never_cached(setting_key):
-  """Une lecture avec `as_of` explicite (prix en vigueur à une date passée)
-  ne doit jamais polluer/être servie par le cache des lectures "maintenant"
-  (brief phase B, tâche 4) — sa fraîcheur n'a aucun rapport avec le TTL."""
   await admin_settings.set_value(setting_key, "a", ADMIN_ID)
 
   await admin_settings.get_current_row(setting_key, as_of=datetime.now(timezone.utc))
@@ -203,22 +190,18 @@ async def test_historical_as_of_lookup_is_never_cached(setting_key):
   assert hit is False
 
 
-# ── Sémantique "valeur en vigueur à une date passée" (prix, tâche 4) ───────
-
 async def test_effective_from_lets_a_historical_price_be_recovered(setting_key):
-  """Cas d'usage central pour les prix (brief : "coût calculé au prix en
-  vigueur au moment de l'appel") — une analyse facturée hier doit relire le
-  prix d'HIER, même si le prix a changé depuis."""
+  """A cost must be recomputed with the price in force when the call was made."""
   yesterday = datetime.now(timezone.utc) - timedelta(days=1)
   tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
 
   await admin_settings.set_value(setting_key, 1.0, ADMIN_ID, effective_from=yesterday - timedelta(days=10))
-  await admin_settings.set_value(setting_key, 2.0, ADMIN_ID, effective_from=tomorrow)  # futur, pas encore en vigueur
+  await admin_settings.set_value(setting_key, 2.0, ADMIN_ID, effective_from=tomorrow)
 
   value_now = await admin_settings.get_effective(setting_key, None)
   value_yesterday = await admin_settings.get_effective(setting_key, None, as_of=yesterday)
 
-  assert value_now == 1.0   # le prix "futur" (2.0) n'est pas encore en vigueur
+  assert value_now == 1.0
   assert value_yesterday == 1.0
 
 

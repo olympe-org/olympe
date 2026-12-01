@@ -18,6 +18,7 @@ from app.services.clipper_errors import ClipperError
 
 import montage_store_fake
 from montage_fixtures import clip, scene
+from patching import patch_package
 
 ME = "11111111-1111-1111-1111-111111111111"
 PROJECT = "55555555-5555-5555-5555-555555555555"
@@ -69,13 +70,13 @@ def analysis(monkeypatch):
   monkeypatch.setattr(projects_service, "resolve_launch_project", resolve)
   monkeypatch.setattr(projects_service, "attach_analysis", attach)
   monkeypatch.setattr(budget, "assert_launch_allowed", _async(None))
-  monkeypatch.setattr(clipper_store, "db_get_active_source_for_user", _async(None))
-  monkeypatch.setattr(clipper_store, "db_get_quota_and_remaining", _async({"remaining": 5}))
-  monkeypatch.setattr(clipper_store, "db_record_launch", launch)
-  monkeypatch.setattr(clipper_store, "create_source", create_source)
-  monkeypatch.setattr(clipper_store, "update_source", _async(None))
+  patch_package(monkeypatch, clipper_store, "db_get_active_source_for_user", _async(None))
+  patch_package(monkeypatch, clipper_store, "db_get_quota_and_remaining", _async({"remaining": 5}))
+  patch_package(monkeypatch, clipper_store, "db_record_launch", launch)
+  patch_package(monkeypatch, clipper_store, "create_source", create_source)
+  patch_package(monkeypatch, clipper_store, "update_source", _async(None))
   monkeypatch.setattr(yt_dlp, "get_source_info", _async(info))
-  monkeypatch.setattr(task_queue, "enqueue_task", enqueue)
+  patch_package(monkeypatch, task_queue, "enqueue_task", enqueue)
   return state, TestClient(api)
 
 
@@ -106,7 +107,7 @@ def test_an_unknown_or_archived_project_refuses_the_analysis_before_any_credit_o
 # ── Rendu, lot, relance ─────────────────────────────────────────────────────
 
 @pytest.fixture
-def montage(monkeypatch):
+def montage(monkeypatch, no_regeneration_guard):
   store = montage_store_fake.install(monkeypatch)
   state = {"user": {"id": "u1", "is_admin": False, "username": "u"}, "enqueued": [], "project": {"id": PROJECT}, "task": None}
 
@@ -128,8 +129,8 @@ def montage(monkeypatch):
   monkeypatch.setattr(admin_settings, "get_effective", lambda key, fallback, as_of=None: _async(fallback)())
   monkeypatch.setattr("app.routers.montage_renders.load_limits", _async(SceneLimits()))
   monkeypatch.setattr(projects_service, "resolve_launch_project", resolve)
-  monkeypatch.setattr(task_queue, "enqueue_task", enqueue)
-  monkeypatch.setattr(clipper_store, "db_get_moment_for_montage", moment)
+  patch_package(monkeypatch, task_queue, "enqueue_task", enqueue)
+  patch_package(monkeypatch, clipper_store, "db_get_moment_for_montage", moment)
   monkeypatch.setattr(budget, "assert_ai_spend_allowed", _async(None))
   app.dependency_overrides[require_auth] = lambda: state["user"]
   yield store, state, TestClient(app)

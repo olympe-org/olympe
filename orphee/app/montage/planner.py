@@ -1,22 +1,22 @@
-"""Scène validée + médias préparés + variables par clip -> RenderPlan.
+"""Validated scene + prepared media + per clip variables -> RenderPlan.
 
-Fonction pure (à la lecture des métriques de police près, déterministe) :
-aucune exécution, aucun fichier écrit. Les avertissements (agrandissement
-excessif d'une couche, recadrage corrigé, typewriter trop long) sont
-renvoyés dans le plan, jamais levés comme des erreurs."""
+Pure and deterministic apart from reading font metrics: runs nothing and writes no file. Warnings
+(excessive upscaling, corrected crop, too long typewriter) are returned in the plan, not raised."""
 from typing import Optional
 
 from .constants import (
-  CROP_ASPECT_TOLERANCE, SHAPE_RATIOS, UPSCALE_WARNING_FACTOR, WATERMARK_FONT, WATERMARK_MARGIN_BOTTOM,
+  CROP_ASPECT_TOLERANCE, FREE_SHAPE, UPSCALE_WARNING_FACTOR, WATERMARK_FONT, WATERMARK_MARGIN_BOTTOM,
   WATERMARK_MARGIN_X, WATERMARK_MAX_WIDTH, WATERMARK_SIZE,
 )
-from .geometry import apply_side_margins, cover_scale, crop_aspect, fit_crop_to_shape, height_px, rect_px, x_px
+from .geometry import (
+  apply_side_margins, cover_scale, crop_aspect, fit_crop_to_shape, height_px, rect_px, slot_ratio, slot_rects_px, x_px,
+)
 from .limits import SceneLimits
 from .plan import BackgroundPlan, ClipMedia, ClipPlan, RenderPlan, SlotLayer, TextOverlay
 from .ranked_list import build_group
 from .ranking import resolved_component
-from .scene import Animation, Clip, Scene, TextElement, TextStyle
-from .text_layers import PngNamer, TextPlacement, png_spec, text_overlays
+from .scene import Animation, Canvas, Clip, Scene, TextElement, TextStyle
+from .text_layers import PngNamer, TextPlacement, block_height, png_spec, text_overlays
 from .timing import clip_duration, clip_windows, display_windows, total_duration
 from .variables import ClipVariables, has_variables, resolve
 
@@ -42,12 +42,16 @@ def build_plan(
   )
   overlays: list[TextOverlay] = []
   for index, clip in enumerate(scene.timeline):
+    by_id = {t.id: t for t in clip.texts}
     for text_index, text in enumerate(clip.texts):
       path = f"timeline[{index}].texts[{text_index}]"
       window = _clip_text_window(text, shown[index], clip_duration(clip), windows[index].start)
-      overlays += _placed(text, resolve(text.text, variables[index]), window, scene, namer, limits, path, warnings)
+      overlays += _placed(text, resolve(text.text, variables[index]), window, scene, namer, limits, path, warnings,
+                          top=_below_top(text, by_id, scene.canvas, variables[index]))
+  global_by_id = {t.id: t for t in scene.texts}
   for text_index, text in enumerate(scene.texts):
-    overlays += _global_text(text, f"texts[{text_index}]", scene, shown, variables, total, namer, limits, warnings)
+    overlays += _global_text(text, global_by_id, f"texts[{text_index}]", scene, shown, variables, total, namer,
+                             limits, warnings)
 
   overlays += _watermark(scene, namer)
 
@@ -62,21 +66,24 @@ def build_plan(
   )
 
 
-# ── Clips et couches ────────────────────────────────────────────────────────
+# ── Clips and layers ──────────────────────────────────────────────────────
 
 def _clip_plan(index: int, clip: Clip, media: ClipMedia, scene: Scene, fade_in: float, warnings: list[str]) -> ClipPlan:
   source_aspect = media.width / media.height
   slots = []
+  zones = slot_rects_px([slot.dest for slot in clip.slots], scene.canvas,
+                        free=any(slot.shape == FREE_SHAPE for slot in clip.slots))
   for slot_index, slot in enumerate(clip.slots):
     path = f"timeline[{index}].slots[{slot_index}]"
     crop = slot.crop
-    expected = SHAPE_RATIOS[slot.shape]
+    expected = slot_ratio(slot.shape, slot.dest, scene.canvas)
     if media.path is not None and abs(crop_aspect(crop, source_aspect) - expected) / expected > CROP_ASPECT_TOLERANCE:
-      crop = fit_crop_to_shape(crop, slot.shape, source_aspect)
-      warnings.append(f"{path}.crop : recadrage ajusté au ratio {slot.shape} de la source réelle.")
-    dest = rect_px(slot.dest, scene.canvas, even=True)
+      crop = fit_crop_to_shape(crop, expected, source_aspect)
+      target = "de la zone" if slot.shape == FREE_SHAPE else slot.shape
+      warnings.append(f"{path}.crop : recadrage ajusté au ratio {target} de la source réelle.")
+    dest = zones[slot_index]
     if scene.video_margin.left or scene.video_margin.right:
-      dest = apply_side_margins(dest, scene.canvas.width, scene.video_margin.left, scene.video_margin.right, slot.shape)
+      dest = apply_side_margins(dest, scene.canvas.width, scene.video_margin.left, scene.video_margin.right, expected)
     scale = cover_scale(crop, media.width, media.height, dest)
     if media.path is not None and scale > UPSCALE_WARNING_FACTOR:
       warnings.append(f"{path} : agrandissement x{scale:.1f} (qualité dégradée au-delà de x{UPSCALE_WARNING_FACTOR:.0f}).")
@@ -84,11 +91,10 @@ def _clip_plan(index: int, clip: Clip, media: ClipMedia, scene: Scene, fade_in: 
   return ClipPlan(media=media, duration=clip_duration(clip), fade_in=fade_in, volume=clip.audio.volume, slots=tuple(slots))
 
 
-# ── Textes ──────────────────────────────────────────────────────────────────
+# ── Texts ─────────────────────────────────────────────────────────────────
 
 def _window(text: TextElement, origin: float, limit_start: float, limit_end: float) -> tuple[float, float]:
-  """Fenêtre absolue d'un texte dont le timing est relatif à `origin`,
-  bornée à [limit_start, limit_end]."""
+  """Absolute window of a text timed from `origin`, bounded to [limit_start, limit_end]."""
   timing = text.timing
   if timing.type == "range":
     start, end = origin + timing.start, origin + timing.end
@@ -104,29 +110,55 @@ def _clip_text_window(text: TextElement, shown: tuple[float, float], duration: f
   return start, min(end, clip_start + duration)
 
 
-def _global_text(text: TextElement, path: str, scene: Scene, shown: list[tuple[float, float]],
-                 variables: list[ClipVariables], total: float, namer: PngNamer, limits: SceneLimits,
-                 warnings: list[str]) -> list[TextOverlay]:
-  """Un texte global sans variable = une superposition ; avec variables =
-  une par clip, pendant que ce clip est affiché."""
+def _chain(text: TextElement, by_id: dict[str, TextElement]) -> list[TextElement]:
+  """The text, then the ones it is stacked under (validation forbids loops)."""
+  chain = [text]
+  while chain[-1].below is not None:
+    chain.append(by_id[chain[-1].below.id])
+  return chain
+
+
+def _below_top(text: TextElement, by_id: dict[str, TextElement], canvas: Canvas,
+               variables: ClipVariables) -> Optional[float]:
+  """Top (canvas px) of a text placed `below` another one, from the lines ACTUALLY rendered above
+  it; None for a text placed by its own dest.y."""
+  if text.below is None:
+    return None
+  *followers, anchor = _chain(text, by_id)
+  top = anchor.dest.y * canvas.height
+  above = anchor
+  for follower in reversed(followers):
+    top += block_height(above, resolve(above.text, variables), canvas) + follower.below.gap * canvas.height
+    above = follower
+  return top
+
+
+def _global_text(text: TextElement, by_id: dict[str, TextElement], path: str, scene: Scene,
+                 shown: list[tuple[float, float]], variables: list[ClipVariables], total: float, namer: PngNamer,
+                 limits: SceneLimits, warnings: list[str]) -> list[TextOverlay]:
+  """A global text without variables is one overlay; with variables, one per clip while that clip is
+  shown. The same when a text above it (`below`) has variables, since its position then changes."""
   window = _window(text, 0.0, 0.0, total)
-  if not has_variables(text.text):
-    return _placed(text, text.text, window, scene, namer, limits, path, warnings)
+  if not any(has_variables(t.text) for t in _chain(text, by_id)):
+    return _placed(text, text.text, window, scene, namer, limits, path, warnings,
+                   top=_below_top(text, by_id, scene.canvas, ClipVariables()))
   overlays = []
   for index, (clip_start, clip_end) in enumerate(shown):
     start, end = max(window[0], clip_start), min(window[1], clip_end)
-    overlays += _placed(text, resolve(text.text, variables[index]), (start, end), scene, namer, limits, path, warnings)
+    overlays += _placed(text, resolve(text.text, variables[index]), (start, end), scene, namer, limits, path, warnings,
+                        top=_below_top(text, by_id, scene.canvas, variables[index]))
   return overlays
 
 
 def _placed(text: TextElement, resolved: str, window: tuple[float, float], scene: Scene, namer: PngNamer,
-            limits: SceneLimits, path: str, warnings: list[str]) -> list[TextOverlay]:
+            limits: SceneLimits, path: str, warnings: list[str], top: Optional[float] = None) -> list[TextOverlay]:
   animation = text.animation
   if animation.type == "typewriter" and len(resolved) > limits.max_typewriter_chars:
     warnings.append(f"{path} : texte trop long pour le typewriter ({len(resolved)} car.), remplacé par un fondu.")
     animation = Animation(type="fade", duration=animation.duration)
   placement = TextPlacement(
     text=resolved, dest=text.dest, style=text.style, animation=animation, start=window[0], end=window[1],
+    decoration=text.decoration, overflow=text.overflow, top=top,
   )
   return text_overlays(placement, scene.canvas, namer)
 

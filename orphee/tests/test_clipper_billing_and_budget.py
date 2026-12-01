@@ -1,7 +1,4 @@
-"""Tests d'intégration PostgreSQL RÉELLE pour le disjoncteur de facturation
-et le journal global de coûts (brief phase B, tâche 3, 2026-11-18) — même
-raison que test_task_queue.py : ces fonctions n'ont de sens qu'avec de
-vraies lignes/sommes, pas avec une connexion bouchon."""
+"""Billing breaker and global cost log on a real PostgreSQL database."""
 from datetime import datetime, timedelta, timezone
 
 import psycopg
@@ -30,10 +27,7 @@ async def real_db():
 
 @pytest.fixture(autouse=True)
 async def reset_billing_state(real_db):
-  """orphee_metrics et orphee_global_cost_log sont des états GLOBAUX
-  (une seule ligne / tous utilisateurs confondus) — remis à zéro avant et
-  après chaque test pour ne jamais polluer le suivant ni un autre fichier
-  de tests qui regarderait gemini_alert_sent."""
+  """Both tables are global state: reset before and after each test."""
   async def _reset():
     async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
       await conn.execute(
@@ -63,9 +57,6 @@ async def test_activate_sets_active_and_reason():
 
 
 async def test_activate_is_idempotent_keeps_the_first_reason_and_timestamp():
-  """Le PREMIER déclenchement fait foi pour l'admin qui diagnostique — un
-  2e appel (ex. Whisper qui échoue aussi juste après) ne doit pas écraser
-  la raison/l'horodatage d'origine (brief phase B, tâche 3)."""
   await clipper_store.db_activate_billing_kill_switch("Gemini 402")
   state1 = await clipper_store.db_get_billing_kill_switch_state()
 
@@ -91,18 +82,11 @@ async def test_rearm_clears_active_and_records_who_and_when():
 
 
 async def test_rearm_is_not_automatic_a_later_success_never_clears_it():
-  """Brief phase B, tâche 3 : seul un admin referme le disjoncteur — rien
-  dans ce module ne le referme tout seul. Vérifié négativement : il n'existe
-  aucune fonction "clear_on_success" à appeler ici, seule db_rearm_billing_
-  kill_switch (qui exige explicitement un admin_user_id) le fait."""
   await clipper_store.db_activate_billing_kill_switch("Gemini 402")
   assert await clipper_store.db_is_billing_kill_switch_active() is True
-  # Rien d'autre que db_rearm_billing_kill_switch ne doit exister pour ça.
   assert not hasattr(clipper_store, "clear_billing_kill_switch")
   assert await clipper_store.db_is_billing_kill_switch_active() is True
 
-
-# ── Journal global de coûts ──────────────────────────────────────────────────
 
 async def test_log_global_cost_ignores_zero_or_negative_amounts():
   await clipper_store.db_log_global_cost("gemini_whisper", 0.0)
@@ -126,7 +110,7 @@ async def test_get_global_cost_since_excludes_entries_before_the_window():
       "INSERT INTO orphee_global_cost_log (occurred_at, source, usd_amount) VALUES (now() - interval '2 days', 'gemini_whisper', 99.0)",
     )
     await conn.commit()
-  await clipper_store.db_log_global_cost("gemini_whisper", 1.0)  # dans la fenêtre
+  await clipper_store.db_log_global_cost("gemini_whisper", 1.0)
 
   total = await clipper_store.db_get_global_cost_since(datetime.now(timezone.utc) - timedelta(hours=1))
-  assert total == pytest.approx(1.0)  # la ligne vieille de 2 jours n'est pas comptée
+  assert total == pytest.approx(1.0)

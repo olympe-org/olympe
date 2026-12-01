@@ -15,6 +15,7 @@ from app.routers import tracking
 from app.task_events import bus
 
 from conftest import db_execute
+from patching import patch_package
 
 pytestmark = pytest.mark.asyncio
 
@@ -26,7 +27,7 @@ def api(api, monkeypatch):
   """The shared signed-in client, with the queue reporting no task (so no queue position is looked up)."""
   async def no_task(*args, **kwargs):
     return None
-  monkeypatch.setattr(task_queue, "get_latest_task_for_entity", no_task)
+  patch_package(monkeypatch, task_queue, "get_latest_task_for_entity", no_task)
   return api
 
 
@@ -213,8 +214,8 @@ async def test_the_stream_sends_my_active_tasks_then_each_creation_progress_and_
   assert frames[0] == ": connected\n\n"
   events = _events(frames)
   render_events = [e for e in events if e["id"] == running]
-  assert [e["progress"] for e in render_events][:2] == [0.25, 0.8]                              # connexion, puis progression
-  assert render_events[-1]["status"] == "done" and render_events[-1]["result_url"].endswith(f"/videos/{running}")   # fin + lien
+  assert [e["progress"] for e in render_events][:2] == [0.25, 0.8]
+  assert render_events[-1]["status"] == "done" and render_events[-1]["result_url"].endswith(f"/videos/{running}")   # end + link
   assert any(e["id"] == new_job["id"] and e["kind"] == "download" and e["title"] == "Nouveau" for e in events)      # creation
   assert all(ENVELOPE_KEYS <= set(e) for e in events)
   sent = [(e["id"], e["status"], e["progress"]) for e in events]

@@ -1,9 +1,7 @@
 #!/bin/sh
 set -e
 
-# ROLE=worker : service de file (brief phase A) — même image, même code,
-# juste un point d'entrée différent. Défaut "api" : comportement inchangé
-# pour le service orphee existant.
+# ROLE=worker runs the queue worker from the same image; the default role is the API.
 if [ "${ROLE:-api}" = "worker" ]; then
   exec python -m app.worker
 fi

@@ -1,28 +1,24 @@
+import re
+
 SUBTITLES_FAILED = "SUBTITLES_FAILED"
 SUBTITLES_FAILED_ACTION = "Relance le rendu sans sous-titres, ou contacte le support si le problème persiste."
 
 
 class ClipperError(Exception):
-  """Erreur métier du clipper — toujours traduite en { code, message, action? }.
+  """Business error of the clipper, always returned as {code, message, action?}.
 
-  code : un des codes fixes du brief (SOURCE_PRIVATE, SOURCE_UNSUPPORTED,
-  PLATFORM_BLOCKED, RANGE_REQUIRED, VIDEO_TOO_LONG, QUOTA_EXCEEDED,
-  AI_UNAVAILABLE, RENDER_FAILED, RANGE_UNSUPPORTED_PLATFORM, INTERNAL,
-  SOURCE_FILE_CORRUPT — brief phase A, résistance, 2026-11-18 : un fichier
-  vidéo/audio produit par le pipeline s'avère tronqué/illisible à l'usage
-  — jamais confondu avec INTERNAL, qui ne dit rien d'actionnable ;
-  PROVIDER_BILLING_EXHAUSTED, BUDGET_CAP_REACHED — brief phase B, tâche 3,
-  2026-11-18, voir orphee/docs/error_catalogue.md pour la table complète).
-  """
+  `code` is one of a fixed set; the full table is in docs/error_catalogue.md."""
 
-  def __init__(self, code: str, message: str, action: str | None = None, is_payment_exhausted: bool = False):
+  def __init__(self, code: str, message: str, action: str | None = None, is_payment_exhausted: bool = False,
+               provider: str | None = None):
     super().__init__(message)
     self.code = code
     self.message = message
     self.action = action
-    # Distingue un solde prépayé épuisé (402) d'un simple rate-limit (429) :
-    # seul le premier déclenche l'alerte admin unique (voir brief, point 10).
+    # Tells exhausted credit (402) apart from a plain rate limit (429): only the former opens the
+    # billing breaker and alerts the admins.
     self.is_payment_exhausted = is_payment_exhausted
+    self.provider = provider    # which AI service refused, for the admins' alert
 
   def to_dict(self) -> dict:
     out = {"code": self.code, "message": self.message}
@@ -31,53 +27,47 @@ class ClipperError(Exception):
     return out
 
 
-# Sous-chaînes connues (yt-dlp / ffmpeg / Gemini / OpenAI) -> code clipper.
-# Vérifiées sur la sortie brute en minuscules ; la sortie d'origine reste dans
-# les logs serveur et dans `error` en base pour l'admin.
+# Known substrings of yt-dlp, ffmpeg, Gemini and OpenAI errors -> clipper code, matched on the
+# lowercased raw output. The original stays in the server logs and in the `error` column.
+_INSTAGRAM_EMPTY = "Instagram n'a pas renvoyé la vidéo. Réessaie dans quelques instants."
 _KNOWN_PATTERNS: list[tuple[str, str, str]] = [
+  # First: yt-dlp's long message also talks about signing in.
+  ("empty media response",        "PLATFORM_BLOCKED",   _INSTAGRAM_EMPTY),
   ("private video",               "SOURCE_PRIVATE",     "Cette vidéo est privée."),
   ("this video is private",       "SOURCE_PRIVATE",     "Cette vidéo est privée."),
-  ("video unavailable",           "SOURCE_UNSUPPORTED", "Cette vidéo n'est plus disponible."),
+  ("video unavailable",           "SOURCE_UNAVAILABLE", "Cette vidéo n'est plus disponible."),
+  ("video is unavailable",        "SOURCE_UNAVAILABLE", "Cette vidéo n'est plus disponible."),
+  ("video is not available",      "SOURCE_UNAVAILABLE", "Cette vidéo n'est pas disponible."),
+  ("video has been removed",      "SOURCE_UNAVAILABLE", "Cette vidéo a été supprimée."),
   ("unsupported url",             "SOURCE_UNSUPPORTED", "Ce lien n'est pas pris en charge."),
   ("no video formats",            "SOURCE_UNSUPPORTED", "Impossible de lire cette vidéo."),
   ("sign in to confirm",          "PLATFORM_BLOCKED",   "La plateforme bloque l'accès pour le moment."),
   ("http error 403",              "PLATFORM_BLOCKED",   "La plateforme a refusé le téléchargement (403)."),
   ("http error 429",              "PLATFORM_BLOCKED",   "Trop de requêtes vers la plateforme, réessaie plus tard."),
   ("rate limit",                  "AI_UNAVAILABLE",     "Service IA temporairement surchargé, réessaie plus tard."),
-  # Défense en profondeur (brief phase A, résistance) : un "moov atom not
-  # found" ffmpeg peut aussi surgir d'un chemin qui n'appelle pas
-  # ffmpeg.ensure_valid_media directement (ex. _run elle-même échouant sur
-  # un fichier d'ENTRÉE corrompu) — ne jamais le laisser retomber sur
-  # INTERNAL, qui ne dit rien d'actionnable.
+  # "moov atom not found" can also come from a path that does not call ensure_valid_media (a corrupt
+  # input file), and must not fall back to INTERNAL.
   ("moov atom not found",         "SOURCE_FILE_CORRUPT", "Fichier vidéo corrompu ou incomplet."),
   ("invalide ou incomplet",       "SOURCE_FILE_CORRUPT", "Fichier vidéo/audio corrompu ou incomplet."),
 ]
 
-# error_kind (brief phase A, point 1 — reprise du file de tâches) : un code
-# métier clipper se traduit toujours en 'transient' (nouvelle tentative
-# plausible) ou 'permanent' (la même requête échouera à nouveau tant que
-# l'utilisateur ne change rien) — jamais ambigu, pour que la supervision
-# (orphee_tasks.error_kind) reflète fidèlement si réessayer a un sens.
+# error_kind: every business code is either 'transient' (a retry may work) or 'permanent' (the same
+# request will fail until the user changes something).
 _PERMANENT_CODES = {
-  "SOURCE_PRIVATE", "SOURCE_UNSUPPORTED", "RANGE_REQUIRED", "VIDEO_TOO_LONG",
+  "SOURCE_PRIVATE", "SOURCE_UNSUPPORTED", "SOURCE_UNAVAILABLE", "RANGE_REQUIRED", "VIDEO_TOO_LONG",
   "RANGE_UNSUPPORTED_PLATFORM", "QUOTA_EXCEEDED",
-  # Brief phase B, tâche 3, 2026-11-18 : retenter la MÊME tâche tout de
-  # suite n'a aucun sens tant que le disjoncteur de facturation ou le
-  # plafond budgétaire reste actif — une vraie nouvelle tentative n'a de
-  # sens qu'après une action admin (réarmement) ou le prochain jour/mois.
+  # Retrying at once is pointless while the billing breaker or a budget cap is active: it takes an
+  # admin action or the next day or month.
   "PROVIDER_BILLING_EXHAUSTED", "BUDGET_CAP_REACHED",
-  # Montage : la préparation des sous-titres a échoué sur une erreur de code ou
-  # de donnée (pas un service IA indisponible, qui garde AI_UNAVAILABLE) :
-  # réessayer à l'identique échouerait pareil — et un retry ne doit pas repayer.
+  # Montage: subtitle preparation failed on a code or data error (an unavailable AI keeps
+  # AI_UNAVAILABLE). The same attempt would fail again, and must not be paid again.
   "SUBTITLES_FAILED",
 }
 
 
 def error_kind_for_code(code: str) -> str:
-  """'permanent' si réessayer la MÊME requête ne peut pas aboutir sans
-  action de l'utilisateur, 'transient' sinon (réseau, service IA
-  surchargé, fichier corrompu — un nouveau téléchargement/encodage a de
-  vraies chances de réussir)."""
+  """'permanent' if the SAME request cannot succeed without the user changing something, otherwise
+  'transient' (network, overloaded AI, corrupt file)."""
   return "permanent" if code in _PERMANENT_CODES else "transient"
 
 
@@ -89,20 +79,71 @@ def map_download_error(raw: str) -> ClipperError:
   return ClipperError("INTERNAL", "Le téléchargement a échoué. Réessaie, ou contacte le support si ça persiste.")
 
 
+_CHECK_LINK = "Vérifie le lien."
+
+
+def map_read_error(raw: str) -> ClipperError:
+  """What a person is told when a LINK cannot be read (preview, probe, launch). The technical text
+  of yt-dlp stays in the server logs: it is never part of the message."""
+  low = raw.lower()
+  if "http error 404" in low or "does not exist" in low:
+    return ClipperError("SOURCE_UNAVAILABLE", "Cette vidéo est introuvable.", action=_CHECK_LINK)
+  known = map_download_error(raw)
+  if known.message == _INSTAGRAM_EMPTY:
+    return ClipperError(known.code, known.message, action="Réessaie dans quelques instants.")
+  if known.code in ("SOURCE_PRIVATE", "SOURCE_UNAVAILABLE", "SOURCE_UNSUPPORTED"):
+    return ClipperError(known.code, known.message, action=_CHECK_LINK)
+  if known.code == "PLATFORM_BLOCKED" or any(sign in low for sign in ("timed out", "timeout", "connection refused", "socks")):
+    return ClipperError("PLATFORM_BLOCKED", "La plateforme ne répond pas ou bloque l'accès pour le moment.",
+                        action="Réessaie plus tard.")
+  return ClipperError("SOURCE_UNSUPPORTED", "Impossible de lire cette vidéo.", action=_CHECK_LINK)
+
+
+# What says that no more money can be spent, so that retrying cannot work. Checked against the
+# providers' error pages on 2026-11-30 (docs/erreurs_ia_et_alertes.md). Never "quota", "billing" or
+# "RESOURCE_EXHAUSTED" alone: Gemini also uses them for an ordinary rate limit.
+_EXHAUSTED_MARKERS = (
+  "prepayment credits are depleted",          # Gemini, HTTP 402 (429 before September 2026)
+  "insufficient_quota",                       # OpenAI, error.type of its billing errors
+  "credit_balance_exhausted",                 # OpenAI error.code, and the three below
+  "organization_spend_limit_exceeded",
+  "project_spend_limit_exceeded",
+  "organization_usage_limit_exceeded",
+  "billing_hard_limit_reached",
+  "insufficient balance", "insufficient credit", "insufficient funds",
+)
+# The HTTP status as both SDKs write it first: "402 RESOURCE_EXHAUSTED. {...}" (google-genai),
+# "Error code: 429 - {...}" (openai). A number further in the text is not a status.
+_HTTP_STATUS = re.compile(r"^\s*(?:error(?: code)?:?\s+)?(\d{3})\b", re.IGNORECASE)
+
+
+def _http_status(raw: str) -> int | None:
+  found = _HTTP_STATUS.match(raw)
+  return int(found.group(1)) if found else None
+
+
+def is_billing_exhausted(raw: str) -> bool:
+  low = raw.lower()
+  status = _http_status(raw)
+  if status == 402 or any(marker in low for marker in _EXHAUSTED_MARKERS):
+    return True
+  return status == 403 and "outstanding balance" in low    # Gemini, unpaid project
+
+
 def map_ai_error(raw: str, provider: str) -> ClipperError:
   low = raw.lower()
-  if "402" in low or "insufficient" in low:
-    # Brief phase B, tâche 3, 2026-11-18 : code dédié (pas AI_UNAVAILABLE,
-    # qui laisserait croire à un simple blip réessayable) — déclenche le
-    # disjoncteur de facturation (voir clipper_pipeline._handle_billing_exhausted)
-    # qui bloque toute NOUVELLE analyse jusqu'à réarmement admin explicite.
+  if is_billing_exhausted(raw):
+    print(f"[ai] {provider} : crédits ou plafond de dépense épuisés — {raw[:500]}")
+    # A dedicated code rather than AI_UNAVAILABLE, which would suggest a passing problem. It opens the
+    # billing breaker, which blocks every NEW analysis until an admin rearms it.
     return ClipperError(
       "PROVIDER_BILLING_EXHAUSTED",
       f"Solde {provider} épuisé : le service d'analyse IA est suspendu en attente d'un réarmement par l'équipe.",
       action="Réessaie plus tard.",
       is_payment_exhausted=True,
+      provider=provider,
     )
-  if "429" in low or "rate limit" in low:
+  if _http_status(raw) == 429 or "rate limit" in low:
     return ClipperError("AI_UNAVAILABLE", f"{provider} est surchargé, réessaie plus tard.")
   for pattern, code, message in _KNOWN_PATTERNS:
     if pattern in low:

@@ -232,3 +232,31 @@ async def restore(project: dict) -> dict:
     await store.lock_project(conn, str(project["id"]))
     return await store.write_project(
       conn, str(project["id"]), {"status": DONE if project["step"] == STEP_DONE else ACTIVE, "archived_at": None})
+
+
+# ── A project around a kept analysis ─────────────────────────────────────────
+
+async def project_for_analysis(user: dict, source: dict) -> tuple[str, bool]:
+  """(project id, created?) for a finished analysis without a project: no new analysis, no credit.
+  Idempotent, simultaneous calls included (one lock per analysis)."""
+  source_id, user_id = str(source["id"]), str(user["id"])
+  async with pg.transaction() as lock:
+    await lock.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"analysis-project:{source_id}",))
+    existing = await pg.fetch_one(
+      "SELECT p.id FROM orphee_projects p WHERE p.user_id = %(user)s AND p.status <> 'archived' AND ("
+      "  p.id = (SELECT project_id FROM orphee_clipper_sources WHERE id = %(source)s)"
+      "  OR EXISTS (SELECT 1 FROM orphee_project_sources ps WHERE ps.project_id = p.id AND ps.removed_at IS NULL"
+      "             AND ps.analysis_source_id = %(source)s)) "
+      "ORDER BY p.updated_at DESC LIMIT 1", {"user": user_id, "source": source_id})
+    if existing is not None:
+      return str(existing["id"]), False
+    project = await create(user, "clips_ai", (source.get("title") or "")[:config.PROJECT_TITLE_MAX_LENGTH] or None, None, None)
+    await attach_analysis(
+      project, source,
+      float(source["requested_start_seconds"]) if source.get("requested_start_seconds") is not None else None,
+      float(source["requested_end_seconds"]) if source.get("requested_end_seconds") is not None else None)
+    await pg.fetch_one("UPDATE orphee_projects SET step = 'selection', furthest_step = 'selection' WHERE id = %s RETURNING id",
+                       (str(project["id"]),))
+    await pg.fetch_one("UPDATE orphee_clipper_sources SET project_id = %s WHERE id = %s RETURNING id",
+                       (str(project["id"]), source_id))
+  return str(project["id"]), True

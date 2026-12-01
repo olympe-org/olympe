@@ -1,6 +1,3 @@
-"""Suivi unifié (routers/tracking.py) — même enveloppe pour téléchargement,
-analyse et rendu, sérialisation sûre (datetime/UUID réels), statut en
-direct des téléchargements sur la file, propriété (404), visibilité."""
 import json
 import uuid
 from datetime import datetime, timezone
@@ -8,9 +5,10 @@ from datetime import datetime, timezone
 import pytest
 from fastapi import HTTPException
 
+from app import download_views
 from app import montage_store, task_queue
 from app.routers import tracking
-from app.routers import video as video_router
+from patching import patch_package
 
 pytestmark = pytest.mark.asyncio
 
@@ -32,44 +30,41 @@ def _job(status="pending", **extra):
 
 @pytest.fixture
 def owner_is_u1():
-  """Propriétaire des jobs simulés (user_id = UUID(int=1))."""
   return {"id": str(uuid.UUID(int=1)), "is_admin": False}
 
 
 async def test_download_envelope_merges_live_progress_status(monkeypatch, owner_is_u1):
-  """orphee_jobs.status reste 'pending' tout du long pour un job sur la file :
-  le statut en direct vient de orphee_tasks.progress."""
-  monkeypatch.setattr(video_router, "db_get_job", _async(_job()))
-  monkeypatch.setattr(task_queue, "get_latest_task_for_entity",
-                      _async({"progress": {"status": "downloading", "message": "Téléchargement en cours..."}}))
+  monkeypatch.setattr(download_views, "db_get_job", _async(_job()))
+  patch_package(monkeypatch, task_queue, "get_latest_task_for_entity",
+                      _async({"status": "running", "progress": {"status": "downloading", "message": "Téléchargement en cours..."}}))
   event = await tracking.load("download", "job-1", owner_is_u1)
   assert (event["kind"], event["status"], event["phase"], event["message"]) == (
     "download", "running", "downloading", "Téléchargement en cours...",
   )
-  json.dumps(event)  # datetime/UUID réels convertis
+  json.dumps(event)
 
 
 async def test_download_without_progress_keeps_db_status(monkeypatch, owner_is_u1):
-  monkeypatch.setattr(video_router, "db_get_job", _async(_job()))
-  monkeypatch.setattr(task_queue, "get_latest_task_for_entity", _async(None))
+  monkeypatch.setattr(download_views, "db_get_job", _async(_job()))
+  patch_package(monkeypatch, task_queue, "get_latest_task_for_entity", _async(None))
   event = await tracking.load("download", "job-1", owner_is_u1)
   assert (event["status"], event["phase"]) == ("queued", "pending")
 
 
 async def test_failed_download_exposes_a_catalogue_error(monkeypatch, owner_is_u1):
-  monkeypatch.setattr(video_router, "db_get_job", _async(_job("failed", error="Vidéo indisponible")))
-  monkeypatch.setattr(task_queue, "get_latest_task_for_entity", _async(None))
+  monkeypatch.setattr(download_views, "db_get_job", _async(_job("failed", error="Vidéo indisponible")))
+  patch_package(monkeypatch, task_queue, "get_latest_task_for_entity", _async(None))
   event = await tracking.load("download", "job-1", owner_is_u1)
   assert event["error"] == {"code": "DOWNLOAD_FAILED", "message": "Vidéo indisponible"}
 
 
 async def test_someone_elses_item_is_a_404(monkeypatch):
-  monkeypatch.setattr(video_router, "db_get_job", _async(_job()))
-  monkeypatch.setattr(task_queue, "get_latest_task_for_entity", _async(None))
-  with pytest.raises(HTTPException) as exc:
-    await tracking.load("download", "job-1", USER)
-  assert exc.value.status_code == 404
-  assert (await tracking.load("download", "job-1", ADMIN))["kind"] == "download"
+  monkeypatch.setattr(download_views, "db_get_job", _async(_job()))
+  patch_package(monkeypatch, task_queue, "get_latest_task_for_entity", _async(None))
+  for stranger in (USER, ADMIN):
+    with pytest.raises(HTTPException) as exc:
+      await tracking.load("download", "job-1", stranger)
+    assert exc.value.status_code == 404
 
 
 async def test_unknown_kind_is_a_404():
@@ -86,14 +81,15 @@ def _render(**extra):
 
 async def test_render_envelope_has_progress_and_no_cost(monkeypatch):
   monkeypatch.setattr(montage_store, "get_render", _async(_render()))
-  monkeypatch.setattr(task_queue, "get_latest_task_for_entity", _async({"status": "running", "attempt": 1, "max_attempts": 3}))
-  for user in (USER, ADMIN):
+  patch_package(monkeypatch, task_queue, "get_latest_task_for_entity", _async({"status": "running", "attempt": 1, "max_attempts": 3}))
+  own_admin = {**ADMIN, "id": USER["id"]}               # an admin looking at its OWN render
+  for user in (USER, own_admin):
     event = await tracking.load("render", "r1", user)
     assert (event["status"], event["phase"], event["progress"]) == ("running", "rendering", 0.42)
     dumped = json.dumps(event)
     assert "cost" not in dumped and "token" not in dumped
   assert "task" not in (await tracking.load("render", "r1", USER))["data"]
-  assert (await tracking.load("render", "r1", ADMIN))["data"]["task"]["attempt"] == 1
+  assert (await tracking.load("render", "r1", own_admin))["data"]["task"]["attempt"] == 1
 
 
 async def test_analysis_envelope_uses_the_source_view(monkeypatch):

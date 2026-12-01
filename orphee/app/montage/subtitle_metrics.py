@@ -1,25 +1,17 @@
-"""Mesure du texte des sous-titres pour placer les pastilles (fonction pure).
+"""Measures subtitle text to place pills (pure function).
 
-Une pastille derrière UN mot d'une ligne demande la position de ce mot : libass
-ne la donne pas. On la calcule avec les mêmes fichiers de police que libass
-(registre montage/fonts.py), via Pillow comme services/text_render.py, mais avec
-la bonne taille :
+A pill behind ONE word needs its position, which libass does not give. It is computed with the same
+font files as libass, with Pillow, at the right size:
 
-- libass interprète `Fontsize` comme la hauteur de cellule (winAscent +
-  winDescent de la table OS/2), pas comme la taille de l'em que prend Pillow.
-  Taille d'em réelle = Fontsize × unitsPerEm / (winAscent + winDescent).
-  Vérifié sur des rendus libass réels : largeurs à ~1 % près (Montserrat,
-  DejaVu, Bebas) — alors qu'une taille Pillow « brute » se trompait de 15 à 40 %.
-- Les largeurs sont des avances (getlength) mesurées à 16× puis ramenées, pour
-  ne pas perdre de précision sur de petits corps.
-- Position verticale : libass centre la cellule (hauteur = Fontsize) sur le
-  point d'ancrage `\\an5` ; la ligne de base est à winAscent sous le haut de la
-  cellule. La pastille s'étend de ascender à descender (table hhea) autour de la
-  ligne de base — l'emprise visuelle d'une ligne de texte.
+- libass reads `Fontsize` as the cell height (winAscent + winDescent of the OS/2 table), not the em
+  size Pillow expects: em = Fontsize × unitsPerEm / (winAscent + winDescent). Widths then match
+  libass within about 1 %.
+- Widths are advances (getlength) measured at 16x and scaled back, to keep precision at small sizes.
+- Vertically, libass centres the cell (height = Fontsize) on the `\\an5` anchor; the baseline is
+  winAscent below the top of the cell. A pill spans ascender to descender (hhea table) around the
+  baseline, the visual extent of a line.
 
-Limites assumées : pas de crénage GPOS (libass le applique, Pillow en mode basique
-non : écart de quelques pixels sur une ligne, absorbé par la marge de la pastille)
-et pas d'emoji (le rendu ASS n'a pas de police emoji de toute façon)."""
+Known limits: no GPOS kerning (a few pixels per line, absorbed by the pill padding) and no emoji."""
 import struct
 from dataclasses import dataclass
 from functools import lru_cache
@@ -37,12 +29,12 @@ class FontMetrics:
   win_ascent: int
   win_descent: int
   hhea_ascent: int
-  hhea_descent: int  # positif
+  hhea_descent: int  # positive
 
 
 @lru_cache(maxsize=None)
 def font_metrics(key: str) -> FontMetrics:
-  """Lu dans les tables sfnt du fichier (head, hhea, OS/2)."""
+  """Read from the sfnt tables of the file (head, hhea, OS/2)."""
   with open(font_path(key), "rb") as f:
     data = f.read()
   tables = {}
@@ -60,7 +52,7 @@ def font_metrics(key: str) -> FontMetrics:
 
 
 def em_px(key: str, fontsize_px: float) -> float:
-  """Taille d'em réelle (px) d'un `Fontsize` ASS donné."""
+  """Real em size (px) of a given ASS `Fontsize`."""
   metrics = font_metrics(key)
   return fontsize_px * metrics.units_per_em / (metrics.win_ascent + metrics.win_descent)
 
@@ -71,7 +63,7 @@ def _pil_font(path: str, size: int) -> ImageFont.FreeTypeFont:
 
 
 def text_width(key: str, fontsize_px: float, text: str) -> float:
-  """Largeur d'avance de `text` (px), espaces compris."""
+  """Advance width of `text` in px, spaces included."""
   if not text:
     return 0.0
   font = _pil_font(font_path(key), max(1, round(em_px(key, fontsize_px) * _SUPERSAMPLE)))
@@ -80,26 +72,24 @@ def text_width(key: str, fontsize_px: float, text: str) -> float:
 
 @dataclass(frozen=True)
 class WordBox:
-  """Emprise horizontale d'un mot dans sa ligne centrée sur x = 0."""
+  """Horizontal extent of a word in its line centred on x = 0."""
   left: float
   width: float
 
 
 def reserved_gap(key: str, fontsize_px: float, words: list[str], scale: float) -> float:
-  """Écart (px) à AJOUTER à chaque espace d'une ligne pour qu'un mot grossi de
-  `scale` (autour de son centre) laisse toujours au moins un espace normal à ses
-  voisins : le mot déborde de (scale − 1) × sa largeur, la moitié de chaque côté ;
-  on réserve la moitié du surplus du mot le plus large de la ligne."""
+  """Extra space (px) added to each space of a line so that a word enlarged by `scale` around its
+  centre still leaves a normal space to its neighbours: it overflows by (scale − 1) × its width,
+  half on each side, so half the overflow of the widest word is reserved."""
   if scale <= 1.0 or not words:
     return 0.0
   return (scale - 1.0) * max(text_width(key, fontsize_px, word) for word in words) / 2
 
 
 def line_layout(key: str, fontsize_px: float, words: list[str], extra_gap: float = 0.0) -> tuple[float, list[WordBox]]:
-  """(largeur de la ligne, emprise de chaque mot), ligne centrée sur x = 0.
-  La position d'un mot se déduit de la largeur du texte qui le précède
-  (« a b ») plus l'espace : c'est ce que libass avance avant de le dessiner.
-  `extra_gap` : espace supplémentaire (px) ajouté à CHAQUE espace de la ligne."""
+  """(line width, extent of each word) for a line centred on x = 0. A word's position follows from the
+  width of the preceding text plus a space, which is what libass advances before drawing it.
+  `extra_gap`: extra px added to EVERY space of the line."""
   total = text_width(key, fontsize_px, " ".join(words)) + extra_gap * max(0, len(words) - 1)
   boxes, left = [], -total / 2
   for index, word in enumerate(words):
@@ -109,7 +99,7 @@ def line_layout(key: str, fontsize_px: float, words: list[str], extra_gap: float
 
 
 def vertical_extent(key: str, fontsize_px: float, center_y: float) -> tuple[float, float]:
-  """(haut, bas) en px de l'emprise d'une ligne ancrée en \\an5 à `center_y`."""
+  """(top, bottom) in px of a line anchored with \\an5 at `center_y`."""
   metrics = font_metrics(key)
   scale = em_px(key, fontsize_px) / metrics.units_per_em
   baseline = center_y - fontsize_px / 2 + metrics.win_ascent * scale

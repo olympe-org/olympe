@@ -1,13 +1,12 @@
 #!/bin/sh
 set -e
 
-# YTDLP_PROXY est de la forme "socks5://host:port" ; privoxy attend juste "host:port"
+# YTDLP_PROXY is "socks5://host:port"; privoxy only wants "host:port".
 UPSTREAM="${YTDLP_PROXY#socks5://}"
 
 if [ -z "$UPSTREAM" ]; then
-  # Pas de proxy configuré (ex. dev local) : rien à relayer, mais ce n'est pas
-  # une erreur. On reste en veille (sinon `restart: unless-stopped` relance le
-  # conteneur en boucle) ; le trap permet un arrêt immédiat sur docker stop.
+  # No proxy configured (local development): not an error. Sleep, or `restart: unless-stopped`
+  # would restart the container in a loop; the trap makes `docker stop` immediate.
   echo "[privoxy] YTDLP_PROXY n'est pas défini : rien à relayer, en veille." >&2
   trap 'exit 0' TERM INT
   while :; do

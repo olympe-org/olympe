@@ -1,6 +1,5 @@
-"""Variables {{nom}} dans les textes de scène — résolues PAR CLIP au rendu
-(titre Gemini dans la langue des sous-titres, chaîne d'origine...). Une
-variable inconnue est une erreur de validation, jamais laissée telle quelle."""
+"""{{name}} variables in scene texts, resolved PER CLIP at render time (title in the subtitle
+language, source channel...). An unknown variable is a validation error."""
 import re
 from dataclasses import dataclass
 
@@ -11,7 +10,7 @@ _VARIABLE_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 
 @dataclass(frozen=True)
 class ClipVariables:
-  """Valeurs des variables pour UN clip de la timeline."""
+  """Variable values for ONE clip of the timeline."""
   title: str = ""
   channel: str = ""
   rank: str = ""
@@ -35,13 +34,11 @@ def has_variables(text: str) -> bool:
 
 
 def literal_length(text: str) -> int:
-  """Longueur du texte sans ses balises de variables (la valeur résolue
-  n'est connue qu'au rendu)."""
+  """Length of a text without its variable tags (values are only known at render time)."""
   return len(_VARIABLE_RE.sub("", text))
 
 
 def resolve(text: str, values: ClipVariables) -> str:
-  """Remplace chaque {{nom}} connu par sa valeur — suppose un texte déjà
-  validé (aucune variable inconnue)."""
+  """Replaces every known {{name}} by its value; the text must already be validated."""
   mapping = values.as_dict()
   return _VARIABLE_RE.sub(lambda m: mapping.get(m.group(1), ""), text)

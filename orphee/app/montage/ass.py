@@ -1,31 +1,23 @@
-"""Génération du fichier de sous-titres ASS (libass, filtre `subtitles`)
-à partir des mots horodatés de chaque clip — fonction pure.
+"""Builds the ASS subtitle file (libass, `subtitles` filter) from each clip's timed words. Pure function.
 
-- Résolution du script = canevas (PlayResX/Y) : la zone et la taille de la
-  piste se convertissent avec les mêmes règles que tout le reste (portrait
-  comme paysage).
-- Quatre modes (`track.mode`), chacun avec SON animation intégrée (`track.animated`
-  = False : rendu totalement statique) :
-  · plain         : une phrase (une ligne) à la fois ; fondu simple ;
-  · karaoke_fill  : balises \\k, le mot prononcé passe de la couleur normale
-                    (SecondaryColour) à `highlight_color` et y reste ; fondu rapide ;
-  · active_word   : la ligne entière (fondu), seul le mot en cours est mis en avant
-                    (couleur, ou pastille derrière lui), avec un léger pop centré sur
-                    lui à chaque changement de mot ; `active_scale` le grossit ;
-  · word_reveal   : les mots apparaissent quand ils sont prononcés, par groupes de
-                    `words_per_group` ; petit pop de chaque mot depuis son propre
-                    centre ; pastille éventuelle derrière le mot qui vient d'apparaître.
-- RÈGLE ABSOLUE : une animation ne déplace jamais la mise en page. Les positions des
-  mots sont calculées UNE fois (subtitle_metrics) ; on n'anime que l'opacité, ou la
-  taille de l'élément mis en avant autour de SON PROPRE centre (\\an5 + \\pos au
-  centre du mot : libass met à l'échelle autour de l'ancre). Le mot actif grossi est
-  une couche séparée au-dessus de la ligne ; son original, dessous, est masqué
-  (transparent, pas supprimé : la ligne ne bouge pas).
-- Pastilles et fonds de ligne : dessins vectoriels ASS (rectangles arrondis, couche
-  0) derrière le texte (couche 1 ou 2). La position d'un mot dans sa ligne vient de
-  subtitle_metrics.py (mesure avec les polices du registre).
-- Temps décalés selon la position de chaque clip dans la timeline (fondus
-  compris), bornés à la fenêtre d'affichage du clip."""
+- Script resolution = canvas (PlayResX/Y), so a track's area and size convert like everything else.
+- Four modes (`track.mode`), each with its built-in animation (`track.animated` False: static):
+  · plain:        one sentence (one line) at a time, simple fade;
+  · karaoke_fill: \\k tags, a spoken word changes from the normal colour (SecondaryColour) to
+                  `highlight_color` and keeps it;
+  · active_word:  the whole line, only the current word highlighted (colour or a pill behind it)
+                  with a light pop around it; `active_scale` enlarges it;
+  · word_reveal:  words appear as they are spoken, in groups of `words_per_group`, each popping
+                  from its own centre, with an optional pill behind the newest one.
+- ABSOLUTE RULE: an animation never moves the layout. Word positions are computed ONCE
+  (subtitle_metrics); only opacity, or the size of the highlighted element around ITS OWN centre,
+  is animated (\\an5 + \\pos on the word's centre: libass scales around the anchor). The enlarged
+  active word is a separate layer above the line; its original below is made transparent, not
+  removed, so the line does not move.
+- Pills and line backgrounds are ASS vector drawings (layer 0) behind the text (layer 1 or 2).
+  A word's position in its line comes from subtitle_metrics.py (measured with the registry fonts).
+- Times are shifted by each clip's position in the timeline (fades included) and bounded to the
+  clip's display window."""
 from dataclasses import dataclass
 
 from .captions import TimedWord, split_lines
@@ -35,40 +27,39 @@ from .scene import Scene, SubtitleTrack
 from .subtitle_metrics import line_layout, reserved_gap, vertical_extent
 from .timing import clip_windows, display_windows
 
-# Une ligne reste affichée au plus ce temps après son dernier mot.
+# A line stays on screen at most this long after its last word.
 LINE_HOLD_SECONDS = 0.3
 KARAOKE_STYLE = "Karaoke"
 TEXT_STYLE = "Text"
-CENTER_ALIGNMENT = 5  # \an5 : ancrage au centre
-# Durées d'animation (ms) — courtes, jamais plus de ~150 ms.
+CENTER_ALIGNMENT = 5  # \\an5: anchored at the centre
+# Animation durations in ms, never much above 150 ms.
 KARAOKE_FADE_MS = 100
 PLAIN_FADE_MS = 150
 ACTIVE_LINE_FADE_MS = 120
 POP_MS = 120
-POP_FROM_SCALE = 0.85  # le pop part de 85 % de la taille finale
-BEZIER_CIRCLE = 0.5523  # contrôle d'un quart de cercle en Bézier cubique
+POP_FROM_SCALE = 0.85  # a pop starts at 85 % of the final size
+BEZIER_CIRCLE = 0.5523  # control point of a quarter circle as a cubic Bezier
 
 LAYER_LINE_BOX, LAYER_WORD_BOX, LAYER_TEXT, LAYER_ACTIVE_WORD = 0, 1, 2, 3
 
 
 @dataclass(frozen=True)
 class ClipCaptions:
-  """Mots d'un clip en temps LOCAL (0 = début du clip). Pour une piste traduite,
-  ce sont des mots aux temps approximés (captions.approximate_words) : tous les
-  modes s'appuient dessus."""
+  """Words of a clip in LOCAL time (0 = start of the clip). A translated track has approximate word
+  times (captions.approximate_words), which every mode relies on."""
   clip_index: int
   words: tuple[TimedWord, ...]
 
 
 def ass_color(color: str, opacity: float = 1.0) -> str:
-  """0xRRGGBB -> &HAABBGGRR (ordre ASS ; alpha ASS : 00 opaque, FF transparent)."""
+  """0xRRGGBB -> &HAABBGGRR (ASS order; ASS alpha: 00 opaque, FF transparent)."""
   rgb = color[2:].upper()
   alpha = int(round((1.0 - opacity) * 255))
   return f"&H{alpha:02X}{rgb[4:6]}{rgb[2:4]}{rgb[0:2]}"
 
 
 def _bgr(color: str) -> str:
-  """Couleur pour une balise inline (`\\1c{...}&`) : `&HBBGGRR`, sans canal alpha."""
+  """Colour for an inline tag (`\\1c{...}&`): `&HBBGGRR`, without alpha."""
   return "&H" + ass_color(color)[4:]
 
 
@@ -114,21 +105,21 @@ def _header(scene: Scene, track: SubtitleTrack) -> list[str]:
   ]
 
 
-# ── Géométrie de la piste ───────────────────────────────────────────────────
+# ── Track geometry ──────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)
 class _Geometry:
   track: SubtitleTrack
   center_x: int
   center_y: int
-  fontsize: int      # px, tel qu'écrit dans le style ASS
+  fontsize: int      # px, as written in the ASS style
   outline: int       # px
   scene: Scene
   zone_width: int = 0  # px
 
   def gap(self, shown: list[str]) -> float:
-    """Écart ajouté à chaque espace de la ligne : place du mot actif grossi
-    (active_word, active_scale > 1) ; 0 ailleurs."""
+    """Extra width added to every space of the line to make room for the enlarged active word
+    (active_word with active_scale > 1), else 0."""
     if self.track.mode != "active_word":
       return 0.0
     return reserved_gap(self.track.style.font, self.fontsize, shown, self.track.active_scale)
@@ -152,15 +143,15 @@ def _geometry(scene: Scene, track: SubtitleTrack) -> _Geometry:
   )
 
 
-# ── Briques d'événements ────────────────────────────────────────────────────
+# ── Event building blocks ───────────────────────────────────────────────────
 
 def _fade(track: SubtitleTrack, milliseconds: int) -> str:
   return f"\\fad({milliseconds},0)" if track.animated else ""
 
 
 def _scale_tags(final: float, animated: bool) -> str:
-  """Taille finale `final` (1.0 = normale) autour du centre de l'élément ; animé :
-  part de POP_FROM_SCALE × final et y arrive en POP_MS."""
+  """Final size `final` (1.0 = normal) around the element's centre. Animated: starts at
+  POP_FROM_SCALE × final and reaches it in POP_MS."""
   end = int(round(final * 100))
   if animated:
     start = int(round(final * POP_FROM_SCALE * 100))
@@ -169,7 +160,7 @@ def _scale_tags(final: float, animated: bool) -> str:
 
 
 def _rounded_rect(width: int, height: int, radius: int) -> str:
-  """Rectangle arrondi (commandes de dessin ASS), coin haut-gauche à (0, 0)."""
+  """Rounded rectangle as ASS drawing commands, top left corner at (0, 0)."""
   radius = max(0, min(radius, width // 2, height // 2))
   if radius == 0:
     return f"m 0 0 l {width} 0 {width} {height} 0 {height}"
@@ -188,11 +179,9 @@ def _dialogue(layer: int, start: float, end: float, style: str, text: str) -> st
 
 def _box_event(layer: int, start: float, end: float, geometry: _Geometry, center_x: float, left: float, width: float,
                color: str, opacity: float, radius: float, padding: float, tags: str, scale: float = 1.0) -> str:
-  """Pastille/fond couvrant [left, left+width] (relatif à center_x), de la hauteur
-  d'une ligne de texte, agrandie de la marge et du contour. `scale` : la zone de
-  texte est celle d'un mot grossi (centrée sur lui : le centre vertical de la ligne
-  grossit aussi autour du centre de la cellule). `tags` : animation (pop/fondu) —
-  l'origine est le centre de la pastille, donc le centre du mot."""
+  """Pill or background covering [left, left+width] (relative to center_x), one text line high plus
+  padding and outline. `scale`: the text area is that of an enlarged word, centred on it. `tags`:
+  animation, whose origin is the centre of the pill, hence of the word."""
   pad = geometry.px(padding) + geometry.outline
   top, bottom = vertical_extent(geometry.track.style.font, geometry.fontsize, geometry.center_y)
   box_w, box_h = int(round(width * scale + 2 * pad)), int(round((bottom - top) * scale + 2 * pad))
@@ -230,16 +219,16 @@ def _karaoke_text(line: list[str], times: list[TimedWord], line_end: float) -> s
 
 
 def _spaced(parts: list[str], gap: float) -> str:
-  """Mots joints par un espace, élargi de `gap` px (espacement de lettres appliqué
-  à l'espace seul : la mise en page est celle de subtitle_metrics.line_layout)."""
+  """Words joined by a space, widened by `gap` px (letter spacing applied to the space only, matching
+  subtitle_metrics.line_layout)."""
   if gap <= 0:
     return " ".join(parts)
   return f"{{\\fsp{gap:.2f}}} {{\\fsp0}}".join(parts)
 
 
 def _fit_lines(lines: list[list[TimedWord]], geometry: _Geometry) -> list[list[TimedWord]]:
-  """active_word grossi : l'écart réservé élargit la ligne ; elle ne doit jamais
-  dépasser la zone -> coupée plus tôt (au plus de mots tenant dans la zone)."""
+  """Enlarged active_word: the reserved room widens the line, which must never exceed its area, so it
+  is cut earlier."""
   track = geometry.track
   if track.mode != "active_word" or track.active_scale <= 1.0 or geometry.zone_width <= 0:
     return lines
@@ -259,8 +248,8 @@ def _fit_lines(lines: list[list[TimedWord]], geometry: _Geometry) -> list[list[T
 
 
 def _hidden(text: str, geometry: _Geometry) -> str:
-  """Mot rendu transparent SANS changer la mise en page (largeur conservée) ;
-  l'alpha de l'ombre (BackColour) est restauré tel que le style l'a défini."""
+  """Makes a word transparent WITHOUT changing the layout; the shadow's alpha (BackColour) is restored
+  as the style defines it."""
   shadow = geometry.track.shadow
   shadow_alpha = int(round((1.0 - shadow.opacity) * 255)) if shadow else 0
   return f"{{\\1a&HFF&\\3a&HFF&\\4a&HFF&}}{text}{{\\1a&H00&\\3a&H00&\\4a&H{shadow_alpha:02X}&}}"
@@ -284,11 +273,9 @@ def _plain_or_fill_events(line: list[TimedWord], start: float, end: float, offse
 
 def _active_word_events(line: list[TimedWord], start: float, end: float, offset: float,
                         geometry: _Geometry) -> list[str]:
-  """Une tranche par mot : la ligne entière (positions immuables), le mot courant
-  mis en avant jusqu'au début du mot suivant (le dernier : jusqu'à la fin de la
-  ligne). Mise en avant animée ou grossie : le mot est redessiné dans une couche
-  au-dessus, à sa position mesurée, autour de son propre centre ; son original,
-  dessous, est masqué. Sinon (statique, sans grossissement) : simple couleur inline."""
+  """One slice per word: the whole line with fixed positions, the current word highlighted until the
+  next one starts (the last one until the line ends). Animated or enlarged highlighting redraws the
+  word on a layer above, around its own centre, and hides the original; otherwise an inline colour."""
   track = geometry.track
   shown = [geometry.shown(w) for w in line]
   total, boxes = geometry.layout(shown)
@@ -328,11 +315,9 @@ def _active_word_events(line: list[TimedWord], start: float, end: float, offset:
 
 def _word_reveal_events(line: list[TimedWord], start: float, end: float, offset: float,
                         geometry: _Geometry) -> list[str]:
-  """Groupes de `words_per_group` mots : chaque mot apparaît (petit pop depuis son
-  propre centre) quand il est prononcé, à sa place définitive dans le groupe, sans
-  déplacer les précédents ; le groupe suivant remplace le groupe en cours. Pastille
-  (box) : derrière le mot qui vient d'apparaître, jusqu'au mot suivant ; elle
-  apparaît avec le même pop, depuis le même centre."""
+  """Groups of `words_per_group` words: each appears with a small pop from its own centre when spoken,
+  at its final place, without moving earlier ones; the next group replaces the current one. The pill
+  follows the newest word, with the same pop and centre."""
   track = geometry.track
   size = track.words_per_group
   highlight = track.highlight_style

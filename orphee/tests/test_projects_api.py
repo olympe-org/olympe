@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 
-from app import task_queue
+from app import task_cancel
 from app.auth import require_auth
 from app.main import app
 
@@ -180,7 +180,7 @@ async def test_reaching_the_done_step_finishes_the_project_and_going_back_reopen
 async def test_a_project_is_archived_not_deleted_and_can_be_restored(api, db_user):
   pid = _create(api)["id"]
   assert api.delete(f"/projects/{pid}").json()["status"] == "archived"
-  assert (await db_execute("SELECT count(*)::int AS n FROM orphee_projects WHERE id = %s", (pid,)))[0]["n"] == 1   # toujours en base
+  assert (await db_execute("SELECT count(*)::int AS n FROM orphee_projects WHERE id = %s", (pid,)))[0]["n"] == 1
   assert api.get("/projects").json()["total"] == 0 and api.get("/projects?status=archived").json()["total"] == 1
   assert api.get(f"/projects/{pid}").status_code == 200                                              # lisible
   blocked = api.patch(f"/projects/{pid}", json={"title": "x"})
@@ -215,7 +215,7 @@ async def test_the_project_limit_per_user_is_enforced(api, monkeypatch):
   assert refused.status_code == 409 and refused.json()["detail"]["code"] == "PROJECT_LIMIT_REACHED"
   api.delete(f"/projects/{first['id']}")                                                              # archiving frees a slot
   assert api.post("/projects", json={"type": "montage"}).status_code == 201
-  assert api.post(f"/projects/{first['id']}/restore").status_code == 409                              # mais pas plus
+  assert api.post(f"/projects/{first['id']}/restore").status_code == 409
 
 
 # ── Sources and invalidation rules ───────────────────────────────────────────
@@ -273,7 +273,7 @@ async def test_changing_the_analysis_range_marks_the_analysis_to_redo_and_keeps_
   assert same["changed"] is False and same["analysis"] == {"source_id": analysis, "stale": False}
   moved = api.patch(f"/projects/{pid}/sources/{sid}?confirm=true", json={"analysis_range": {"start": 100, "end": 400}}).json()
   assert moved["analysis"] == {"source_id": analysis, "stale": True}                                   # to redo
-  assert (await db_execute("SELECT status FROM orphee_clipper_sources WHERE id = %s", (analysis,)))[0]["status"] == "analyzed"   # l'ancienne reste
+  assert (await db_execute("SELECT status FROM orphee_clipper_sources WHERE id = %s", (analysis,)))[0]["status"] == "analyzed"
   whole = api.patch(f"/projects/{pid}/sources/{sid}?confirm=true", json={"analysis_range": None}).json()
   assert whole["analysis_range"] is None and whole["analysis"]["stale"] is True
   assert api.patch(f"/projects/{pid}/sources/{sid}", json={"analysis_range": {"start": 0, "end": 9999}}).status_code == 422   # > duration (600)
@@ -316,7 +316,7 @@ async def test_modifying_the_project_never_cancels_a_task_already_launched(api, 
   async def cancel(task_id):
     cancelled.append(task_id)
     return True
-  monkeypatch.setattr(task_queue, "cancel_task", cancel)
+  monkeypatch.setattr(task_cancel, "cancel", cancel)
   project = _create(api)
   pid, sid = project["id"], project["sources"][0]["id"]
   running = await _clipper_source(db_user["id"], pid, status="analyzing")
@@ -371,7 +371,7 @@ async def test_an_ai_moment_keeps_its_proposed_bounds_untouched_while_the_select
 async def test_a_moment_must_belong_to_an_analysis_of_this_source_in_this_project(api, db_user):
   project = _create(api)
   pid, sid = project["id"], project["sources"][0]["id"]
-  elsewhere = await _clipper_source(db_user["id"], None)                                              # analyse hors projet
+  elsewhere = await _clipper_source(db_user["id"], None)                                              # analysis outside a project
   other_url = await _clipper_source(db_user["id"], pid, OTHER_URL)                                    # another video
   for source in (elsewhere, other_url):
     response = api.post(f"/projects/{pid}/selections", json={"source_id": sid, "kind": "moment", "moment_id": await _moment(source)})

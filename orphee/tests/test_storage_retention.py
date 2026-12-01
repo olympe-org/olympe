@@ -1,6 +1,3 @@
-"""Rétention (app/storage/retention.py) : ce qui est supprimable, ce qui ne
-l'est jamais, et le marquage en base. Base simulée (fetch_one/fetch_all) :
-la sémantique SQL réelle est vérifiée dans test_storage_retention_db.py."""
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -8,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.storage import fsops, paths, retention
+from patching import patch_package
 
 pytestmark = pytest.mark.asyncio
 
@@ -28,7 +26,7 @@ def _age(path, hours):
 
 @pytest.fixture
 def db(monkeypatch):
-  """Remplace fetch_one/fetch_all : enregistre les écritures, sert `tasks`/`known`."""
+  """Replaces fetch_one and fetch_all: records writes and serves `tasks` and `known`."""
   state = {"writes": [], "tasks": [], "known": {}}
 
   async def fetch_one(query, params=()):
@@ -43,8 +41,8 @@ def db(monkeypatch):
         return [{"id": i} for i in ids if i in params[0]]
     return []
 
-  monkeypatch.setattr(retention, "fetch_one", fetch_one)
-  monkeypatch.setattr(retention, "fetch_all", fetch_all)
+  patch_package(monkeypatch, retention, "fetch_one", fetch_one)
+  patch_package(monkeypatch, retention, "fetch_all", fetch_all)
   return state
 
 
@@ -82,7 +80,7 @@ async def test_a_failed_deletion_never_marks_the_row_and_is_reported(db, monkeyp
     raise OSError("read-only")
   monkeypatch.setattr(fsops, "delete_path", refuse)
   result = await retention.purge_source_files([{"id": "s1"}], retention.REASON_EXPIRED)
-  assert db["writes"] == []                      # purged_at jamais posé : le prochain passage retentera
+  assert db["writes"] == []
   assert result.items == [] and "read-only" in result.failures[0]
 
 
@@ -96,8 +94,6 @@ def test_source_files_state():
   assert retention.source_files_state({"purged_at": "x", "restore_requested_at": None}) == "expired"
   assert retention.source_files_state({"purged_at": "x", "restore_requested_at": "y"}) == "preparing"
 
-
-# ── Rendus : le fichier vidéo part, la miniature reste ──────────────────────
 
 async def test_expiring_a_render_removes_final_mp4_only_and_marks_the_row(db):
   _write(paths.render_final_path("r1"), 1000)
@@ -125,10 +121,10 @@ def _task(task_id, status, ended_hours_ago=0):
 async def test_tmp_folder_of_a_running_or_queued_task_is_never_a_candidate(db):
   for task_id, status in (("t-run", "running"), ("t-lease", "leased"), ("t-queue", "queued")):
     _write(os.path.join(paths.tmp_dir(task_id), "clips", "clip_0.mp4"))
-    _age(paths.tmp_dir(task_id), 500)  # même très vieux
+    _age(paths.tmp_dir(task_id), 500)
     db["tasks"].append(_task(task_id, status, 500))
   assert await retention.find_tmp_candidates(48, 24) == []
-  assert await retention.find_tmp_candidates(48, 24, force_all_inactive=True) == []  # même en purge admin
+  assert await retention.find_tmp_candidates(48, 24, force_all_inactive=True) == []
 
 
 async def test_failed_task_intermediates_are_kept_48_hours_for_the_resume(db):
@@ -154,7 +150,7 @@ async def test_succeeded_task_intermediates_are_useless(db):
 
 async def test_orphan_tmp_folder_waits_24_hours(db):
   _write(os.path.join(paths.tmp_dir("ghost"), "f"))
-  assert await retention.find_tmp_candidates(48, 24) == []           # tout récent
+  assert await retention.find_tmp_candidates(48, 24) == []
   _age(paths.tmp_dir("ghost"), 25)
   assert [os.path.basename(p) for p, _ in await retention.find_tmp_candidates(48, 24)] == ["ghost"]
 
@@ -168,14 +164,12 @@ async def test_purge_tmp_deletes_and_dry_run_does_not(db):
   assert not os.path.exists(paths.tmp_dir("t-ok")) and real.freed_bytes == 30
 
 
-# ── Orphelins : fichiers sans ligne en base ─────────────────────────────────
-
 async def test_source_folder_without_a_row_is_an_orphan_after_24_hours(db):
   db["known"]["orphee_clipper_sources"] = ["known-source"]
   _write(paths.proxy_path("known-source"))
   _write(paths.proxy_path("ghost-source"))
   _age(paths.source_dir("known-source"), 500)
-  assert await retention.find_orphans(24) == []                       # le fantôme est trop récent
+  assert await retention.find_orphans(24) == []
   _age(paths.source_dir("ghost-source"), 25)
   orphans = await retention.find_orphans(24)
   assert [(kind, os.path.basename(path)) for kind, path, _ in orphans] == [("source", "ghost-source")]
@@ -197,7 +191,6 @@ async def test_force_ignores_the_grace_period_for_admin_purges(db):
 
 
 async def test_the_cleaner_never_looks_outside_its_three_roots(db, storage_base):
-  """cookies.txt, tokens/, users.json... à la racine de /storage : jamais touchés."""
   for name in ("cookies.txt", "users.json", "tokens/yt.json", "jobs/u1/j1/final.mp4"):
     _write(str(storage_base / name))
     _age(str(storage_base / name), 9999)
@@ -205,13 +198,11 @@ async def test_the_cleaner_never_looks_outside_its_three_roots(db, storage_base)
 
 
 async def test_a_source_marked_deleted_but_still_holding_files_is_healed(db, monkeypatch):
-  """Suppression interrompue ou fichiers déplacés après coup : la ligne dit
-  « supprimé », le disque dit le contraire — le passage suivant tranche."""
   _write(paths.proxy_path("s-purged"), 100)
   _write(os.path.join(paths.thumbnails_dir("s-purged"), "c.jpg"), 5)
-  _write(os.path.join(paths.source_dir("s-clean"), "thumbnails", "c.jpg"), 5)         # miniatures seules : rien à faire
+  _write(os.path.join(paths.source_dir("s-clean"), "thumbnails", "c.jpg"), 5)
   async def fetch_all(query, params=()):
     assert "purged_at IS NOT NULL" in query
     return [{"id": n} for n in params[0]]
-  monkeypatch.setattr(retention, "fetch_all", fetch_all)
+  patch_package(monkeypatch, retention, "fetch_all", fetch_all)
   assert [r["id"] for r in await retention.find_purged_with_files()] == ["s-purged"]

@@ -12,6 +12,7 @@ from app.config import DATABASE_URL
 from app.services import email
 from app.storage import quota
 from app.storage.settings import GB, MB, load_policy
+from patching import patch_package
 
 pytestmark = pytest.mark.asyncio
 
@@ -72,15 +73,13 @@ async def _state(render_id):
 @pytest.fixture
 def mails(monkeypatch):
   sent = []
-  monkeypatch.setattr(email, "send_render_eviction_notice", lambda uid, n: sent.append((uid, n)) or _async(None)())
+  patch_package(monkeypatch, email, "send_render_eviction_notice", lambda uid, n: sent.append((uid, n)) or _async(None)())
   return sent
 
 
 def _with_quota(user, mb):
   return {**user, "storage_quota_bytes": mb * MB}
 
-
-# ── Éviction ─────────────────────────────────────────────────────────────────
 
 async def test_default_quota_is_2_gb(user):
   assert quota.effective_quota_bytes(user, await load_policy()) == 2 * GB
@@ -147,7 +146,7 @@ async def test_a_failing_mail_never_cancels_the_eviction(user, monkeypatch):
   await _render(user["id"], 100, 300)
   async def boom(*a):
     raise RuntimeError("resend down")
-  monkeypatch.setattr(email, "send_render_eviction_notice", boom)
+  patch_package(monkeypatch, email, "send_render_eviction_notice", boom)
   result = await quota.evict_for_user(_with_quota(user, 200), [])
   assert result.evicted == [oldest] and not result.mail_sent
 

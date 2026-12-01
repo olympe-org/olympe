@@ -1,12 +1,11 @@
-"""Préparation des sources d'un rendu : un fichier par clip, découpé à
-[start, end], cadence fixe, audio normalisé — et les variables du clip.
+"""Prepares a render's sources: one file per clip, cut to [start, end], fixed frame rate, normalised
+audio, plus the clip's variables.
 
-- source `moment` : télécharge seulement le segment utile (plus une marge)
-  en 1080p via le chemin proxy existant — aucun brut n'est conservé par
-  l'analyse, le proxy 720p local ne sert jamais au rendu final ;
-- source `url` : chemin d'extraction existant (yt-dlp par plage) ;
-- les extraits proches d'une même vidéo partagent un seul téléchargement ;
-- un clip déjà préparé et valide (reprise) n'est jamais refait."""
+- `moment` source: downloads only the needed segment (plus a margin) in 1080p through the proxy.
+  The analysis keeps no original, and the 720p proxy is never used for the final render.
+- `url` source: extraction by range with yt-dlp.
+- Nearby extracts of one video share one download.
+- A clip already prepared and valid (resume) is not redone."""
 import math
 import os
 from dataclasses import dataclass
@@ -61,9 +60,8 @@ def _source_url(moment: Optional[dict], scene: Scene, index: int) -> str:
 
 async def _download_segment(process_key: str, url: str, start: float, end: float, out_dir: str,
                             audio_language: Optional[str], from_clipper: bool, lease) -> tuple[str, bool]:
-  """from_clipper : jamais de repli sur la vidéo entière (une VOD de
-  plusieurs heures) si la plage échoue — le montage classique, lui, garde
-  le repli historique."""
+  """from_clipper: never fall back to the whole video (a VOD can last hours) when the range fails.
+  The classic montage keeps that fallback."""
   platform = detect_platform(url)
   apply_proxy = platform in YTDLP_PROXY_PLATFORMS
   if apply_proxy and lease is not None and not await task_queue.circuit_breaker_may_proceed(task_queue.RESOURCE_PI_DOWNLOAD, lease):
@@ -77,7 +75,7 @@ async def _download_segment(process_key: str, url: str, start: float, end: float
       apply_proxy=apply_proxy, audio_language=audio_language, prefer_h264=True,
       max_height=MONTAGE_SOURCE_MAX_HEIGHT, allow_full_fallback=not from_clipper, label="montage",
     )
-  except RuntimeError as e:  # RangeDownloadError comprise
+  except RuntimeError as e:  # RangeDownloadError included
     await record_pi_download_outcome(apply_proxy, ok=False, error_message=str(e))
     raise map_download_error(str(e))
   await record_pi_download_outcome(apply_proxy, ok=True)
@@ -123,7 +121,7 @@ async def _prepared(scene: Scene, index: int, moment: Optional[dict], work_dir: 
   media = await clip_media(clip_path(work_dir, index))
   if moment is not None:
     url = moment.get("source_webpage_url") or moment.get("url")
-    title = (await moment_texts_in(moment, language, edited=False))["title"]   # {{title}} : jamais le titre de publication modifié
+    title = (await moment_texts_in(moment, language, edited=False))["title"]   # {{title}}: never the edited publication title
     channel, platform, audio = moment.get("channel_name") or "", moment.get("platform"), moment.get("audio_language_used")
   else:
     url = scene.timeline[index].source.url
@@ -139,4 +137,4 @@ async def _url_info(url: str) -> dict:
   try:
     return await yt_dlp.get_video_info(url)
   except RuntimeError:
-    return {}  # titre/chaîne indisponibles : variables vides, le rendu continue
+    return {}  # title or channel unavailable: the variables stay empty and the render goes on

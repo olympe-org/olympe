@@ -1,9 +1,3 @@
-"""Annulation RÉELLE d'une tâche de la file (brief, suite tâche 6,
-2026-11-18) : DELETE /jobs/{id} (et l'équivalent clipper) posent
-cancel_requested ; le worker le détecte via son heartbeat, arrête la
-tâche, tue les sous-processus enregistrés, appelle le nettoyage
-spécifique au type de tâche (TASK_CANCEL_HOOKS), et passe la tâche en
-'cancelled' — jamais reprise."""
 import asyncio
 import uuid
 
@@ -48,16 +42,11 @@ async def user_id(real_db):
 
 @pytest.fixture(autouse=True)
 def fast_heartbeat(monkeypatch):
-  # Rapide pour que le test reste court — même mécanisme quelle que soit sa
-  # cadence réelle en prod (WORKER_HEARTBEAT_SECONDS, défaut 10s).
   monkeypatch.setattr(worker, "WORKER_HEARTBEAT_SECONDS", 0.1)
 
 
 @pytest.fixture
 def fake_cancellable_handler(monkeypatch):
-  """Un handler qui tourne "longtemps" et enregistre s'il a bien reçu
-  CancelledError (comme le ferait un vrai pipeline, voir
-  _run_download_pipeline/run_analysis)."""
   call_log = {"started": False, "cancelled_error_seen": False}
 
   async def handler(task, lease):
@@ -91,7 +80,7 @@ async def test_cancel_requested_detected_via_heartbeat_stops_the_task(
   assert str(claimed["id"]) == task_id
 
   execute = asyncio.create_task(worker._execute_task(claimed))
-  await asyncio.sleep(0.05)  # laisse le handler démarrer avant d'annuler
+  await asyncio.sleep(0.05)
   ok = await task_queue.cancel_task(task_id)
   assert ok is True
 
@@ -119,7 +108,7 @@ async def test_cancelled_task_is_never_reclaimed(user_id, fake_cancellable_handl
   reclaimed = await task_queue.claim_next_task(
     "test-cancel-reclaim", "worker-b", lease_seconds=60, max_concurrent_per_user=5,
   )
-  assert reclaimed is None  # status='cancelled', plus jamais 'queued'
+  assert reclaimed is None
 
 
 async def test_cancel_kills_the_registered_subprocess(user_id, fake_cancel_hook, monkeypatch):
@@ -155,9 +144,6 @@ async def test_cancel_kills_the_registered_subprocess(user_id, fake_cancel_hook,
 async def test_a_task_cancelled_while_still_queued_is_never_started(
   user_id, fake_cancellable_handler, fake_cancel_hook,
 ):
-  """Annulée AVANT qu'un worker ne l'ait jamais prise (brief, suite tâche
-  6, 2026-11-18) — doit être annulée directement à la prise, sans jamais
-  lancer le handler."""
   task_id = await task_queue.enqueue_task(FAKE_TASK_TYPE, "test-cancel-queued", user_id, {})
 
   ok = await task_queue.cancel_task(task_id)
@@ -190,10 +176,10 @@ async def test_cancel_hook_failure_does_not_crash_the_worker(user_id, fake_cance
   await asyncio.sleep(0.05)
   await task_queue.cancel_task(task_id)
 
-  await asyncio.wait_for(execute, timeout=5.0)  # ne doit jamais lever malgré l'échec du hook
+  await asyncio.wait_for(execute, timeout=5.0)
 
   row = await task_queue.get_task(task_id)
-  assert row["status"] == "cancelled"  # le statut est quand même posé, le hook n'a fait qu'échouer après
+  assert row["status"] == "cancelled"
 
 
 async def test_no_cancel_hook_for_a_task_type_is_not_an_error(user_id, monkeypatch):

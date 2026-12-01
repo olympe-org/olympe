@@ -1,7 +1,5 @@
-"""Textes effectifs d'un contenu clipper : si verify a corrigé le contenu
-(verify_status = verified_corrected), ce sont les textes corrigés qui font
-foi — tous à la fois, display_* comme publish_* (les textes bruts de Gemini
-restent en base pour l'admin)."""
+"""Effective texts of a content: when verify corrected it, the corrected texts win, display_* and
+publish_* alike. Gemini's raw texts stay in the database."""
 
 CORRECTED_STATUS = "verified_corrected"
 

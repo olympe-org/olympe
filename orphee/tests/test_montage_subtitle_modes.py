@@ -1,7 +1,3 @@
-"""Modes et styles de sous-titres (ASS) : génération par mode et par mise en
-avant, mesure des mots pour la pastille (comparée à un vrai rendu libass),
-validation, et rendus réels courts (portrait et paysage) sur une vidéo générée
-localement. Aucun appel payant."""
 import asyncio
 import re
 import subprocess
@@ -26,7 +22,7 @@ from montage_fixtures import LANDSCAPE, PORTRAIT, clip, scene, subtitle_track
 
 LIMITS = SceneLimits()
 WORDS = (TimedWord("Alpha", 1.0, 1.4), TimedWord("Beta", 1.5, 1.9), TimedWord("Gamma", 2.0, 2.4))
-CENTER = (540, 1459)  # centre de la zone de subtitle_track() sur un canevas 1080x1920
+CENTER = (540, 1459)
 
 
 def _parsed(track=None, canvas=PORTRAIT):
@@ -53,14 +49,12 @@ def _plain(text):
   return re.sub(r"\{[^}]*\}", "", text)
 
 
-# ── Génération ASS par mode ─────────────────────────────────────────────────
-
 def test_karaoke_fill_is_the_historical_behaviour():
   ass, rows = _events({"mode": "karaoke_fill", "animated": False})
   [row] = rows
   assert row["style"] == "Karaoke" and row["layer"] == 2
   assert row["text"] == "{\\an5\\pos(540,1459)}{\\k50}Alpha {\\k50}Beta {\\k70}Gamma"
-  assert "Style: Karaoke,Montserrat,77,&H0000D7FF,&H00FFFFFF" in ass  # coloré = highlight_color, avant = style.color
+  assert "Style: Karaoke,Montserrat,77,&H0000D7FF,&H00FFFFFF" in ass
 
 
 def test_plain_is_one_simple_phrase():
@@ -73,38 +67,35 @@ def test_word_reveal_shows_one_word_at_a_time_by_default():
   _, rows = _events({"mode": "word_reveal"})
   texts = _texts(rows)
   assert [_plain(r["text"]) for r in texts] == ["Alpha", "Beta", "Gamma"]
-  # chacun remplace le précédent : débute quand le mot est prononcé, finit au début du suivant
   assert [(r["start"], r["end"]) for r in texts] == [("0:00:01.00", "0:00:01.50"), ("0:00:01.50", "0:00:02.00"),
                                                       ("0:00:02.00", "0:00:02.70")]
-  assert all("\\pos(540,1459)" in r["text"] for r in texts)  # un seul mot : centré
+  assert all("\\pos(540,1459)" in r["text"] for r in texts)
 
 
 def test_word_reveal_groups_words_which_appear_one_after_the_other_without_moving():
   _, rows = _events({"mode": "word_reveal", "words_per_group": 2})
   alpha, beta, gamma = _texts(rows)
   assert [_plain(r["text"]) for r in (alpha, beta, gamma)] == ["Alpha", "Beta", "Gamma"]
-  # Beta apparaît à son tour (1.5 s) mais les deux restent jusqu'à ce que le groupe suivant commence (2.0 s)
   assert (alpha["start"], alpha["end"]) == ("0:00:01.00", "0:00:02.00")
   assert (beta["start"], beta["end"]) == ("0:00:01.50", "0:00:02.00")
   assert gamma["start"] == "0:00:02.00"
   x = lambda r: int(re.search(r"pos\((\d+),", r["text"]).group(1))
-  assert x(alpha) < CENTER[0] < x(beta)                                # groupe centré, Alpha à gauche de Beta
+  assert x(alpha) < CENTER[0] < x(beta)
   _, boxes = metrics.line_layout("montserrat", 77, ["Alpha", "Beta"])
   assert x(alpha) == round(CENTER[0] + boxes[0].left + boxes[0].width / 2)
   assert x(beta) == round(CENTER[0] + boxes[1].left + boxes[1].width / 2)
 
 
 def test_active_word_color_shows_the_whole_line_and_one_highlighted_word():
-  # statique et sans grossissement : couleur inline sur le mot courant, aucune couche en plus
   _, rows = _events({"mode": "active_word", "animated": False, "active_scale": 1.0})
   texts = _texts(rows)
   assert [(r["start"], r["end"]) for r in texts] == [("0:00:01.00", "0:00:01.50"), ("0:00:01.50", "0:00:02.00"),
                                                       ("0:00:02.00", "0:00:02.70")]
   for index, row in enumerate(texts):
-    assert _plain(row["text"]) == "Alpha Beta Gamma"                       # la ligne entière à chaque instant
+    assert _plain(row["text"]) == "Alpha Beta Gamma"
     colored = re.findall(r"\{\\1c&H00D7FF&\}(\w+)\{", row["text"])
-    assert colored == [("Alpha", "Beta", "Gamma")[index]]                  # un seul mot en jaune (0xFFD700 -> BGR)
-  assert all(r["layer"] == 2 for r in rows)                                 # ni pastille ni couche du mot actif
+    assert colored == [("Alpha", "Beta", "Gamma")[index]]
+  assert all(r["layer"] == 2 for r in rows)
 
 
 def test_active_word_box_draws_a_pill_behind_the_current_word_only():
@@ -112,13 +103,13 @@ def test_active_word_box_draws_a_pill_behind_the_current_word_only():
                      "highlight_style": {"type": "box", "box_color": "0xFF3B30", "box_opacity": 0.8}})
   pills = [r for r in rows if r["layer"] == 1]
   texts = _texts(rows)
-  assert [(r["start"], r["end"]) for r in pills] == [(r["start"], r["end"]) for r in texts]  # même découpage que le texte
-  assert all("\\1c&H303BFF&" in r["text"] for r in pills)                    # FF3B30 en BGR
-  assert all("\\1a&H33&" in r["text"] for r in pills)                       # 0.8 d'opacité -> alpha ASS 0x33
-  assert all("\\p1" in r["text"] and " b " in r["text"] for r in pills)    # dessin vectoriel arrondi
-  assert all("\\1c" not in t["text"] for t in texts)                        # le texte garde sa couleur
+  assert [(r["start"], r["end"]) for r in pills] == [(r["start"], r["end"]) for r in texts]
+  assert all("\\1c&H303BFF&" in r["text"] for r in pills)                    # FF3B30 as BGR
+  assert all("\\1a&H33&" in r["text"] for r in pills)
+  assert all("\\p1" in r["text"] and " b " in r["text"] for r in pills)    # rounded vector drawing
+  assert all("\\1c" not in t["text"] for t in texts)
   x = [int(re.search(r"pos\((\d+),", p["text"]).group(1)) for p in pills]
-  assert x[0] < x[1] < x[2]                                                 # la pastille suit le mot dans la ligne
+  assert x[0] < x[1] < x[2]
 
 
 def test_uppercase_applies_to_every_mode():
@@ -143,8 +134,8 @@ def test_line_box_is_a_background_layer_behind_the_whole_line():
   assert (box["start"], box["end"]) == (text["start"], text["end"])
   assert "\\1a&H80&" in box["text"] and "\\p1" in box["text"]
   total, _ = metrics.line_layout("montserrat", 77, ["Alpha", "Beta", "Gamma"])
-  width = max(int(n) for n in re.findall(r" l (\d+) ", box["text"]))     # largeur du dessin
-  assert width > total                                                       # la pastille déborde du texte (marge)
+  width = max(int(n) for n in re.findall(r" l (\d+) ", box["text"]))
+  assert width > total
 
 
 def test_line_box_works_in_every_mode():
@@ -158,15 +149,15 @@ POP = "\\fscx85\\fscy85\\t(0,120,\\fscx100\\fscy100)"
 
 def test_every_mode_has_its_own_built_in_animation():
   _, rows = _events({"mode": "karaoke_fill"})
-  assert "\\fad(100,0)" in rows[0]["text"]                                  # fondu rapide de la ligne
+  assert "\\fad(100,0)" in rows[0]["text"]
   _, rows = _events({"mode": "plain"})
-  assert "\\fad(150,0)" in rows[0]["text"]                                  # fondu simple
+  assert "\\fad(150,0)" in rows[0]["text"]                                  # simple fade
   _, rows = _events({"mode": "word_reveal"})
-  assert all(POP in r["text"] for r in _texts(rows)) and not any("\\fad" in r["text"] for r in rows)  # pop de chaque mot
+  assert all(POP in r["text"] for r in _texts(rows)) and not any("\\fad" in r["text"] for r in rows)
   _, rows = _events({"mode": "active_word"})
   base = [r for r in rows if r["layer"] == 2]
-  assert "\\fad(120,0)" in base[0]["text"] and all("\\fad" not in r["text"] for r in base[1:])  # fondu de la ligne, une fois
-  assert all("\\fsc" not in r["text"] for r in base)                         # la ligne ne grossit JAMAIS
+  assert "\\fad(120,0)" in base[0]["text"] and all("\\fad" not in r["text"] for r in base[1:])
+  assert all("\\fsc" not in r["text"] for r in base)
   overlays = [r for r in rows if r["layer"] == 3]
   assert len(overlays) == 3 and all("\\fscx85" not in r["text"] or "\\t(0,120" in r["text"] for r in overlays)
 
@@ -191,8 +182,6 @@ def test_animated_active_scale_pops_from_85_percent_of_the_final_size():
 
 
 def test_active_word_never_moves_the_line_whatever_the_scale():
-  """Positions calculées UNE fois : tous les textes de base ont la même ancre et
-  le même contenu ; le mot actif est seulement rendu transparent dessous."""
   _, rows = _events({"mode": "active_word", "active_scale": 1.25})
   base = [r for r in rows if r["layer"] == 2]
   anchors = {re.search(r"\\pos\(\d+,\d+\)", r["text"]).group(0) for r in base}
@@ -206,7 +195,7 @@ def test_active_word_never_moves_the_line_whatever_the_scale():
 def test_overlay_word_and_pill_share_the_measured_center():
   _, rows = _events({"mode": "active_word", "active_scale": 1.1, "highlight_style": {"type": "box"}})
   names = ["Alpha", "Beta", "Gamma"]
-  _, boxes = metrics.line_layout("montserrat", 77, names, metrics.reserved_gap("montserrat", 77, names, 1.1))  # place réservée au mot grossi
+  _, boxes = metrics.line_layout("montserrat", 77, names, metrics.reserved_gap("montserrat", 77, names, 1.1))
   for index in range(3):
     overlay = [r for r in rows if r["layer"] == 3][index]
     pill = [r for r in rows if r["layer"] == 1][index]
@@ -214,7 +203,7 @@ def test_overlay_word_and_pill_share_the_measured_center():
     x_pill = int(re.search(r"pos\((\d+),", pill["text"]).group(1))
     assert x_overlay == x_pill == round(CENTER[0] + boxes[index].left + boxes[index].width / 2)
     assert (overlay["start"], overlay["end"]) == (pill["start"], pill["end"])
-    assert "\\fscx85\\fscy85\\t(0,120,\\fscx100\\fscy100)" in pill["text"]   # la pastille pop depuis son centre
+    assert "\\fscx85\\fscy85\\t(0,120,\\fscx100\\fscy100)" in pill["text"]
 
 
 def test_pill_grows_with_the_enlarged_word():
@@ -252,8 +241,6 @@ def test_landscape_canvas_uses_its_own_pixel_zone():
   assert "\\pos(960,540)" in rows[0]["text"]
 
 
-# ── Pistes traduites : tous les modes sur les mots aux temps approximés ──────
-
 @pytest.mark.parametrize("mode", ["karaoke_fill", "word_reveal", "active_word", "plain"])
 @pytest.mark.asyncio
 async def test_translated_track_uses_approximate_word_timing_in_every_mode(tmp_path, monkeypatch, mode):
@@ -276,15 +263,13 @@ async def test_translated_track_uses_approximate_word_timing_in_every_mode(tmp_p
   for word in ("Bonjour", "le", "monde."):
     assert word in shown, mode
   if mode == "word_reveal":
-    assert len(events) == 3 and events[1].split(",")[1] > events[0].split(",")[1]  # un mot après l'autre, temps approximés
+    assert len(events) == 3 and events[1].split(",")[1] > events[0].split(",")[1]
 
-
-# ── Mesure des mots ─────────────────────────────────────────────────────────
 
 def test_font_metrics_are_read_from_the_font_tables():
   m = metrics.font_metrics("montserrat")
   assert (m.units_per_em, m.win_ascent, m.win_descent) == (1000, 1109, 270)
-  # libass : Fontsize = hauteur de cellule (win) -> l'em réel est plus petit que Fontsize
+  # libass reads Fontsize as the cell height, so the real em size is smaller
   assert metrics.em_px("montserrat", 100) == pytest.approx(100 * 1000 / (1109 + 270))
 
 
@@ -292,7 +277,7 @@ def test_line_layout_is_centred_and_ordered():
   total, boxes = metrics.line_layout("montserrat", 77, ["Alpha", "Beta", "Gamma"])
   assert boxes[0].left == pytest.approx(-total / 2)
   assert boxes[-1].left + boxes[-1].width == pytest.approx(total / 2, abs=1.0)
-  assert all(a.left + a.width < b.left for a, b in zip(boxes, boxes[1:]))     # un espace sépare les mots
+  assert all(a.left + a.width < b.left for a, b in zip(boxes, boxes[1:]))
   assert metrics.text_width("montserrat", 77, "") == 0.0
 
 
@@ -319,8 +304,7 @@ def _bbox(image: Image.Image, predicate):
 @pytest.mark.parametrize("font", ["montserrat", "dejavu", "bebas"])
 @pytest.mark.parametrize("canvas", [PORTRAIT, LANDSCAPE], ids=["portrait", "landscape"])
 def test_pill_encloses_the_word_it_highlights_in_a_real_libass_render(tmp_path, font, canvas):
-  """Mesure validée contre libass : la pastille contient l'encre du mot (rendu avec
-  seulement ce mot en jaune) sans la dépasser de plus que sa marge."""
+  """The pill contains the ink of its word, checked against a render of that word alone."""
   words = (TimedWord("Hello", 1.0, 1.7), TimedWord("brave", 1.7, 2.4), TimedWord("world", 2.4, 3.0))
   style = {"font": font, "size": 0.05, "color": "0xFFFFFF", "border": 0.0}
   zone = {"x": 0.05, "y": 0.45, "w": 0.9, "h": 0.1}
@@ -337,10 +321,10 @@ def test_pill_encloses_the_word_it_highlights_in_a_real_libass_render(tmp_path, 
   box = _bbox(pill, lambda p: p[0] > 200 and p[1] < 60 and p[2] < 60)
   assert ink and box
   pad = round(0.008 * canvas["height"])
-  assert box[0] <= ink[0] and box[2] >= ink[2] and box[1] <= ink[1] and box[3] >= ink[3]      # encadre le mot
-  assert ink[0] - box[0] <= pad + 0.04 * (ink[2] - ink[0]) + 6                                   # sans excès (marge + ~4 % d'erreur)
+  assert box[0] <= ink[0] and box[2] >= ink[2] and box[1] <= ink[1] and box[3] >= ink[3]
+  assert ink[0] - box[0] <= pad + 0.04 * (ink[2] - ink[0]) + 6
   assert box[2] - ink[2] <= pad + 0.04 * (ink[2] - ink[0]) + 6
-  assert (box[3] - box[1]) <= (ink[3] - ink[1]) + 2 * pad + 0.5 * canvas["height"] * 0.05      # hauteur d'une ligne, pas plus
+  assert (box[3] - box[1]) <= (ink[3] - ink[1]) + 2 * pad + 0.5 * canvas["height"] * 0.05
 
 
 # ── Validation ──────────────────────────────────────────────────────────────
@@ -399,7 +383,7 @@ def test_pill_is_accepted_in_active_word_and_word_reveal():
   ({"highlight_style": {"box_radius": 0.5}}, "subtitles[0].highlight_style.box_radius"),
   ({"highlight_style": {"box_padding": -0.1}}, "subtitles[0].highlight_style.box_padding"),
   ({"highlight_style": {"couleur": "x"}}, "subtitles[0].highlight_style.couleur"),
-  ({"animation": "zoom"}, "subtitles[0].animation"),                    # le champ n'existe plus
+  ({"animation": "zoom"}, "subtitles[0].animation"),
   ({"animated": "oui"}, "subtitles[0].animated"),
   ({"active_scale": 0.9}, "subtitles[0].active_scale"),
   ({"active_scale": 1.3}, "subtitles[0].active_scale"),
@@ -415,7 +399,7 @@ def test_pill_is_accepted_in_active_word_and_word_reveal():
 ])
 def test_invalid_settings_are_reported_with_their_field_path(track, path):
   issues = _issues(track)
-  assert path in issues and issues[path]  # message en français non vide
+  assert path in issues and issues[path]
 
 
 def test_a_complete_valid_track_is_accepted():
@@ -433,8 +417,6 @@ def test_animated_defaults_to_true_and_active_scale_to_1_08():
   assert track.animated is True and track.active_scale == 1.08
   assert _issues({"animation": "pop"}) == {"subtitles[0].animation": "Champ inconnu."}
 
-
-# ── Rendus réels courts (ffmpeg + libass) : un par mode, portrait et paysage ─
 
 MODE_TRACKS = {
   "karaoke_fill": {"mode": "karaoke_fill"},
@@ -484,8 +466,6 @@ def test_real_render_with_each_mode(source_video, tmp_path, mode, canvas):
   assert diff > 20_000, f"{mode} : aucun sous-titre visible dans la zone"
 
 
-# ── Place réservée au mot grossi (active_scale > 1) ─────────────────────────
-
 NAMES = ["Alpha", "Beta", "Gamma"]
 
 
@@ -501,8 +481,8 @@ def test_line_layout_adds_the_gap_to_every_space_and_stays_centred():
   total, boxes = metrics.line_layout("montserrat", 77, NAMES, 10.0)
   assert total == pytest.approx(total0 + 20.0)                                   # 2 espaces × 10 px
   assert boxes[0].left == pytest.approx(-total / 2)
-  assert [b.left - boxes0[i].left for i, b in enumerate(boxes)] == pytest.approx([-10.0, 0.0, 10.0])   # écarts symétriques
-  assert [b.width for b in boxes] == [b.width for b in boxes0]                   # les mots eux-mêmes ne changent pas
+  assert [b.left - boxes0[i].left for i, b in enumerate(boxes)] == pytest.approx([-10.0, 0.0, 10.0])
+  assert [b.width for b in boxes] == [b.width for b in boxes0]
 
 
 def test_spaces_are_widened_only_in_active_word_with_a_scale():
@@ -512,7 +492,7 @@ def test_spaces_are_widened_only_in_active_word_with_a_scale():
   assert spacing({"mode": "active_word", "active_scale": 1.15})
   assert not spacing({"mode": "active_word", "active_scale": 1.0})
   for mode in ("karaoke_fill", "word_reveal", "plain"):
-    assert not spacing({"mode": mode, "active_scale": 1.25}), mode             # ces modes ne grossissent aucun mot
+    assert not spacing({"mode": mode, "active_scale": 1.25}), mode             # these modes enlarge no word
 
 
 def test_widened_line_tag_carries_the_computed_gap():
@@ -535,21 +515,21 @@ def test_overlay_line_box_and_pill_use_the_widened_layout():
   total0, _ = metrics.line_layout("montserrat", 77, NAMES)
   box = next(r for r in rows if r["layer"] == 0)
   width = max(int(n) for n in re.findall(r" l (\d+) ", box["text"]))
-  assert width >= total0 + 2 * gap                                              # le fond de ligne couvre la ligne ÉLARGIE
+  assert width >= total0 + 2 * gap
 
 
 def test_a_widened_line_never_exceeds_the_zone():
   words = tuple(TimedWord(w, 1.0 + i * 0.3, 1.25 + i * 0.3) for i, w in enumerate(["Incroyable", "vraiment", "formidable", "extraordinaire", "magnifique"]))
-  zone = {"x": 0.05, "y": 0.68, "w": 0.6, "h": 0.12}                         # 648 px : étroite
+  zone = {"x": 0.05, "y": 0.68, "w": 0.6, "h": 0.12}
   _, rows = _events({"mode": "active_word", "active_scale": 1.25, "max_words_per_line": 5, "zone": zone}, words=words)
   zone_px = round(0.6 * 1080)
   lines = {tuple(_plain(r["text"]).split()) for r in rows if r["layer"] == 2}
-  assert len(lines) >= 2                                                        # coupée en plusieurs lignes
+  assert len(lines) >= 2
   for line in lines:
     names = list(line)
     width, _ = metrics.line_layout("montserrat", 77, names, metrics.reserved_gap("montserrat", 77, names, 1.25))
-    assert width <= zone_px or len(names) == 1, line                           # jamais plus large que la zone
-  assert [w for line in sorted(lines, key=lambda l: _plain(" ".join(l))) for w in line].__len__() == 5   # aucun mot perdu
+    assert width <= zone_px or len(names) == 1, line
+  assert [w for line in sorted(lines, key=lambda l: _plain(" ".join(l))) for w in line].__len__() == 5   # no word lost
 
 
 def test_without_a_scale_the_line_splitting_is_unchanged():

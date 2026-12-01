@@ -6,6 +6,7 @@ os.environ.setdefault("DATABASE_URL", "postgres://test:test@localhost/test")
 os.environ.setdefault("JWT_SECRET", "test-secret")
 
 import pytest  # noqa: E402
+from patching import patch_package
 
 
 @pytest.fixture(autouse=True)
@@ -32,8 +33,8 @@ def touched(monkeypatch):
   async def touch_render_download(render_id):
     calls["renders"].append(str(render_id))
 
-  monkeypatch.setattr(retention, "touch_source", touch_source)
-  monkeypatch.setattr(retention, "touch_render_download", touch_render_download)
+  patch_package(monkeypatch, retention, "touch_source", touch_source)
+  patch_package(monkeypatch, retention, "touch_render_download", touch_render_download)
   return calls
 
 
@@ -52,6 +53,39 @@ def reserved(monkeypatch):
 
   monkeypatch.setattr(reservations, "reservation", reservation)
   return calls
+
+
+@pytest.fixture(autouse=True)
+def download_activation(monkeypatch):
+  """The download retention rule dates its own arrival in the database the first time the policy is
+  read. Tests start with it long in place (no transition), and nothing is written. The transition
+  has its own tests (test_download_ttl.py), which set it explicitly."""
+  from app.storage import settings
+
+  async def record(previous_ttl_days):
+    return {"since": "2000-01-01T00:00:00+00:00", "previous_ttl_days": previous_ttl_days}
+
+  real = settings.record_activation
+  monkeypatch.setattr(settings, "record_activation", record)
+  return real
+
+
+@pytest.fixture
+def no_regeneration_guard(monkeypatch):
+  """For the tests of the regeneration routes on a fake store: the guard reads the families in the
+  real database. It is tested on one in test_regeneration_family.py."""
+  from contextlib import asynccontextmanager
+  from app.videos import regeneration
+
+  @asynccontextmanager
+  async def exclusive(kind, video_id, user_id):
+    yield
+
+  async def family(kind, video_id, user_id):
+    return []
+
+  monkeypatch.setattr(regeneration, "exclusive", exclusive)
+  monkeypatch.setattr(regeneration, "family", family)
 
 
 # ── Real PostgreSQL (projects, videos, sharing) ──────────────────────────────

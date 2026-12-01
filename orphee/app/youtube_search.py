@@ -22,7 +22,7 @@ from psycopg.types.json import Jsonb
 
 from . import admin_settings, config, pg, task_queue
 from .services import yt_dlp
-from .services.clipper_errors import ClipperError, map_download_error
+from .services.clipper_errors import ClipperError, map_read_error
 from .services.pi_circuit_breaker import PI_CONNECTIVITY_ERROR_PATTERN, record_pi_download_outcome
 from .services.platform import detect_platform, normalize_url
 from .youtube_results import covers, entry_to_item, link_of, normalize_query, page_slice, published_at  # noqa: F401 (re-exported)
@@ -150,7 +150,8 @@ async def _lookup_link(url: str) -> dict:
   except RuntimeError as e:
     if through_proxy:
       await _record_outcome(False, str(e))
-    raise map_download_error(str(e))
+    print(f"[yt-dlp] lecture du lien impossible : {e}")
+    raise map_read_error(str(e))
   if through_proxy:
     await _record_outcome(True)
   if info["is_live"]:

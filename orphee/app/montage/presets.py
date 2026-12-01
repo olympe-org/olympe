@@ -1,8 +1,7 @@
-"""Presets de scène — fichiers JSON versionnés dans montage/presets/.
+"""Scene presets: versioned JSON files in montage/presets/.
 
-Un preset est une scène SANS sources : tout sauf la timeline, plus un
-gabarit de clip (`clip_template`) appliqué à chaque source ajoutée. Les
-textes utilisent des variables ({{title}}...) plutôt que du texte en dur."""
+A preset is a scene WITHOUT sources: everything but the timeline, plus a `clip_template` applied to
+each added source. Texts use variables ({{title}}...) instead of fixed text."""
 import json
 import os
 from functools import lru_cache
@@ -18,8 +17,7 @@ from .scene import (
 
 PRESETS_DIR = os.path.join(os.path.dirname(__file__), "presets")
 
-# Libellé des items générés pour une ranked_list vide (variable résolue par
-# le clip lié à l'item).
+# Label of the items generated for an empty ranked_list (resolved by the linked clip).
 AUTO_ITEM_TITLE = "{{title}}"
 
 
@@ -57,8 +55,7 @@ class ScenePreset(_Model):
 
 
 def _countdown_items(clip_count: int) -> list[RankedItem]:
-  """Items d'un « Top » : rang 1 en haut, joué en DERNIER (la timeline va
-  du rang N au rang 1, dans l'ordre de la liste)."""
+  """Items of a "Top": rank 1 on top, played LAST (the timeline goes from rank N to 1, in list order)."""
   return [
     RankedItem(rank=str(rank), title=AUTO_ITEM_TITLE, clip=clip_count - rank)
     for rank in range(1, clip_count + 1)
@@ -72,8 +69,8 @@ def _fill_component(component: Component, clip_count: int) -> Component:
 
 
 def scene_from_preset(preset: ScenePreset, sources: list[ClipSource]) -> Scene:
-  """Scène complète : le gabarit de clip appliqué à chaque source, dans
-  l'ordre donné ; les ranked_list vides reçoivent un item par clip."""
+  """Full scene: the clip template applied to each source in order; empty ranked_lists get one item per
+  clip."""
   template = preset.template
   clip_fields = template.clip_template.model_dump()
   timeline = [Clip.model_validate({**clip_fields, "source": source.model_dump()}) for source in sources]
@@ -101,8 +98,8 @@ def get_preset(preset_id: str) -> Optional[ScenePreset]:
 
 
 def template_from_scene(scene: Scene) -> SceneTemplate:
-  """Preset personnel : la scène SANS ses sources — gabarit de clip = le 1er
-  clip (sans source), ranked_list vidées (leurs items citent des clips)."""
+  """Personal preset: the scene WITHOUT its sources. The clip template is the first clip, and
+  ranked_lists are emptied since their items refer to clips."""
   clip_template = ClipTemplate.model_validate(scene.timeline[0].model_dump(exclude=_PER_CLIP_FIELDS))
   components = [
     c.model_copy(update={"items": []}) if isinstance(c, RankedList) else c for c in scene.components

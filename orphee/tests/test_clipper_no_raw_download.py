@@ -1,6 +1,3 @@
-"""L'analyse ne télécharge plus le brut 1080p : seulement les variantes natives
-360p et 720p. Un téléchargement 1080p TRANSITOIRE ne sert que de repli quand
-une variante native n'existe pas (ex. vidéo verticale), et il est supprimé."""
 import os
 
 import pytest
@@ -8,6 +5,8 @@ import pytest
 from app import clipper_store
 from app.services import clipper_pipeline as pipeline
 from app.storage import paths
+from patching import patch_package
+from patching import patch_package
 
 pytestmark = pytest.mark.asyncio
 
@@ -28,17 +27,17 @@ def fakes(monkeypatch):
   async def should_whole(*a, **kw):
     return False, None
 
-  monkeypatch.setattr(clipper_store, "update_source", update_source)
-  monkeypatch.setattr(clipper_store, "step_start", step_start)
-  monkeypatch.setattr(clipper_store, "step_done", step_done)
-  monkeypatch.setattr(pipeline, "_should_download_whole_video", should_whole)
+  patch_package(monkeypatch, clipper_store, "update_source", update_source)
+  patch_package(monkeypatch, clipper_store, "step_start", step_start)
+  patch_package(monkeypatch, clipper_store, "step_done", step_done)
+  patch_package(monkeypatch, pipeline, "_should_download_whole_video", should_whole)
 
   async def raw_download(source_id, url, work_dir, *a, **kw):
     calls["raw"].append(work_dir)
     path = os.path.join(work_dir, "fallback.mp4")
     open(path, "wb").write(b"video")
     return path
-  monkeypatch.setattr(pipeline, "_download_raw_with_retries", raw_download)
+  patch_package(monkeypatch, pipeline, "_download_raw_with_retries", raw_download)
   return calls
 
 
@@ -51,7 +50,7 @@ def _variants(monkeypatch, calls, unavailable=()):
     path = os.path.join(work_dir, f"{max_height}.mp4")
     open(path, "wb").write(b"video")
     return path
-  monkeypatch.setattr(pipeline, "_download_one_variant", one_variant)
+  patch_package(monkeypatch, pipeline, "_download_one_variant", one_variant)
 
 
 async def test_normal_case_downloads_only_native_360p_and_720p(fakes, monkeypatch, tmp_path):
@@ -59,9 +58,9 @@ async def test_normal_case_downloads_only_native_360p_and_720p(fakes, monkeypatc
   task, low, proxy = await pipeline._start_youtube_variant_downloads(
     "s1", str(tmp_path), "https://youtu.be/x", 0.0, 60.0, str(tmp_path / "source.mp4"), None,
   )
-  assert task is None                          # aucun téléchargement de repli
+  assert task is None
   assert sorted(fakes["variants"]) == [360, 720]
-  assert fakes["raw"] == []                    # jamais de 1080p
+  assert fakes["raw"] == []
   assert low.endswith("360.mp4") and proxy.endswith("720.mp4")
   assert ("done", "download") in fakes["steps"]
 
@@ -75,7 +74,7 @@ async def test_missing_native_720p_starts_a_transient_fallback(fakes, monkeypatc
   assert proxy is None and low is not None
   assert task is not None
   await task
-  assert source.is_file()                      # le fichier de repli est placé dans le dossier temporaire
+  assert source.is_file()
   assert len(fakes["raw"]) == 1
 
 

@@ -6,7 +6,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from app import admin_settings, clipper_store, task_queue
+from app import admin_settings, clipper_store, task_queue, task_cancel
 from app.auth import require_auth
 from app.main import app
 from app.montage.limits import SceneLimits
@@ -14,6 +14,7 @@ from app.services import budget
 
 import montage_store_fake
 from montage_fixtures import clip, scene, slot, subtitle_track
+from patching import patch_package
 
 USER = {"id": "u1", "is_admin": False, "username": "u"}
 OTHER = {"id": "u2", "is_admin": False, "username": "o"}
@@ -34,7 +35,7 @@ def _assert_no_cost(payload) -> None:
 
 
 @pytest.fixture
-def env(monkeypatch):
+def env(monkeypatch, no_regeneration_guard):
   store = montage_store_fake.install(monkeypatch)
   state = {"user": USER, "kill_switch": False, "enqueued": [], "cancelled": [], "task": None}
 
@@ -51,10 +52,10 @@ def env(monkeypatch):
 
   monkeypatch.setattr(admin_settings, "get_effective", get_effective)
   monkeypatch.setattr("app.routers.montage_renders.load_limits", _async(SceneLimits()))
-  monkeypatch.setattr(task_queue, "enqueue_task", enqueue)
-  monkeypatch.setattr(task_queue, "cancel_task", lambda tid: state["cancelled"].append(tid) or _async(True)())
-  monkeypatch.setattr(task_queue, "get_latest_task_for_entity", lambda *a: _async(state["task"])())
-  monkeypatch.setattr(clipper_store, "db_get_moment_for_montage", moment)
+  patch_package(monkeypatch, task_queue, "enqueue_task", enqueue)
+  monkeypatch.setattr(task_cancel, "cancel", lambda tid: state["cancelled"].append(tid) or _async(True)())
+  patch_package(monkeypatch, task_queue, "get_latest_task_for_entity", lambda *a: _async(state["task"])())
+  patch_package(monkeypatch, clipper_store, "db_get_moment_for_montage", moment)
   monkeypatch.setattr(budget, "assert_ai_spend_allowed", _async(None))
   app.dependency_overrides[require_auth] = lambda: state["user"]
   yield store, state, TestClient(app)
@@ -82,7 +83,7 @@ def test_create_render_enqueues_one_task_and_versions_the_scene(env):
 
 def test_render_launch_does_not_touch_credits(env, monkeypatch):
   _, _, client = env
-  monkeypatch.setattr(clipper_store, "db_record_launch", lambda *a: pytest.fail("crédit consommé"))
+  patch_package(monkeypatch, clipper_store, "db_record_launch", lambda *a: pytest.fail("crédit consommé"))
   assert client.post("/montage/renders", json={"scene": _moment_scene()}).status_code == 201
 
 
@@ -169,12 +170,13 @@ def test_get_render_visibility(env):
   user_view = client.get(f"/montage/renders/{render_id}").json()
   assert "task" not in user_view and "user_id" not in user_view
   _assert_no_cost(user_view)
-  state["user"] = ADMIN
-  admin_view = client.get(f"/montage/renders/{render_id}").json()
-  assert admin_view["task"]["attempt"] == 1 and admin_view["user_id"] == "u1"
-  _assert_no_cost(admin_view)
-  state["user"] = OTHER
-  assert client.get(f"/montage/renders/{render_id}").status_code == 404
+  for stranger in (ADMIN, OTHER):                       # an administrator is a stranger here
+    state["user"] = stranger
+    assert client.get(f"/montage/renders/{render_id}").status_code == 404
+  state["user"] = {**ADMIN, "id": "u1"}                 # an admin keeps the admin fields on its OWN render
+  own_view = client.get(f"/montage/renders/{render_id}").json()
+  assert own_view["task"]["attempt"] == 1 and own_view["user_id"] == "u1"
+  _assert_no_cost(own_view)
 
 
 def test_cancel_running_render(env):
@@ -304,7 +306,7 @@ def media_users(monkeypatch):
   async def load_user(token):
     try:
       return users.get(jwt.get_unverified_claims(token).get("sub"))
-    except Exception:     # jeton illisible : aucun compte (comme media_tokens.load_token_user)
+    except Exception:     # unreadable token: no account (like media_tokens.load_token_user)
       return None
   monkeypatch.setattr(media_tokens, "load_token_user", load_user)
   return users
@@ -336,7 +338,7 @@ def test_video_file_by_signed_url_supports_range_and_is_bound_to_user_and_resour
   assert anonymous.get(f"/montage/videos/{r1}/file?token=faux").status_code == 403
   thumbnail_token, _ = media_tokens.create_media_token("u1", media_tokens.KIND_RENDER_THUMBNAIL, r1, 1, 0)
   assert anonymous.get(f"/montage/videos/{r1}/file?token={thumbnail_token}").status_code == 403  # a thumbnail token does not read the video
-  assert anonymous.get(f"/montage/videos/{r1}/file").status_code == 401                          # ni jeton ni JWT
+  assert anonymous.get(f"/montage/videos/{r1}/file").status_code == 401                          # neither a media token nor a JWT
 
 
 def test_the_old_stateless_share_link_is_no_longer_accepted(env, tmp_path, media_users):

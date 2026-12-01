@@ -10,12 +10,6 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.fixture(autouse=True)
 def no_real_db_for_admin_prices(monkeypatch):
-  """Tâche 4 bis, 2026-11-18 (câblage des prix) : gemini_prices_per_million/
-  estimate_analysis_cost consultent désormais admin_settings AVANT leur
-  repli env/promo — ces tests visent le calcul PUR (coupure promo/
-  standard, arithmétique des tokens), pas l'intégration admin_settings
-  (testée à part, voir test_admin_settings_price_wiring.py) : jamais de
-  vraie connexion DB ici, repli direct sur la valeur env passée."""
   async def passthrough(key, fallback, as_of=None):
     return fallback
   monkeypatch.setattr(pricing.admin_settings, "get_effective", passthrough)
@@ -34,15 +28,13 @@ async def test_standard_prices_after_cutoff():
 
 
 async def test_estimate_cost_uses_distinct_input_output_prices():
-  # 22 279 tokens Gemini, répartition arbitraire input/output, 3 min Whisper —
-  # reproduit l'ordre de grandeur du vrai test en conversation.
   cost = await estimate_analysis_cost(
     gemini_input_tokens=20_000, gemini_output_tokens=2_279, whisper_minutes=3.0,
     today=date(2026, 12, 31),
   )
   expected = (20_000 / 1_000_000) * 0.75 + (2_279 / 1_000_000) * 3.75 + 3.0 * 0.006
   assert cost == expected
-  assert cost > 0  # le bug original : ça sortait 0.0000 $
+  assert cost > 0
 
 
 async def test_estimate_cost_is_never_zero_with_real_usage():
@@ -55,7 +47,6 @@ async def test_estimate_cost_zero_usage_is_zero():
 
 
 async def test_output_tokens_cost_more_than_input_tokens():
-  # Le point du bug report : confondre les deux sous-estime fortement le coût.
   cost_as_input = await estimate_analysis_cost(10_000, 0, 0.0, today=date(2026, 12, 31))
   cost_as_output = await estimate_analysis_cost(0, 10_000, 0.0, today=date(2026, 12, 31))
   assert cost_as_output > cost_as_input

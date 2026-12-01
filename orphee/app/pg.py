@@ -1,5 +1,4 @@
-"""Petites aides de requête PostgreSQL (une connexion courte par appel,
-lignes en dict) partagées par les stores récents."""
+"""Small PostgreSQL helpers (one short connection per call, rows as dicts)."""
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Optional
 

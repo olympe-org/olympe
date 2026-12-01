@@ -1,7 +1,7 @@
 FROM debian:bookworm-slim
 
-# Pont HTTP -> SOCKS5, pour permettre à ffmpeg (qui ne sait pas parler SOCKS5)
-# de passer par le même proxy résidentiel (Raspberry Pi) que yt-dlp.
+# HTTP -> SOCKS5 bridge: ffmpeg cannot speak SOCKS5 and must go through the same residential
+# proxy (Raspberry Pi) as yt-dlp.
 RUN apt-get update && apt-get install -y --no-install-recommends privoxy \
   && rm -rf /var/lib/apt/lists/*
 

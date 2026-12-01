@@ -1,34 +1,25 @@
 import asyncio
 
-# Bridage YouTube mesuré en conditions réelles (deux vidéos différentes,
-# conversation du 2026-11-16) : ~1.7x temps réel pour un téléchargement par
-# plage (ffmpeg comme downloader). Stable car imposé côté serveur YouTube,
-# pas dépendant de notre connexion — contrairement à la vitesse "native".
+# Measured YouTube throttling of range downloads (ffmpeg as downloader): about 1.7x real time,
+# imposed by the server.
 SECTION_THROTTLE_MULTIPLIER = 1.7
 
-# Marge fixe pour le téléchargement intégral : récupération des métadonnées,
-# fusion vidéo+audio, découpe locale. Faible et stable, mesuré ~5-10s en
-# pratique sur une vidéo de plusieurs centaines de Mo.
+# Fixed overhead of a full download: metadata, merge and local cut.
 WHOLE_DOWNLOAD_OVERHEAD_SECONDS = 8.0
 
-_PROBE_RANGE_BYTES = 2 * 1024 * 1024  # 2 Mo, assez pour une mesure fiable sans gaspiller
+_PROBE_RANGE_BYTES = 2 * 1024 * 1024  # 2 MB: enough for a reliable measure
 _PROBE_TIMEOUT_SECONDS = 8
 
 
 def _is_byte_rangeable(f: dict) -> bool:
-  """Vrai flux http(s) direct, pas un manifeste HLS/DASH (m3u8_native,
-  http_dash_segments...) — ceux-ci annoncent un tbr/abr mais leur `url` pointe
-  vers un texte de playlist, pas des octets vidéo : testé en conversation,
-  ça faussait complètement l'estimation et la mesure de débit."""
+  """A real direct http(s) stream, not an HLS or DASH manifest, whose URL points to a playlist and would
+  distort the throughput estimate."""
   return f.get("protocol") == "https"
 
 
 def estimate_format_bitrate_bps(info: dict, audio_language: str | None) -> float | None:
-  """Estime le débit (octets/seconde) du couple vidéo+audio probable, à partir
-  des métadonnées yt-dlp déjà récupérées (champ `formats`). Approximatif par
-  nature (on n'essaie pas de reproduire exactement la sélection de yt-dlp) —
-  suffisant pour la décision de stratégie, pas pour choisir le format réel.
-  """
+  """Estimates the byte rate of the likely video and audio pair from yt-dlp's `formats`. Approximate:
+  enough to choose a strategy, not to pick the actual format."""
   formats = info.get("formats") or []
 
   video_candidates = [
@@ -55,9 +46,8 @@ def estimate_format_bitrate_bps(info: dict, audio_language: str | None) -> float
 
 
 def pick_probe_url(info: dict) -> str | None:
-  """URL d'un format vidéo représentatif (≤720p), pour mesurer le débit réel
-  avant de décider — la vidéo est le flux le plus lourd, donc le plus
-  représentatif du goulot d'étranglement réseau."""
+  """URL of a representative video format (720p or less), used to measure real throughput; video is the
+  heaviest stream."""
   formats = info.get("formats") or []
   video_candidates = [
     f for f in formats
@@ -76,16 +66,12 @@ def should_download_whole(
   measured_throughput_bps: float | None,
   max_analysis_seconds: float,
 ) -> bool:
-  """Décide s'il faut télécharger la vidéo entière (puis couper localement)
-  plutôt que demander juste la plage (bridée côté YouTube).
-
-  Jamais au-delà de max_analysis_seconds, quoi qu'indique le calcul — garde-
-  fou disque/bande passante, indépendant de la vitesse mesurée.
-  """
+  """Whether to download the whole video and cut it locally instead of the throttled range.
+  Never beyond max_analysis_seconds, whatever the estimate (disk and bandwidth guard)."""
   if duration is None or duration > max_analysis_seconds:
     return False
   if not estimated_bitrate_bps or not measured_throughput_bps:
-    return False  # mesure indisponible : on ne devine pas, on reste sur le chemin existant
+    return False  # no measure available: keep the default path rather than guess
 
   time_whole = (estimated_bitrate_bps * duration) / measured_throughput_bps + WHOLE_DOWNLOAD_OVERHEAD_SECONDS
   time_section = requested_seconds / SECTION_THROTTLE_MULTIPLIER
@@ -93,19 +79,19 @@ def should_download_whole(
 
 
 async def measure_throughput_bps(url: str, proxy: str | None) -> float | None:
-  """Mesure le débit réel (octets/seconde) sur ce chemin réseau précis (même
-  proxy que le vrai téléchargement), via un petit échantillon de 2 Mo. None
-  si la mesure échoue — l'appelant doit alors rester sur le chemin existant,
-  jamais deviner une valeur par défaut.
-  """
+  """Real throughput (bytes/s) on this network path, through the same proxy, from a 2 MB sample.
+  None if it fails; the caller then keeps the default path."""
+  if not url.lower().startswith(("https://", "http://")):
+    return None
   cmd = [
     "curl", "-s", "-o", "/dev/null", "-w", "%{speed_download}",
+    "--proto", "=http,https",                  # never a local file or another protocol
     "--max-time", str(_PROBE_TIMEOUT_SECONDS),
     "-r", f"0-{_PROBE_RANGE_BYTES - 1}",
   ]
   if proxy:
     cmd += ["--proxy", proxy]
-  cmd.append(url)
+  cmd += ["--", url]                           # never read as an option
 
   try:
     process = await asyncio.create_subprocess_exec(

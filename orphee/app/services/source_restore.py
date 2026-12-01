@@ -1,11 +1,8 @@
-"""Restauration des fichiers d'une source expirée (proxy 720p + audio).
+"""Restores the files of an expired source (720p proxy and audio).
 
-Les fichiers vidéo sont des caches : 48 h après le dernier accès ils sont
-supprimés (storage/retention.py). Quand l'utilisateur revient, ils sont
-retéléchargés via la file — état « préparation de la vidéo » visible dans le
-suivi (`/tracking/source_files/{id}`) — SANS rappeler Gemini ni Whisper et
-sans toucher au statut de l'analyse : les données (moments, timecodes,
-transcriptions) n'ont jamais quitté la base."""
+Video files are caches, deleted 48 h after the last access (storage/retention). When the user comes
+back they are downloaded again through the queue, visible in the tracking, WITHOUT calling Gemini
+or Whisper and without touching the analysis status: the data never left the database."""
 import os
 
 from .. import clipper_store, task_queue
@@ -22,7 +19,7 @@ async def restore_source_files(source_id: str, lease: "task_queue.TaskLease | No
   proxy, audio = paths.proxy_path(source_id), paths.audio_path(source_id)
   if source.get("purged_at") is None and os.path.isfile(proxy):
     await retention.mark_source_files_restored(source_id, proxy, audio if os.path.isfile(audio) else None)
-    return  # déjà là (restauration doublée, ou analyse relancée entre-temps)
+    return  # already there (restored twice, or analysis relaunched meanwhile)
 
   platform = source["platform"]
   if platform in YTDLP_PROXY_PLATFORMS and lease is not None and not await task_queue.circuit_breaker_may_proceed(

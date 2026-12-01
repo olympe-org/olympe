@@ -1,8 +1,7 @@
 # Accepted shape of a language code sent by the front ("en", "pt-BR"...).
 LANGUAGE_CODE_PATTERN = r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$"
 
-# Noms affichés (FR) pour les codes de langue les plus courants — pas une
-# liste exhaustive, juste large. Repli sur le code brut si absent.
+# Displayed (French) names of the most common language codes; the raw code otherwise.
 LANGUAGE_NAMES = {
   "ar": "arabe", "bn": "bengali", "de": "allemand", "en": "anglais", "es": "espagnol",
   "fr": "français", "hi": "hindi", "id": "indonésien", "it": "italien", "ja": "japonais",
@@ -17,7 +16,7 @@ LANGUAGE_NAMES = {
 
 
 def language_label(code: str | None) -> str:
-  """Libellé FR pour un code de langue — utilisé pour les pistes audio du probe."""
+  """French label of a language code, used for the probe's audio tracks."""
   if not code:
     return "piste originale"
   low = code.lower()
@@ -25,8 +24,7 @@ def language_label(code: str | None) -> str:
 
 
 def to_whisper_language(code: str | None) -> str | None:
-  """Whisper attend un code ISO-639-1 (2 lettres) — tronque les variantes
-  BCP-47 des tags yt-dlp (es-419, pt-BR, zh-Hans, zh-Hant...)."""
+  """Whisper takes a two letter ISO-639-1 code, so BCP-47 variants (es-419, pt-BR, zh-Hans) are cut."""
   if not code:
     return None
   return code.split("-")[0].lower()

@@ -1,13 +1,4 @@
-"""Sous-titres animés : sur de VRAIS rendus libass, des frames extraites PENDANT
-les animations et les transitions (pas seulement après) prouvent que
-- les mots voisins du mot actif ne bougent pas d'un pixel ;
-- la pastille reste alignée sur le mot (même centre) pendant tout le pop ;
-- un mot qui apparaît (word_reveal) pope autour de son propre centre sans bouger.
-Portrait et paysage ; fond noir, aucune vidéo, aucun appel payant.
-
-Mesure : masque « texte blanc » = min(G, B) >= 240 (insensible à la couleur de
-fond : une pastille rouge ne change pas ce masque, car G et B y valent 0 et le
-blanc plein n'est atteint qu'au cœur des lettres)."""
+"""Animated subtitles, checked on frames taken from real libass renders during the animations."""
 import subprocess
 
 import pytest
@@ -27,13 +18,11 @@ WORDS = (TimedWord("Hello", 1.0, 1.7), TimedWord("brave", 1.7, 2.4), TimedWord("
 NAMES = ("Hello", "brave", "world")
 STYLE = {"font": "montserrat", "size": 0.05, "color": "0xFFFFFF", "border": 0.003}
 ZONE = {"x": 0.05, "y": 0.45, "w": 0.9, "h": 0.1}
-# Instants (en secondes après le début d'une tranche) : pendant le pop (120 ms) et après.
 OFFSETS = (0.0, 0.03, 0.06, 0.09, 0.15, 0.3)
 CANVASES = [pytest.param(PORTRAIT, id="portrait"), pytest.param(LANDSCAPE, id="landscape")]
 
 
 class Rig:
-  """Un rendu libass de la ligne, avec la géométrie mesurée de ses mots."""
 
   def __init__(self, canvas, tmp_path, track):
     self.canvas, self.tmp = canvas, tmp_path
@@ -46,7 +35,7 @@ class Rig:
     self.center_y = round((ZONE["y"] + ZONE["h"] / 2) * canvas["height"])
     self.outline = height_px(STYLE["border"], self.parsed.canvas)
     scale = merged["active_scale"] if merged["mode"] == "active_word" else 1.0
-    self.gap = metrics.reserved_gap("montserrat", self.fontsize, list(NAMES), scale)         # place réservée au mot grossi
+    self.gap = metrics.reserved_gap("montserrat", self.fontsize, list(NAMES), scale)
     _, self.boxes = metrics.line_layout("montserrat", self.fontsize, list(NAMES), self.gap)
     self.band = (0, self.center_y - self.fontsize * 2, canvas["width"], self.center_y + self.fontsize * 2)
 
@@ -55,7 +44,6 @@ class Rig:
     return (self.center_x + box.left - grow, self.center_x + box.left + box.width + grow)
 
   def frames(self, name, times):
-    """{t: image recadrée sur la bande des sous-titres}, une seule exécution ffmpeg."""
     ass_path = self.tmp / f"{name}.ass"
     ass_path.write_text(self.ass, encoding="utf-8")
     ordered = sorted(set(round(t, 2) for t in times))
@@ -97,7 +85,6 @@ def _center(bbox):
 
 
 def _region(mask, span, exclude=()):
-  """Le masque restreint aux colonnes `span`, avec des plages de colonnes exclues."""
   left, right = max(0, int(span[0]) - 3), min(mask.width, int(span[1]) + 3)
   cropped = mask.crop((left, 0, right, mask.height))
   for x0, x1 in exclude:
@@ -112,13 +99,10 @@ def _same(a, b):
 
 
 def _grow(rig, index, scale):
-  """Colonnes que le mot `index` (grossi, avec sa pastille) peut occuper."""
   pad = height_px(0.006, rig.parsed.canvas) + rig.outline
   grow = rig.boxes[index].width * (scale - 1) / 2 + pad + 6
   return rig.word_span(index, grow)
 
-
-# ── active_word : voisins immobiles, pastille alignée ───────────────────────
 
 @pytest.mark.parametrize("canvas", CANVASES)
 @pytest.mark.parametrize("scale", [1.0, 1.08, 1.15, 1.25])
@@ -129,8 +113,8 @@ def test_active_word_never_moves_its_neighbours(tmp_path, canvas, scale, pill):
     track["highlight_style"] = {"type": "box", "box_color": "0xFF0000"}
   rig = Rig(canvas, tmp_path, track)
   starts = (1.0, 1.7, 2.4)
-  times = {(k, o) for k, s in enumerate(starts) for o in OFFSETS if not (k == 0 and o < 0.15)}  # 1re tranche : la ligne fond (120 ms)
-  times |= {(k, -0.01) for k in (1, 2)}                                                       # dernière image avant la transition
+  times = {(k, o) for k, s in enumerate(starts) for o in OFFSETS if not (k == 0 and o < 0.15)}
+  times |= {(k, -0.01) for k in (1, 2)}
   frames = rig.frames("a", [starts[k] + o for k, o in times])
   settled = {k: white(frames[round(starts[k] + 0.3, 2)]) for k in range(3)}
   checked = 0
@@ -156,8 +140,8 @@ def test_active_word_never_moves_its_neighbours(tmp_path, canvas, scale, pill):
 def test_pill_stays_centred_on_the_word_during_the_whole_animation(tmp_path, canvas, scale):
   base = {"mode": "active_word", "active_scale": scale}
   pill_rig = Rig(canvas, tmp_path, {**base, "highlight_style": {"type": "box", "box_color": "0xFF0000"}})
-  ink_rig = Rig(canvas, tmp_path, {**base, "highlight_color": "0x00FF00"})    # même timing : le mot actif en vert
-  starts = (1.7, 2.4)                                                            # tranches 2 et 3 (hors fondu de la ligne)
+  ink_rig = Rig(canvas, tmp_path, {**base, "highlight_color": "0x00FF00"})
+  starts = (1.7, 2.4)
   times = [s + o for s in starts for o in OFFSETS]
   pills = pill_rig.frames("pill", times)
   inks = ink_rig.frames("ink", times)
@@ -170,7 +154,6 @@ def test_pill_stays_centred_on_the_word_during_the_whole_animation(tmp_path, can
       assert abs(pill_x - ink_x) <= 3, f"pastille décalée de {pill_x - ink_x:+.1f} px à t={t} (échelle {scale})"
       assert pill[0] <= ink[0] + 1 and pill[2] >= ink[2] - 1 and pill[1] <= ink[1] + 1 and pill[3] >= ink[3] - 1, \
           f"le mot dépasse de la pastille à t={t}"
-      # et sur la position mesurée du mot
       assert abs(pill_x - sum(pill_rig.word_span(k)) / 2) <= 4, f"pastille hors de la position mesurée à t={t}"
 
 
@@ -185,11 +168,10 @@ def test_the_enlarged_word_really_is_larger_than_the_hidden_original(tmp_path, c
 
 @pytest.mark.parametrize("canvas", CANVASES)
 def test_overlay_at_scale_1_sits_on_the_slot_of_the_original_word(tmp_path, canvas):
-  """Le mot redessiné (couche au-dessus) tombe à ~1-2 px de l'emplacement qu'il aurait eu dans la ligne."""
   inline = Rig(canvas, tmp_path, {"mode": "active_word", "animated": False, "active_scale": 1.0, "highlight_color": "0x00FF00"})
   layer = Rig(canvas, tmp_path, {"mode": "active_word", "animated": True, "active_scale": 1.0, "highlight_color": "0x00FF00"})
-  a = green(inline.frames("inline", [2.2])[2.2]).getbbox()     # couleur inline : position exacte de libass
-  b = green(layer.frames("layer", [2.2])[2.2]).getbbox()       # couche mesurée, après le pop (animation finie)
+  a = green(inline.frames("inline", [2.2])[2.2]).getbbox()     # inline colour: libass's exact position
+  b = green(layer.frames("layer", [2.2])[2.2]).getbbox()
   assert max(abs(x - y) for x, y in zip(a, b)) <= 2
 
 
@@ -202,8 +184,7 @@ def test_word_reveal_pops_around_its_own_centre_without_moving_anything(tmp_path
   if pill:
     track["highlight_style"] = {"type": "box", "box_color": "0xFF0000"}
   rig = Rig(canvas, tmp_path, track)
-  # groupe [Hello, brave] : « brave » apparaît à 1.7 s, « Hello » est déjà là depuis 1.0 s
-  _, group = metrics.line_layout("montserrat", rig.fontsize, ["Hello", "brave"])    # word_reveal : pas d'écart réservé
+  _, group = metrics.line_layout("montserrat", rig.fontsize, ["Hello", "brave"])
   rig.boxes = list(group) + [None]
   times = [1.7 - 0.01] + [1.7 + o for o in OFFSETS]
   frames = rig.frames("reveal", times)
@@ -229,19 +210,16 @@ def test_word_reveal_one_word_at_a_time_stays_centred_during_the_pop(tmp_path, c
   rig = Rig(canvas, tmp_path, {"mode": "word_reveal", "highlight_style": {"type": "box", "box_color": "0xFF0000"}})
   frames = rig.frames("one", [1.7 + o for o in OFFSETS])
   centers = [_center(red(frames[round(1.7 + o, 2)]).getbbox())[0] for o in OFFSETS]
-  assert max(centers) - min(centers) <= 3          # la pastille ne bouge pas d'un bout à l'autre du pop
+  assert max(centers) - min(centers) <= 3
   _, boxes = metrics.line_layout("montserrat", rig.fontsize, ["brave"])
-  assert abs(centers[-1] - rig.center_x) <= 3      # un mot seul : centré sur la zone
+  assert abs(centers[-1] - rig.center_x) <= 3
 
-
-# ── Modes à fondu : la ligne ne bouge pas non plus ──────────────────────────
 
 @pytest.mark.parametrize("mode", ["karaoke_fill", "plain"])
 @pytest.mark.parametrize("canvas", CANVASES)
 def test_fading_lines_keep_their_geometry(tmp_path, canvas, mode):
   fading = Rig(canvas, tmp_path, {"mode": mode})
   static = Rig(canvas, tmp_path, {"mode": mode, "animated": False})
-  # opacité du fondu : monte de 0 à 1 ; la forme (bbox des pixels non noirs) ne change jamais
   early = fading.frames(f"{mode}_fade", [1.0 + 0.03, 1.0 + 0.3])
   reference = static.frames(f"{mode}_static", [1.3])[1.3]
   def ink(image):
@@ -252,13 +230,10 @@ def test_fading_lines_keep_their_geometry(tmp_path, canvas, mode):
   assert partial is None or all(abs(a - b) <= 2 for a, b in zip(partial, settled)) or partial[2] - partial[0] <= settled[2] - settled[0]
 
 
-# ── Le mot grossi ne touche jamais ses voisins ──────────────────────────────
-
-RATIOS: list = []   # relevé des écarts mesurés (affiché avec -s)
+RATIOS: list = []
 
 
 def _ink_edges(mask, span, margin):
-  """(bord gauche, bord droit) de l'encre blanche dans les colonnes `span` ± marge."""
   left = max(0, int(span[0]) - margin)
   box = mask.crop((left, 0, min(mask.width, int(span[1]) + margin), mask.height)).getbbox()
   return (left + box[0], left + box[2]) if box else None
@@ -267,9 +242,6 @@ def _ink_edges(mask, span, margin):
 @pytest.mark.parametrize("canvas", CANVASES)
 @pytest.mark.parametrize("scale", [1.08, 1.15, 1.25])
 def test_enlarged_word_never_touches_its_neighbours(tmp_path, canvas, scale):
-  """Frames réelles, pendant le pop ET après : entre l'encre du mot grossi (vert) et celle de
-  chaque voisin (blanc), il reste au moins ~un espace normal (mesuré sur la même ligne sans
-  grossissement), et jamais moins de quelques pixels."""
   reference = Rig(canvas, tmp_path, {"mode": "active_word", "active_scale": 1.0, "animated": False, "highlight_color": "0x00FF00"})
   rig = Rig(canvas, tmp_path, {"mode": "active_word", "active_scale": scale, "highlight_color": "0x00FF00"})
   starts = (1.0, 1.7, 2.4)
@@ -282,7 +254,7 @@ def test_enlarged_word_never_touches_its_neighbours(tmp_path, canvas, scale):
     ref_ink, ref_mask = green(ref_frames[k]).getbbox(), white(ref_frames[k])
     for offset in (0.06, 0.09, 0.15, 0.3):
       if k == 0 and offset < 0.15:
-        continue                                                               # la ligne fond encore (120 ms) : texte pas encore blanc plein
+        continue
       image = frames[round(start + offset, 2)]
       ink, mask = green(image).getbbox(), white(image)
       assert ink, f"mot actif absent (tranche {k}, +{offset})"
@@ -291,12 +263,11 @@ def test_enlarged_word_never_touches_its_neighbours(tmp_path, canvas, scale):
           continue
         edges = _ink_edges(mask, rig.word_span(j), margin)
         ref_edges = _ink_edges(ref_mask, reference.word_span(j), margin)
-        # espace d'encre à encre : à droite du mot actif (j > k) ou à sa gauche (j < k)
         gap = edges[0] - ink[2] if j > k else ink[0] - edges[1]
         normal = ref_edges[0] - ref_ink[2] if j > k else ref_ink[0] - ref_edges[1]
         RATIOS.append((canvas["width"], scale, offset, gap, normal))
         assert gap >= 3, f"le mot grossi touche « {NAMES[j]} » ({gap} px) : échelle {scale}, tranche {k}, +{offset}"
-        if offset >= 0.15:                                                     # pop terminé : taille finale
+        if offset >= 0.15:
           assert gap >= 0.8 * normal, f"espace réduit à {gap} px (normal : {normal} px), échelle {scale}, tranche {k}"
         checked += 1
   assert checked >= 12
@@ -310,4 +281,4 @@ def test_widened_line_stays_inside_its_zone_and_centred(tmp_path, canvas, scale)
   ink = ImageChops.lighter(white(image), green(image)).getbbox()
   zone_left, zone_right = ZONE["x"] * canvas["width"], (ZONE["x"] + ZONE["w"]) * canvas["width"]
   assert ink[0] >= zone_left and ink[2] <= zone_right
-  assert abs((ink[0] + ink[2]) / 2 - rig.center_x) <= 6                             # la ligne élargie reste centrée
+  assert abs((ink[0] + ink[2]) / 2 - rig.center_x) <= 6

@@ -1,6 +1,4 @@
-"""Rendus RÉELS courts (ffmpeg) sur des vidéos générées localement
-(testsrc2 + sine) — jamais de téléchargement. Portrait, paysage,
-transitions, ranked_list au-delà de 5 items, aperçu."""
+"""Short REAL ffmpeg renders of locally generated videos."""
 import asyncio
 import os
 import subprocess
@@ -122,7 +120,7 @@ def test_render_with_burned_ass_subtitles(source_video, tmp_path):
     return with_subs, without
 
   with_subs, without = asyncio.run(run())
-  zone = (54, 1344, 1026, 1574)  # zone de la piste (y 0.70..0.82)
+  zone = (54, 1344, 1026, 1574)
   with Image.open(with_subs) as a, Image.open(without) as b:
     diff = sum(abs(x - y) for x, y in zip(a.crop(zone).convert("L").tobytes(), b.crop(zone).convert("L").tobytes()))
-  assert diff > 0  # le texte est bien incrusté dans la zone
+  assert diff > 0

@@ -1,8 +1,7 @@
-"""Exécution d'un RenderPlan : images des textes, ffmpeg (progression en
-direct, annulable), validation de la sortie par ffprobe, miniature.
+"""Runs a RenderPlan: text images, ffmpeg (live progress, cancellable), ffprobe validation and
+thumbnail.
 
-Les sous-processus sont enregistrés dans job_store sous `process_key` :
-l'annulation d'une tâche de la file les termine (voir worker.py)."""
+Processes are registered in job_store under `process_key`, so cancelling the task ends them."""
 import asyncio
 import os
 import time
@@ -16,11 +15,12 @@ from .filtergraph import FrameOutput, VideoOutput, build_command
 from .fonts import font_path
 from .media import probe
 from .plan import RenderPlan
+from .title_render import render_title_png, stroke_of
 
-# Écart toléré entre la durée attendue et celle du fichier produit.
+# tolerated gap between the expected duration and the produced one
 DURATION_TOLERANCE_SECONDS = 0.5
 STDERR_TAIL_LINES = 8
-# Priorité CPU réduite pour l'aperçu (ne doit jamais gêner un vrai rendu).
+# lower CPU priority for previews, which must never slow a render
 PREVIEW_NICENESS = 10
 THUMBNAIL_POSITION_RATIO = 0.3
 
@@ -30,6 +30,13 @@ ProgressCallback = Callable[[float], None]
 def render_pngs(plan: RenderPlan, overlay_dir: str) -> None:
   os.makedirs(overlay_dir, exist_ok=True)
   for spec in plan.png_specs():
+    if spec.title is not None:
+      stroke_px, stroke_color = stroke_of(spec.title.kind, spec.size_px, spec.border_px, spec.border_color)
+      render_title_png(
+        spec.text, spec.title, font_path(spec.font_key), spec.size_px, spec.color, spec.align,
+        stroke_px, stroke_color, os.path.join(overlay_dir, spec.filename),
+      )
+      continue
     text_render.render_text_png(
       spec.text, font_path(spec.font_key), spec.size_px, spec.color, spec.border_px,
       os.path.join(overlay_dir, spec.filename), border_color=spec.border_color,
@@ -38,7 +45,7 @@ def render_pngs(plan: RenderPlan, overlay_dir: str) -> None:
 
 
 def parse_progress_line(line: str, duration: float) -> Optional[float]:
-  """`out_time_us=12345` (sortie -progress de ffmpeg) -> fraction [0, 1]."""
+  """`out_time_us=12345` (ffmpeg -progress output) -> fraction in [0, 1]."""
   key, _, value = line.strip().partition("=")
   if key != "out_time_us" or not value.isdigit() or duration <= 0:
     return None
@@ -65,7 +72,7 @@ async def _run(process_key: str, args: list[str], duration: float, on_progress: 
   stderr = await stderr_task
   if process.returncode != 0:
     tail = "\n".join(stderr.decode(errors="replace").strip().splitlines()[-STDERR_TAIL_LINES:])
-    # Détail technique dans les logs seulement (admin) ; message utilisateur fixe.
+    # technical detail goes to the logs only; the user gets a fixed message
     print(f"[montage] ffmpeg a échoué ({process_key}, code {process.returncode}) :\n{tail}")
     raise ClipperError(RENDER_FAILED, "Le rendu vidéo a échoué.", action="Relance le rendu.")
 
@@ -88,7 +95,7 @@ async def render_frame(plan: RenderPlan, overlay_dir: str, output_path: str, at:
 
 
 async def validate_output(path: str, plan: RenderPlan) -> None:
-  """La sortie doit être lisible, au bon format, et de la bonne durée."""
+  """The output must be readable, in the right format and of the right duration."""
   info = await probe(path)
   if (info.width, info.height) != (plan.width, plan.height):
     raise ClipperError(RENDER_FAILED, f"Format produit {info.width}x{info.height} au lieu de {plan.width}x{plan.height}.")

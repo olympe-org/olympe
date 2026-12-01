@@ -59,7 +59,7 @@ def test_video_margin_cannot_cover_the_whole_width():
 
 
 def test_margins_shrink_the_video_keeping_its_ratio_and_centering_it():
-  full = PixelRect(0, 656, 1080, 608)                                  # 16:9 pleine largeur
+  full = PixelRect(0, 656, 1080, 608)                                  # 16:9 at full width
   shrunk = apply_side_margins(full, 1080, 60, 60, "16:9")
   assert (shrunk.x, shrunk.w) == (60, 960)
   assert shrunk.h == 540 and shrunk.y == 656 + (608 - 540) // 2       # 16:9 ratio kept, centred in the zone

@@ -8,6 +8,7 @@ from app import task_queue, tracking_progress
 from app.tracking_progress import (
   current_analysis_step, estimate_remaining, ordinal_fr, queue_label, round_eta, step_label,
 )
+from patching import patch_package
 
 NOW = datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc)
 
@@ -97,8 +98,8 @@ def queue(monkeypatch):
   async def typical(kind):
     return 120.0
 
-  monkeypatch.setattr(task_queue, "get_latest_task_for_entity", latest)
-  monkeypatch.setattr(task_queue, "queue_position", position)
+  patch_package(monkeypatch, task_queue, "get_latest_task_for_entity", latest)
+  patch_package(monkeypatch, task_queue, "queue_position", position)
   monkeypatch.setattr(tracking_progress, "typical_duration", typical)
   return state
 
@@ -131,6 +132,6 @@ async def test_an_unreadable_queue_never_breaks_tracking(monkeypatch):
   async def broken(*args):
     raise RuntimeError("base indisponible")
 
-  monkeypatch.setattr(task_queue, "get_latest_task_for_entity", broken)
+  patch_package(monkeypatch, task_queue, "get_latest_task_for_entity", broken)
   info = await tracking_progress.describe("render", "r1", "running", "rendering", 0.1, {})
   assert info == {"step": "Montage et classement", "queue": None, "eta_seconds": None}

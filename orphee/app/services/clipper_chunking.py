@@ -5,34 +5,22 @@ from typing import Awaitable, Callable, Optional
 from . import ffmpeg, gemini_clipper
 from .clipper_contents import dedupe_overlapping_contents
 
-# Tolérance de comparaison des bornes réelles d'une tranche en cache (brief
-# phase A, résistance, suite, 2026-11-18, point 1) — déterministe d'une
-# tentative à l'autre (même sonde ffprobe, même fichier), mais une marge
-# évite tout faux négatif lié à un arrondi NUMERIC(10,3) en base.
+# Tolerance when comparing the real bounds of a cached slice, against NUMERIC(10,3) rounding.
 _CHUNK_BOUNDS_TOLERANCE_SECONDS = 0.05
 
-# Analyse par tranches (brief qualité, suite, 2026-11-17) : un appel Gemini
-# par tranche plutôt qu'un seul sur la vidéo entière — chaque tranche est
-# plus vite traitée, en parallèle, et un échec isolé (quota, timeout) ne
-# fait perdre qu'une tranche plutôt que toute l'analyse. Chevauchement entre
-# tranches voisines pour qu'aucun moment ne soit à cheval sur une frontière
-# sans être entièrement visible dans au moins une tranche.
+# Chunked analysis: one Gemini call per slice instead of one for the whole video. Slices are faster,
+# run in parallel, and one failure loses only its slice. Neighbours overlap so that every moment is
+# fully visible in at least one slice.
 
-# Fenêtre de recherche du keyframe réel avant la borne nominale demandée
-# (ffmpeg.find_keyframe_at_or_before) — pour la 360p native YouTube, dont
-# l'intervalle de keyframe n'est pas sous notre contrôle. Marge de sécurité
-# ajoutée à la durée découpée pour que la dérive du début (le keyframe réel
-# est <= au nominal) ne fasse jamais manquer la fin de la tranche voulue.
+# Window searched for the real keyframe before a nominal start (YouTube's 360p keyframe interval is
+# not ours). The margin added to the cut length keeps a shifted start from losing the end.
 _KEYFRAME_SEARCH_WINDOW_SECONDS = 30.0
 _CHUNK_EXTRACTION_SAFETY_MARGIN_SECONDS = 30.0
 
 
 def compute_chunks(total_duration: float, chunk_seconds: float, overlap_seconds: float) -> list[tuple[float, float]]:
-  """Bornes (début, fin) de chaque tranche, en secondes. La dernière tranche
-  peut être plus courte que les autres ; si le reste serait plus court que
-  le chevauchement lui-même (donc une tranche quasi entièrement redondante
-  avec la précédente), on l'absorbe dans la précédente plutôt que de lancer
-  un appel Gemini de plus pour presque rien."""
+  """(start, end) of each slice, in seconds. A remainder shorter than the overlap is merged into the
+  previous slice rather than paying a call for almost nothing."""
   if overlap_seconds >= chunk_seconds:
     raise ValueError("CLIPPER_CHUNK_OVERLAP_SECONDS doit être strictement inférieur à CLIPPER_CHUNK_SECONDS.")
   if total_duration <= chunk_seconds:
@@ -75,23 +63,13 @@ def _cached_chunk_is_reusable(
   cached: dict, real_start: float, real_end: float,
   gemini_model: str | None, prompt_version: str | None, thinking_level: str | None, audio_language: str | None,
 ) -> bool:
-  """Une tranche 'done' n'est réutilisable que si elle correspond EXACTEMENT
-  à la configuration courante — bornes réelles, modèle, version de prompt,
-  thinking_level, langue (brief phase A, résistance, suite, 2026-11-18,
-  point 1). Si l'un de ces éléments a changé entre deux tentatives (ex.
-  .env modifié entre temps), la tranche est rejouée plutôt que de fusionner
-  des résultats produits dans des conditions différentes.
+  """A done slice is only reused if it matches the current configuration EXACTLY: real bounds, model,
+  prompt version, thinking level and language. Otherwise results produced under different conditions
+  would be merged.
 
-  IMPORTANT (bug réel corrigé, 2026-11-18, source a8a26057) : `gemini_model`/
-  `prompt_version`/`thinking_level`/`audio_language` doivent être les
-  valeurs EFFECTIVES, déjà résolues — jamais un paramètre brut qui peut
-  valoir None avant résolution (ex. thinking_level=None alors que
-  "MEDIUM" est réellement utilisé via un défaut serveur). Comparer une
-  valeur brute à une valeur déjà résolue et stockée fait toujours échouer
-  cette comparaison même quand la configuration est en réalité identique —
-  une tranche pourtant valide est alors rejouée pour rien à chaque reprise.
-  `detect_contents_chunked` (ci-dessous) doit recevoir ces 4 valeurs déjà
-  résolues par l'appelant, PAS des valeurs brutes transmises telles quelles."""
+  IMPORTANT: gemini_model, prompt_version, thinking_level and audio_language must be the EFFECTIVE,
+  already resolved values. Comparing a raw None with a stored resolved value never matches, which
+  would pay for the slice again at every resume. detect_contents_chunked must receive them resolved."""
   if cached.get("gemini_model") != gemini_model:
     return False
   if cached.get("prompt_version") != prompt_version:
@@ -115,7 +93,7 @@ async def detect_contents_chunked(
   source_id: str, lowres_path: str, work_dir: str, platform: str,
   creator: str | None, video_title: str | None, total_duration: float,
   audio_language: str | None = None,
-  thinking_level: str | None = None,  # DÉJÀ résolu par l'appelant — voir _cached_chunk_is_reusable
+  thinking_level: str | None = None,  # already resolved by the caller, see _cached_chunk_is_reusable
   chunk_seconds: float = 600.0, overlap_seconds: float = 180.0, concurrency: int = 3,
   gemini_model: str | None = None, prompt_version: str | None = None,
   already_done_chunks: dict[int, dict] | None = None,
@@ -123,29 +101,18 @@ async def detect_contents_chunked(
   on_chunk_done: Optional[OnChunkDone] = None,
   on_chunk_failed: Optional[OnChunkFailed] = None,
 ) -> tuple[list[dict], int, int, int, list[dict]]:
-  """Détection par tranches : une tranche = un appel Gemini, en parallèle
-  (borné par `concurrency`). Fusionne les contenus de toutes les tranches
-  (décalés à leur position réelle) puis dédoublonne les chevauchements avec
-  la même règle qu'un seul appel (meilleur score gagne, voir
-  clipper_contents.dedupe_overlapping_contents) — un moment trouvé dans les
-  deux tranches qui se chevauchent n'apparaît donc qu'une fois.
+  """Chunked detection: one call per slice, in parallel (bounded by `concurrency`). Contents of all
+  slices are shifted to their real position, then overlaps are deduplicated like within one call
+  (best score wins, clipper_contents.dedupe_overlapping_contents).
 
-  Persistance PAR TRANCHE (brief phase A, résistance, suite, 2026-11-18,
-  point 1) : ce module reste sans dépendance DB — `already_done_chunks`
-  (chunk_index -> ligne déjà persistée) et les callbacks on_chunk_start/
-  done/failed sont fournis par l'appelant (clipper_pipeline.py, seul à
-  connaître clipper_store). Une tranche déjà `done` ET dont la config
-  correspond exactement (voir _cached_chunk_is_reusable) n'est ni
-  retéléchargée/réencodée ni rappelée — lue telle quelle depuis le cache.
-  Une tranche dont l'appel est interrompu (process tué) reste visible côté
-  admin comme potentiellement facturée (ligne 'started' jamais terminée) —
-  voir clipper_store.db_start_gemini_chunk_run.
+  This module has no database dependency: `already_done_chunks` (chunk_index -> persisted row) and
+  the on_chunk_start/done/failed callbacks come from the caller. A done slice with a matching
+  configuration is neither cut nor sent again. A call interrupted by a killed process stays visible
+  to admins as possibly billed (a 'started' row never finished).
 
-  Retourne (contents fusionnés+dédoublonnés, tokens entrée/sortie/réflexion
-  SOMMÉS sur toutes les tranches — y compris les tranches réutilisées du
-  cache, pour un total cohérent avec le coût réel —, [un dict par tranche :
-  chunk_index, chunk_start, chunk_end, run_id, input_tokens, output_tokens,
-  thinking_tokens, raw_text])."""
+  Returns (merged and deduplicated contents, input, output and thinking tokens summed over all slices
+  including cached ones, one dict per slice: chunk_index, chunk_start, chunk_end, run_id,
+  input_tokens, output_tokens, thinking_tokens, raw_text)."""
   chunks = compute_chunks(total_duration, chunk_seconds, overlap_seconds)
   semaphore = asyncio.Semaphore(max(1, concurrency))
   already_done_chunks = already_done_chunks or {}
@@ -154,17 +121,9 @@ async def detect_contents_chunked(
     chunk_start, chunk_end = bounds
     chunk_path = os.path.join(work_dir, f"chunk_{index}.mp4")
     async with semaphore:
-      # -ss avant -i cale TOUJOURS sur le keyframe <= la borne demandée pour
-      # une copie de flux — pour la 360p native YouTube (intervalle de
-      # keyframe hors de notre contrôle), ce keyframe peut être situé
-      # plusieurs secondes avant chunk_start. On le détermine D'AVANCE par
-      # sonde (pas après coup sur le fichier découpé, dont les PTS restent à
-      # 0 — voir ffmpeg.extract_chunk/find_keyframe_at_or_before) puis on
-      # demande directement cette position exacte à ffmpeg : il n'y a alors
-      # plus d'incertitude sur où la découpe démarre réellement. Sondé
-      # MÊME pour une tranche potentiellement en cache : léger (lecture de
-      # métadonnées, pas de décodage) et nécessaire pour comparer les
-      # bornes réelles à celles du cache.
+      # A stream copy with -ss before -i starts on the keyframe at or before the requested time, possibly
+      # seconds earlier on YouTube's 360p. The keyframe is probed BEFORE cutting and requested exactly, so
+      # the real start is known. Probed even for a cached slice: it is cheap and needed to compare bounds.
       real_start = await ffmpeg.find_keyframe_at_or_before(
         lowres_path, chunk_start, _KEYFRAME_SEARCH_WINDOW_SECONDS,
       )

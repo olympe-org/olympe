@@ -1,6 +1,6 @@
-"""Médias et variables d'un APERÇU — uniquement ce qui est déjà sur disque :
-le proxy 720p des sources clipper ; jamais de téléchargement. Une source `url` (ou un contenu dont les fichiers ont été
-purgés) est remplacée par un fond neutre, et ses variables par des libellés."""
+"""Media and variables of a PREVIEW, from what is already on disk only (the 720p proxy of clipper
+sources); nothing is downloaded. A `url` source, or a content whose files expired, becomes a
+neutral background and its variables become labels."""
 import os
 from typing import Optional
 
@@ -13,7 +13,7 @@ from .plan import ClipMedia
 from .scene import MomentSource, Scene
 from .variables import ClipVariables
 
-# Dimensions supposées d'une source non disponible localement.
+# assumed size of a source not available locally
 PLACEHOLDER_SOURCE_SIZE = (1920, 1080)
 PLACEHOLDER_TITLE = "Titre du clip"
 PLACEHOLDER_CHANNEL = "Chaîne"
@@ -35,7 +35,7 @@ async def _moment_input(scene: Scene, index: int, source: MomentSource, user: di
   path = _local_file(moment)
   if path is None:
     return ClipMedia(None, *PLACEHOLDER_SOURCE_SIZE), values
-  await retention.touch_source(str(moment["source_id"]))  # aperçu en direct = accès au proxy
+  await retention.touch_source(str(moment["source_id"]))  # a live preview counts as an access to the proxy
   info = await probe(path)
   offset = float(moment.get("requested_start_seconds") or 0.0)
   return ClipMedia(path, info.width, info.height, info.has_audio, seek=max(0.0, source.start - offset)), values

@@ -7,7 +7,7 @@ from ..config import MONTAGE_FONTS_DIR
 
 EMOJI_FONT_PATH = os.path.join(MONTAGE_FONTS_DIR, "Apple-Color-Emoji.ttc")
 
-# Apple Color Emoji est une police bitmap — tailles disponibles uniquement
+# Apple Color Emoji is a bitmap font with fixed sizes.
 _EMOJI_SIZES = [20, 32, 40, 48, 64, 96, 160]
 
 def _nearest_emoji_size(size: int) -> int:
@@ -81,7 +81,7 @@ def _fonts_for(font_path: str, size: int) -> tuple[ImageFont.FreeTypeFont, Image
 
 
 def _measure_runs(text: str, text_font, emoji_font, border_w: int) -> list[tuple[str, bool, int, int, int]]:
-    """(texte, emoji?, largeur, hauteur, décalage haut) par segment."""
+    """(text, is emoji, width, height, top offset) per segment."""
     tmp_draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     measured = []
     for run_text, is_emoji_run in _split_runs(text):
@@ -98,8 +98,7 @@ def _line_width(text: str, font_path: str, size: int, border_w: int) -> int:
 
 
 def wrap_lines(text: str, font_path: str, size: int, border_w: int, max_width: int) -> list[str]:
-    """Retour à la ligne glouton par mots ; un mot plus large que la ligne
-    reste entier (jamais coupé au milieu)."""
+    """Greedy word wrapping; a word wider than the line stays whole."""
     lines: list[str] = []
     for paragraph in text.split("\n"):
         current = ""
@@ -114,9 +113,33 @@ def wrap_lines(text: str, font_path: str, size: int, border_w: int, max_width: i
     return lines
 
 
+def block_height_px(text: str, font_path: str, size: int, border_w: int, max_width: int | None) -> int:
+    """Height of the image render_text_png would produce (nothing is drawn)."""
+    lines = wrap_lines(text, font_path, size, border_w, max_width) if max_width else [text]
+    text_font, emoji_font = _fonts_for(font_path, size)
+    height = 0
+    for line in lines:
+        metrics = _measure_runs(line, text_font, emoji_font, border_w)
+        glyphs = max(m[3] for m in metrics) if metrics else size
+        height += max(_font_line_h(text_font, border_w), glyphs) + 4
+    return height
+
+
+def ellipsize(pieces: list[str], font_path: str, size: int, border_w: int, max_width: int) -> str:
+    """`pieces` (unbreakable) joined on one line, cut and ended by "…" when wider than max_width."""
+    whole = "".join(pieces)
+    if _line_width(whole, font_path, size, border_w) <= max_width:
+        return whole
+    for count in range(len(pieces) - 1, 0, -1):
+        candidate = "".join(pieces[:count]).rstrip() + "\u2026"
+        if _line_width(candidate, font_path, size, border_w) <= max_width:
+            return candidate
+    return "\u2026"
+
+
 def _render_line(text: str, font_path: str, size: int, color: str, border_w: int, border_color: str) -> Image.Image:
-    """Une ligne texte+emojis sur fond transparent (hauteur = hauteur de
-    ligne de la police + 4 px, pour un centrage vertical constant)."""
+    """One line of text and emojis on a transparent background, of the font's line height plus 4 px so
+    that vertical centring is constant."""
     fill        = _parse_color(color)
     stroke_fill = _parse_color(border_color)
     text_font, emoji_font = _fonts_for(font_path, size)
@@ -125,8 +148,8 @@ def _render_line(text: str, font_path: str, size: int, color: str, border_w: int
     total_w = sum(m[2] for m in metrics)
     total_h = max(m[3] for m in metrics) if metrics else size
     line_h   = _font_line_h(text_font, border_w)
-    canvas_h = max(line_h, total_h) + 4   # 2 px de marge en haut et en bas
-    top_off  = (canvas_h - total_h) // 2  # toujours >= 2
+    canvas_h = max(line_h, total_h) + 4   # 2 px of margin above and below
+    top_off  = (canvas_h - total_h) // 2  # always >= 2
 
     img  = Image.new("RGBA", (total_w + 2, canvas_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -152,8 +175,8 @@ def render_text_png(
     max_width: int | None = None,
     align: str = "center",
 ) -> tuple[int, int]:
-    """Texte (avec emojis) sur PNG transparent, sur plusieurs lignes si
-    `max_width` est dépassée, alignées selon `align`. Retourne (largeur, hauteur)."""
+    """Text (with emojis) on a transparent PNG, wrapped when wider than `max_width` and aligned
+    according to `align`. Returns (width, height)."""
     lines = wrap_lines(text, font_path, size, border_w, max_width) if max_width else [text]
     images = [_render_line(line, font_path, size, color, border_w, border_color) for line in lines]
     width = max(i.width for i in images)

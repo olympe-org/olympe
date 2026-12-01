@@ -1,6 +1,6 @@
 from datetime import date
 
-from .. import admin_settings
+from .. import admin_settings, llm_mode
 from ..config import (
   GEMINI_INPUT_PRICE_PER_M_PROMO, GEMINI_INPUT_PRICE_PER_M_STANDARD,
   GEMINI_OUTPUT_PRICE_PER_M_PROMO, GEMINI_OUTPUT_PRICE_PER_M_STANDARD,
@@ -11,9 +11,8 @@ from ..config import (
 
 
 def _env_gemini_prices(today: date | None = None) -> tuple[float, float]:
-  """(prix input, prix output) env — promo avant GEMINI_PROMO_END_DATE,
-  standard après. Repli utilisé seulement si aucun admin n'a réglé de prix
-  en base (brief phase B, tâche 4 bis, 2026-11-18 — câblage des prix)."""
+  """(input, output) rates from the environment: promo before GEMINI_PROMO_END_DATE, standard after.
+  Only used when no admin set a rate."""
   cutoff = date.fromisoformat(GEMINI_PROMO_END_DATE)
   current = today or date.today()
   if current <= cutoff:
@@ -22,15 +21,9 @@ def _env_gemini_prices(today: date | None = None) -> tuple[float, float]:
 
 
 async def gemini_prices_per_million(today: date | None = None) -> tuple[float, float]:
-  """(prix input, prix output) par million de tokens, au tarif EN VIGUEUR —
-  réglage admin (orphee_admin_settings) si réglé au moins une fois, sinon
-  repli env (promo/standard par date de coupure, comportement historique
-  inchangé tant que personne n'a rien réglé).
+  """(input, output) rates per million tokens in force now: admin setting if ever set, else environment.
 
-  today : injectable pour les tests — ne joue que sur le REPLI env (un prix
-  réglé en admin est toujours lu "maintenant", via
-  admin_settings.get_effective ; voir sa sémantique effective_from pour
-  recalculer un coût À UNE DATE PASSÉE si jamais nécessaire plus tard)."""
+  today: injectable for tests; it only affects the environment fallback."""
   env_input, env_output = _env_gemini_prices(today)
   input_price = await admin_settings.get_effective("gemini_input_price_per_m", env_input)
   output_price = await admin_settings.get_effective("gemini_output_price_per_m", env_output)
@@ -41,12 +34,10 @@ async def estimate_analysis_cost(
   gemini_input_tokens: int, gemini_output_tokens: int, whisper_minutes: float,
   gemini_thinking_tokens: int = 0, today: date | None = None,
 ) -> float:
-  """Coût estimé d'une analyse — tokens Gemini (entrée/sortie séparés, prix
-  différents) + minutes transcrites par Whisper.
-
-  gemini_thinking_tokens : facturés au tarif de SORTIE (pas d'entrée) — c'est
-  la règle Gemini pour les tokens de réflexion, vérifiée dans la conversation.
-  """
+  """Estimated cost of an analysis: Gemini input and output tokens, which have different rates, plus
+  Whisper minutes. Thinking tokens are billed at the OUTPUT rate."""
+  if llm_mode.is_fake():
+    return 0.0  # nothing is billed
   input_price, output_price = await gemini_prices_per_million(today)
   whisper_price = await admin_settings.get_effective("whisper_price_per_minute", WHISPER_PRICE_PER_MINUTE)
   gemini_cost = (
@@ -58,18 +49,17 @@ async def estimate_analysis_cost(
 
 
 async def gemini_verify_prices_per_million() -> tuple[float, float]:
-  """(prix input, prix output) de l'étape verify — modèle distinct de
-  GEMINI_MODEL, pas de fenêtre promo (pas pertinent, pas annoncée pour ce
-  modèle à ce jour). Réglage admin si réglé, sinon repli env."""
+  """(input, output) rates of the verify model, without a promo period: admin setting, else environment."""
   input_price = await admin_settings.get_effective("gemini_verify_input_price_per_m", GEMINI_VERIFY_INPUT_PRICE_PER_M)
   output_price = await admin_settings.get_effective("gemini_verify_output_price_per_m", GEMINI_VERIFY_OUTPUT_PRICE_PER_M)
   return input_price, output_price
 
 
 async def estimate_verify_cost(input_tokens: int, output_tokens: int, thinking_tokens: int = 0) -> float:
-  """Coût de l'étape verify — toujours calculé et affiché À PART de
-  cost_estimate (brief qualité point 2) : ce n'est pas la détection
-  principale, et le modèle/tarif diffèrent."""
+  """Cost of the verify step, always computed and shown APART from cost_estimate: its model and rates
+  differ."""
+  if llm_mode.is_fake():
+    return 0.0  # nothing is billed
   input_price, output_price = await gemini_verify_prices_per_million()
   return (
     (input_tokens / 1_000_000) * input_price
@@ -78,8 +68,10 @@ async def estimate_verify_cost(input_tokens: int, output_tokens: int, thinking_t
 
 
 async def estimate_translate_cost(input_tokens: int, output_tokens: int, thinking_tokens: int = 0) -> float:
-  """Coût d'un appel de traduction (services/translate.py) — réglage admin
-  si réglé, sinon GEMINI_TRANSLATE_*_PRICE_PER_M. Réflexion au tarif de sortie."""
+  """Cost of a translation call: admin setting, else GEMINI_TRANSLATE_*_PRICE_PER_M. Thinking tokens
+  are billed as output."""
+  if llm_mode.is_fake():
+    return 0.0  # nothing is billed
   input_price = await admin_settings.get_effective("gemini_translate_input_price_per_m", GEMINI_TRANSLATE_INPUT_PRICE_PER_M)
   output_price = await admin_settings.get_effective("gemini_translate_output_price_per_m", GEMINI_TRANSLATE_OUTPUT_PRICE_PER_M)
   return (

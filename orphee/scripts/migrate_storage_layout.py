@@ -1,24 +1,20 @@
 #!/usr/bin/env python3
-"""Range les fichiers existants selon l'arborescence centralisée (app/storage) —
-script IDEMPOTENT pour l'environnement de dev (relançable sans effet).
+"""Moves existing files to the central layout (app/storage). IDEMPOTENT.
 
-    docker exec -it olympe-orphee python3 scripts/migrate_storage_layout.py --dry-run
-    docker exec -it olympe-orphee python3 scripts/migrate_storage_layout.py
-    docker exec -it olympe-orphee python3 scripts/migrate_storage_layout.py --drop-raw
+  docker exec -it olympe-orphee python3 scripts/migrate_storage_layout.py --dry-run
+  docker exec -it olympe-orphee python3 scripts/migrate_storage_layout.py
+  docker exec -it olympe-orphee python3 scripts/migrate_storage_layout.py --drop-raw
 
-Avant :  {jobs}/{user}/clipper/{source_id}/…       {jobs}/{user}/montage/{render_id}/…
-Après :  {base}/sources/{source_id}/…              {base}/renders/{render_id}/{final.mp4,thumbnail.jpg}
+Before: {jobs}/{user}/clipper/{source_id}/…   {jobs}/{user}/montage/{render_id}/…
+After:  {base}/sources/{source_id}/…          {base}/renders/{render_id}/{final.mp4,thumbnail.jpg}
 
-- les dossiers `_dl_*` (téléchargements interrompus) sont supprimés ;
-- les fichiers intermédiaires d'un rendu (clips, overlays, subtitles.ass…) sont supprimés ;
-- `raw.mp4` (brut 1080p, plus jamais produit) est déplacé tel quel, sauf avec
-  --drop-raw qui le supprime (le nettoyeur de rétention le supprimerait de
-  toute façon à l'expiration de la source) ;
-- les anciens « jobs » ({jobs}/{user}/{job_id}) ne bougent pas ;
-- les chemins en base (sources, miniatures de moments, rendus) sont alignés sur
-  le disque à CHAQUE exécution (même sans rien à déplacer) : `raw_path` est
-  remis à NULL ; un rejeu répare une base restée en arrière.
-Aucune ligne n'est supprimée en base."""
+- `_dl_*` folders (interrupted downloads) are deleted;
+- intermediate files of renders are deleted;
+- `raw.mp4` (1080p original, no longer produced) is moved as is, unless --drop-raw deletes it;
+- download job folders ({jobs}/{user}/{job_id}) do not move;
+- database paths are realigned with the disk on EVERY run, and `raw_path` is set to NULL, so
+  running it again repairs a database left behind.
+No database row is deleted."""
 import argparse
 import asyncio
 import os
@@ -46,7 +42,7 @@ class Move:
 
 
 def plan(legacy_root: Optional[str] = None) -> list[Move]:
-  """Les dossiers à déplacer, d'après l'ancienne arborescence par utilisateur."""
+  """Folders to move, from the former per user layout."""
   root = legacy_root or paths.jobs_root()
   moves: list[Move] = []
   if not os.path.isdir(root):
@@ -64,8 +60,8 @@ def plan(legacy_root: Optional[str] = None) -> list[Move]:
 
 
 def _move_tree(old: str, new: str, keep: Optional[tuple[str, ...]] = None) -> None:
-  """Fusionne `old` dans `new` (un fichier déjà présent à destination gagne),
-  puis supprime `old`. Rejouable après interruption."""
+  """Merges `old` into `new` (a file already at the destination wins), then deletes `old`. Safe to run
+  again after an interruption."""
   os.makedirs(new, exist_ok=True)
   for name in sorted(os.listdir(old)):
     if keep is not None and name not in keep:
@@ -77,7 +73,7 @@ def _move_tree(old: str, new: str, keep: Optional[tuple[str, ...]] = None) -> No
 
 
 def apply(moves: list[Move], drop_raw: bool = False, dry_run: bool = False) -> dict:
-  """Déplace et nettoie ; retourne un compte rendu. `dry_run` : ne touche à rien."""
+  """Moves and cleans, and returns a report. `dry_run` changes nothing."""
   report = {"moved": 0, "deleted_bytes": 0, "stale_dirs": 0, "skipped_existing": 0}
   for move in moves:
     if move.kind == "source":
@@ -118,11 +114,9 @@ def _is_uuid(value: str) -> bool:
 
 
 def db_updates() -> list[tuple[str, tuple]]:
-  """Requêtes (SQL, paramètres) qui alignent la base sur ce qui est RÉELLEMENT
-  dans la nouvelle arborescence — calculées depuis le disque, pas depuis le
-  plan de déplacement : rejouer le script répare une base restée en arrière
-  (interruption entre le déplacement et la mise à jour). Les dossiers dont le
-  nom n'est pas un UUID (restes de tests) n'ont pas de ligne : ignorés."""
+  """(SQL, parameters) aligning the database with what is REALLY in the new layout. Computed from the
+  disk, not from the move plan, so a second run repairs an interruption. Folders not named by a UUID
+  have no row and are ignored."""
   queries: list[tuple[str, tuple]] = []
   sources_root, renders_root = paths.sources_root(), paths.renders_root()
   for source_id in sorted(os.listdir(sources_root)) if os.path.isdir(sources_root) else []:

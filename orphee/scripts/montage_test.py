@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""Teste le moteur de montage de bout en bout, sans front.
+"""End to end test of the montage engine, without the front. Calls PAID services in real mode.
 
-Lancé via `docker exec` dans le conteneur olympe-orphee, comme clipper_test.py :
-API HTTP locale, JWT minté via app.auth (pas besoin du mot de passe).
-Tout passe par les endpoints (POST /montage/renders, /montage/batches,
-/montage/validate, suivi /tracking/render/{id}) : la validation, la file et le
-worker sont ceux de la prod, rien n'est contourné.
+Run it with `docker exec` in olympe-orphee, like clipper_test.py. Everything goes through the real
+endpoints, queue and worker.
 
-Contenus d'une analyse clipper déjà faite :
+From the contents of a finished analysis:
   docker exec -it olympe-orphee python3 scripts/montage_test.py --latest
   docker exec -it olympe-orphee python3 scripts/montage_test.py --source <source_id>
   docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 2
@@ -16,13 +13,12 @@ Contenus d'une analyse clipper déjà faite :
   docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 1 --subtitles --sub-lang en
   docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 4 --subtitles --sub-lang en --sub-mode active_word --sub-style box --active-scale 1.15 --uppercase
   docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 4 --subtitles --sub-mode word_reveal --words-per-group 2 --static
-Top (preset top) — URLs dans l'ordre de LECTURE : la première est le rang N, la dernière le rang 1 :
+Top preset, URLs in PLAYING order (the first is rank N, the last rank 1):
   docker exec -it olympe-orphee python3 scripts/montage_test.py --top <url1> <url2> <url3> --starts 10 40 5 --durations 8 8 8
-Paysage (preset landscape_simple) :
+Landscape preset:
   docker exec -it olympe-orphee python3 scripts/montage_test.py --landscape <url> --start 30 --end 45
-Sans rien lancer (scène JSON + résultat de /montage/validate) :
-  docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 1,2 --dry-run
-"""
+Launching nothing (scene JSON and /montage/validate result):
+  docker exec -it olympe-orphee python3 scripts/montage_test.py --latest --moments 1,2 --dry-run"""
 import argparse
 import asyncio
 import json
@@ -54,11 +50,10 @@ CONTAINER = "olympe-orphee"
 POLL_SECONDS = 2.0
 TERMINAL_STATUSES = {"done", "failed", "cancelled"}
 CLIPPER_PRESETS = ("clipper_video", "clipper_cam_game", "clipper_split")
-# Ratio supposé de la source (comme la validation avant téléchargement) : le
-# rendu réajuste le recadrage sur la vraie source et le signale en avertissement.
+# assumed source ratio, as in validation before download; rendering adjusts the crop and warns
 ASSUMED_SOURCE_ASPECT = 16 / 9
 
-# Estimation grossière de la traduction (le vrai coût dépend du modèle et du texte).
+# rough translation estimate; the real cost depends on the model and text
 WORDS_PER_SECOND = 2.5
 TOKENS_PER_WORD = 1.8
 TRANSLATE_PROMPT_OVERHEAD_TOKENS = 300
@@ -86,8 +81,7 @@ def print_header(text: str) -> None:
 
 
 def fmt_error(resp: httpx.Response) -> str:
-  """Corps d'erreur lisible : les erreurs de scène (SCENE_INVALID) sont
-  listées une par ligne avec leur chemin de champ, lot compris."""
+  """Readable error body: scene errors are listed one per line with their field path, batches included."""
   try:
     body = resp.json()
   except ValueError:
@@ -107,7 +101,7 @@ def fmt_error(resp: httpx.Response) -> str:
   return "\n".join(lines)
 
 
-# ── Contenus d'une analyse ───────────────────────────────────────────────────
+# ── Contents of an analysis ─────────────────────────────────────────────────
 
 def moment_seconds(moment: dict) -> float:
   return sum(s["end"] - s["start"] for s in moment["segments"])
@@ -130,7 +124,7 @@ async def load_source(client: httpx.AsyncClient, source_id: str) -> dict:
   if resp.status_code != 200:
     sys.exit(f"✗ Analyse introuvable ({resp.status_code}) : {fmt_error(resp)}")
   source = resp.json()
-  # Même tri que clipper_test.py : les numéros affichés ici sont ceux de --moments.
+  # same order as clipper_test.py: these numbers are the ones --moments takes
   source["moments"] = sorted(source.get("moments") or [], key=lambda m: m.get("score") or 0, reverse=True)
   return source
 
@@ -161,10 +155,10 @@ def pick_moments(source: dict, spec: str) -> list[dict]:
   return [source["moments"][n - 1] for n in numbers]
 
 
-# ── Construction des scènes ──────────────────────────────────────────────────
+# ── Building scenes ─────────────────────────────────────────────────────────
 
 def centered_crop(shape: str) -> dict:
-  """Recadrage centré de la forme demandée sur une source 16:9."""
+  """Centred crop of the requested shape on a 16:9 source."""
   ratio = SHAPE_RATIOS[shape]
   if ratio <= ASSUMED_SOURCE_ASPECT:
     w, h = ratio / ASSUMED_SOURCE_ASPECT, 1.0
@@ -174,9 +168,8 @@ def centered_crop(shape: str) -> dict:
 
 
 def fitted_dest(shape: str, zone: dict, canvas: dict) -> dict:
-  """Plus grande zone au ratio de `shape` (en pixels du canevas) contenue dans
-  `zone`, centrée dedans. Le moteur remplit la zone sans déformer : une zone
-  d'un autre ratio rognerait le recadrage. Le fond reste visible autour."""
+  """Largest area with the ratio of `shape` (canvas pixels) inside `zone`, centred. The engine fills the
+  area without distortion, so another ratio would cut the crop. The background stays visible around."""
   zone_w, zone_h = zone["w"] * canvas["width"], zone["h"] * canvas["height"]
   ratio = SHAPE_RATIOS[shape]
   w_px, h_px = (zone_w, zone_w / ratio) if zone_w / zone_h <= ratio else (zone_h * ratio, zone_h)
@@ -186,7 +179,7 @@ def fitted_dest(shape: str, zone: dict, canvas: dict) -> dict:
 
 
 async def fetch_preset(client: httpx.AsyncClient, preset_id: str, args: argparse.Namespace) -> ScenePreset:
-  """Preset via GET /montage/presets/{id}, puis réglages de la ligne de commande."""
+  """Preset from GET /montage/presets/{id}, then the command line settings."""
   resp = await client.get(f"/montage/presets/{preset_id}")
   if resp.status_code != 200:
     sys.exit(f"✗ Preset '{preset_id}' : {resp.status_code} {fmt_error(resp)}")
@@ -231,16 +224,15 @@ def build_scene(preset: ScenePreset, sources: list) -> dict:
 
 
 def moment_sources(moment: dict) -> list[MomentSource]:
-  """Un clip par segment du contenu (les compilations ont plusieurs segments :
-  une plage unique englobante inclurait les trous entre eux)."""
+  """One clip per segment of the content: a single range would include the gaps between segments."""
   return [MomentSource(moment_id=moment["id"], start=s["start"], end=s["end"]) for s in moment["segments"]]
 
 
-# ── Estimation du coût des sous-titres ───────────────────────────────────────
+# ── Subtitle cost estimate ──────────────────────────────────────────────────
 
 async def estimate_subtitles_cost(clips: list[tuple[dict, MomentSource]], audio_language: str | None, sub_lang: str) -> float:
-  """Whisper par extrait (hors cache) + traduction si la langue diffère.
-  Les lectures de cache sont des SELECT : rien n'est écrit ni facturé ici."""
+  """Whisper per extract (cache aside) plus translation if the language differs. Cache lookups are
+  SELECTs: nothing is written or billed here."""
   translate = needs_translation(audio_language, sub_lang)
   try:
     translate_model = await admin_settings.get_effective("gemini_translate_model", GEMINI_TRANSLATE_MODEL)
@@ -323,7 +315,7 @@ async def dry_run(client: httpx.AsyncClient, labels: list[str], scenes: list[dic
 
 
 async def launch(client: httpx.AsyncClient, mode: str, source_id: str | None, moments: list[dict], scenes: list[dict]) -> list[dict]:
-  """Renvoie les rendus créés (vues `render`)."""
+  """Returns the created renders (`render` views)."""
   if mode == "batch":
     body = {"source_id": source_id, "items": [{"moment_id": m["id"], "scene": s} for m, s in zip(moments, scenes)]}
     resp = await client.post("/montage/batches", json=body)
@@ -346,8 +338,8 @@ def _line(elapsed: float, tag: str, event: dict) -> str:
 
 
 async def track(client: httpx.AsyncClient, renders: list[dict]) -> dict[str, tuple[dict, float]]:
-  """Sonde /tracking/render/{id} toutes les 2 s jusqu'à l'état terminal de
-  chaque rendu. Renvoie {render_id: (événement final, secondes écoulées)}."""
+  """Polls /tracking/render/{id} every 2 s until each render is finished.
+  Returns {render_id: (last event, seconds elapsed)}."""
   t0 = time.monotonic()
   multi = len(renders) > 1
   pending = {r["id"]: i for i, r in enumerate(renders, 1)}
@@ -382,7 +374,7 @@ def _parse_iso(value: str | None) -> datetime | None:
 
 
 def report(user: dict, renders: list[dict], finals: dict[str, tuple[dict, float]], labels: list[str]) -> bool:
-  from app.storage import paths  # import tardif : utile seulement ici
+  from app.storage import paths  # late import: only needed here
 
   all_done = True
   for number, (render, label) in enumerate(zip(renders, labels), 1):

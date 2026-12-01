@@ -17,6 +17,14 @@ from . import media_tokens
 from .auth import require_auth
 
 
+def missing_resource(token: Optional[str], kind: str, resource_id: str, message: str) -> HTTPException:
+  """The answer for a resource that does not exist, made identical to the one for a resource that is
+  someone else's: an invalid token gets 403 either way, so it cannot be used to test identifiers."""
+  if token and media_tokens.verify_media_token(token, kind, resource_id) is None:
+    return HTTPException(status_code=403, detail="Lien de lecture invalide ou expiré.")
+  return HTTPException(status_code=404, detail=message)
+
+
 async def authorize_file_request(
   token: Optional[str], credentials: Optional[HTTPAuthorizationCredentials], conn: psycopg.AsyncConnection,
   kind: str, resource_id: str, owner_id: str,
@@ -33,6 +41,6 @@ async def authorize_file_request(
   if not credentials:
     raise HTTPException(status_code=401, detail="Authentification requise.")
   user = await require_auth(credentials, conn)
-  if str(owner_id) != str(user["id"]) and not user["is_admin"]:
+  if str(owner_id) != str(user["id"]):            # administrators included: see routers/admin_user_content.py
     raise HTTPException(status_code=404, detail="Introuvable.")
   return False

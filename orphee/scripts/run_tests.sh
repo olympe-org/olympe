@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Lance la suite de tests d'Orphée dans le conteneur olympe-orphee.
-# À exécuter depuis la racine du dépôt :
-#   ./orphee/scripts/run_tests.sh                      # toute la suite, en -q
+# Runs Orphée's test suite inside the olympe-orphee container.
+# Run it from the repository root:
+#   ./orphee/scripts/run_tests.sh                      # whole suite, -q
 #   ./orphee/scripts/run_tests.sh -q tests/test_tracking.py -k render
-# Les arguments sont transmis tels quels à pytest (défaut : -q).
-# Le code de l'app n'est PAS copié : il faut qu'il soit déjà dans l'image.
+# Arguments are passed to pytest as is (default: -q).
+# The application code is NOT copied: it must already be in the image.
 set -euo pipefail
 
 CONTAINER="${ORPHEE_CONTAINER:-olympe-orphee}"
@@ -20,13 +20,13 @@ if [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true
   exit 2
 fi
 
-# Copie propre (anciens fichiers supprimés, caches et métadonnées macOS exclus).
+# Clean copy: old files removed, caches and macOS metadata excluded.
 docker exec "$CONTAINER" rm -rf "$APP_DIR/tests" "$APP_DIR/docs"
 COPYFILE_DISABLE=1 tar -C "$SRC" --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.DS_Store' \
   -cf - tests pytest.ini docs requirements.txt requirements-dev.txt \
   | docker exec -i "$CONTAINER" tar -C "$APP_DIR" -xf -
 
-# Dépendances de dev : seulement si pytest est absent.
+# Development dependencies, only if pytest is missing.
 if ! docker exec -w "$APP_DIR" "$CONTAINER" python -c "import pytest, pytest_asyncio" >/dev/null 2>&1; then
   echo "pytest absent du conteneur : installation de requirements-dev.txt…"
   docker exec -w "$APP_DIR" "$CONTAINER" pip install --no-cache-dir -r requirements-dev.txt

@@ -1,9 +1,11 @@
 """Deep links (deeplinks.py) and the emails that carry them: analysis done, batch done, expiry, eviction,
 video ready. The front's base URL is the APP_URL configuration variable."""
 import pytest
+import resend
 
 from app import config, deeplinks
 from app.services import email
+from patching import patch_package
 
 
 def test_every_front_route_is_built_from_the_configured_base_url(monkeypatch):
@@ -30,9 +32,9 @@ def outbox(monkeypatch):
 
   async def user_email(user_id):
     return "me@example.invalid"
-  monkeypatch.setattr(email, "RESEND_API_KEY", "key")
-  monkeypatch.setattr(email, "_get_user_email", user_email)
-  monkeypatch.setattr(email.resend.Emails, "send", lambda payload: sent.append(payload))
+  patch_package(monkeypatch, email, "RESEND_API_KEY", "key")
+  patch_package(monkeypatch, email, "_get_user_email", user_email)
+  monkeypatch.setattr(resend.Emails, "send", lambda payload: sent.append(payload))
   return sent
 
 

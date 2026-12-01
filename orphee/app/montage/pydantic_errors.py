@@ -1,11 +1,10 @@
-"""Traduction des erreurs de structure Pydantic en SceneIssue (chemin au
-format `timeline[2].slots[0].crop`, message en français)."""
+"""Turns Pydantic structure errors into SceneIssue, with paths like `timeline[2].slots[0].crop`.
+Messages are in French, for users."""
 from pydantic import ValidationError
 
 from .errors import SceneIssue
 
-# Champs portant une union discriminée : Pydantic insère la valeur du tag
-# dans le chemin (ex. ("background", "color", "color")) — on la retire.
+# Fields holding a discriminated union: Pydantic inserts the tag into the path, which is removed.
 _UNION_FIELDS = {"timing", "background", "source"}
 _UNION_LISTS = {"components"}
 _TAGS = {"always", "range", "first_seconds", "blur", "color", "ranked_list", "moment", "url"}

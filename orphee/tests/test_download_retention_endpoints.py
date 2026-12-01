@@ -12,6 +12,7 @@ from app.projects import service as projects_service
 from app.routers import video as video_router
 from app.services import yt_dlp
 from app.storage import paths, retention
+from patching import patch_package
 
 ME = "11111111-1111-1111-1111-111111111111"
 JOB_ID = "22222222-2222-2222-2222-222222222222"
@@ -35,28 +36,26 @@ def _job(**overrides):
 
 
 @pytest.fixture
-def api(monkeypatch, storage_base):
+def api(monkeypatch, storage_base, no_regeneration_guard):
   state = {"job": _job(), "inserted": [], "enqueued": [], "touched": [], "active": None, "project": None}
   app = FastAPI()
   app.include_router(video_router.router, prefix="/jobs")
   app.dependency_overrides[require_auth] = lambda: USER
   monkeypatch.setattr(admin_settings, "get_effective", lambda key, fallback, as_of=None: _async(fallback)())
-  monkeypatch.setattr(video_router, "get_job", lambda job_id: None)
   monkeypatch.setattr(video_router, "db_get_job", lambda job_id: _async(dict(state["job"]))())
-  monkeypatch.setattr(video_router, "db_get_active_job_for_user", lambda uid: _async(state["active"])())
   monkeypatch.setattr(yt_dlp, "get_video_info", _async({"title": "Vidéo", "duration": 600}))
-  monkeypatch.setattr(retention, "touch_job_download", lambda job_id: state["touched"].append(job_id) or _async(None)())
+  patch_package(monkeypatch, retention, "touch_job_download", lambda job_id: state["touched"].append(job_id) or _async(None)())
   monkeypatch.setattr(media_tokens, "load_token_user", _async({"id": ME, "token_version": 0, "is_admin": False}))
   monkeypatch.setattr(projects_service, "resolve_launch_project", lambda user, project_id: _async(state["project"] if project_id else None)())
 
-  async def insert(*args):
+  async def insert(*args, **options):      # options: the requested quality and the account's limit
     state["inserted"].append(args)
   monkeypatch.setattr(video_router, "db_insert_job", insert)
 
   async def enqueue(**kw):
     state["enqueued"].append(kw)
     return "task-1"
-  monkeypatch.setattr(task_queue, "enqueue_task", enqueue)
+  patch_package(monkeypatch, task_queue, "enqueue_task", enqueue)
   return state, TestClient(app)
 
 
@@ -84,7 +83,7 @@ def test_the_same_signed_url_downloads_with_download_1_and_refuses_other_tokens(
   render_token = media_tokens.create_media_token(ME, media_tokens.KIND_RENDER_FILE, JOB_ID, 1, 0)[0]
   assert client.get(f"/jobs/{JOB_ID}/download?token={render_token}").status_code == 403                 # a token for another use
   assert client.get(f"/jobs/{JOB_ID}/download?token=n-importe-quoi").status_code == 403
-  assert client.get(f"/jobs/{JOB_ID}/download").status_code == 401                                      # ni jeton ni JWT
+  assert client.get(f"/jobs/{JOB_ID}/download").status_code == 401                                      # neither a media token nor a JWT
 
 
 @pytest.mark.parametrize("file_state", ["expired", "evicted", "deleted"])
@@ -166,7 +165,7 @@ def test_deleting_the_file_keeps_the_row_and_marks_it_deleted(api, monkeypatch):
   state, client = api
   _write_final()
   marked = []
-  monkeypatch.setattr(retention, "mark_job_file_deleted", lambda job_id, st, reason: marked.append((job_id, st, reason)) or _async(None)())
+  patch_package(monkeypatch, retention, "mark_job_file_deleted", lambda job_id, st, reason: marked.append((job_id, st, reason)) or _async(None)())
   response = client.delete(f"/jobs/{JOB_ID}/file")
   assert response.status_code == 200 and response.json()["file_status"] == "deleted"
   assert marked == [(JOB_ID, "deleted", "user_deleted")] and not os.path.exists(paths.job_final_path(ME, JOB_ID))

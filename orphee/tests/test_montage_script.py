@@ -1,6 +1,3 @@
-"""scripts/montage_test.py — les scènes qu'il fabrique doivent passer la
-validation du serveur (régression : --shape 16:9 donnait une zone = tout le
-canevas 9:16, donc un rendu identique au 9:16). Aucun réseau, aucun rendu."""
 import argparse
 import asyncio
 import importlib.util
@@ -61,7 +58,7 @@ def test_shape_option_gives_a_zone_with_the_ratio_of_the_shape(script, shape):
   assert slot["shape"] == shape
   width, height = _pixels(scene)
   assert width / height == pytest.approx(SHAPE_RATIOS[shape], rel=0.005)
-  parse_scene(scene, SceneLimits())  # même validation que /montage/validate et le lancement
+  parse_scene(scene, SceneLimits())
 
 
 def test_16_9_in_the_portrait_canvas_is_full_width_and_centred_with_the_blur_around(script):
@@ -69,7 +66,7 @@ def test_16_9_in_the_portrait_canvas_is_full_width_and_centred_with_the_blur_aro
   dest = scene["timeline"][0]["slots"][0]["dest"]
   assert (dest["x"], dest["w"]) == (0.0, 1.0)
   assert dest["h"] == pytest.approx(0.316406, abs=1e-6)
-  assert dest["y"] == pytest.approx((1 - dest["h"]) / 2, abs=1e-6)  # fond flou au-dessus et en dessous
+  assert dest["y"] == pytest.approx((1 - dest["h"]) / 2, abs=1e-6)  # blurred background above and below
   assert scene["background"]["type"] == "blur"
 
 
@@ -89,8 +86,6 @@ def test_top_and_landscape_scenes_pass_validation(script):
   parse_scene(_scene(script, "top", urls), SceneLimits())
   parse_scene(_scene(script, "landscape_simple", urls[:1]), SceneLimits())
 
-
-# ── Options de sous-titres ──────────────────────────────────────────────────
 
 def test_subtitle_options_end_up_in_the_scene_and_pass_validation(script):
   args = _args(subtitles=True, sub_lang="en", sub_mode="active_word", sub_style="box", uppercase=True,
@@ -121,14 +116,14 @@ def test_max_words_per_line_option_reaches_the_subtitle_track(script, count):
 
 
 def test_incompatible_subtitle_options_are_refused_by_the_command_line(script, monkeypatch):
-  for argv in (["--latest", "--sub-mode", "plain"],                                         # sans --subtitles
-               ["--latest", "--subtitles", "--sub-style", "box", "--sub-mode", "plain"],    # box hors active_word/word_reveal
-               ["--latest", "--subtitles", "--active-scale", "1.5", "--sub-mode", "active_word"],   # hors bornes
-               ["--latest", "--subtitles", "--active-scale", "1.1"],                         # hors active_word
+  for argv in (["--latest", "--sub-mode", "plain"],
+               ["--latest", "--subtitles", "--sub-style", "box", "--sub-mode", "plain"],    # box outside active_word and word_reveal
+               ["--latest", "--subtitles", "--active-scale", "1.5", "--sub-mode", "active_word"],   # out of bounds
+               ["--latest", "--subtitles", "--active-scale", "1.1"],                         # outside active_word
                ["--latest", "--subtitles", "--sub-mode", "active_word", "--words-per-group", "2"],
                ["--latest", "--subtitles", "--words-per-group", "9"],
-               ["--latest", "--max-words-per-line", "4"],                                   # sans --subtitles
-               ["--latest", "--subtitles", "--max-words-per-line", "0"],                    # hors 1..12
+               ["--latest", "--max-words-per-line", "4"],
+               ["--latest", "--subtitles", "--max-words-per-line", "0"],                    # outside 1..12
                ["--latest", "--subtitles", "--max-words-per-line", "13"]):
     monkeypatch.setattr(sys, "argv", ["montage_test.py", *argv])
     with pytest.raises(SystemExit) as error:

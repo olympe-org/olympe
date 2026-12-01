@@ -1,10 +1,3 @@
-"""Câblage des prix sur les réglages admin (brief, suite tâche 4,
-2026-11-18) : "les prix non câblés ne doivent pas être modifiables tant
-qu'ils n'ont aucun effet. Câble les prix (lecture du prix en vigueur au
-moment de l'appel)." Tests d'intégration PostgreSQL RÉELLE (comme
-test_admin_settings.py) — on vérifie le VRAI effet bout en bout, pas un
-mock de admin_settings.get_effective."""
-import uuid
 
 import psycopg
 import pytest
@@ -47,7 +40,7 @@ async def real_db_and_cleanup():
 
 async def test_gemini_input_price_uses_env_fallback_when_never_set():
   input_price, _ = await pricing.gemini_prices_per_million()
-  assert input_price in (0.75, 1.50)  # promo ou standard selon la date — jamais une valeur admin inexistante
+  assert input_price in (0.75, 1.50)
 
 
 async def test_admin_set_gemini_input_price_overrides_env_fallback():
@@ -71,7 +64,7 @@ async def test_admin_set_whisper_price_overrides_env_fallback_in_estimate_analys
 
   cost = await pricing.estimate_analysis_cost(0, 0, whisper_minutes=2.0)
 
-  assert cost == pytest.approx(2.0)  # 2 min * 1.0 $/min, pas le tarif env (0.006)
+  assert cost == pytest.approx(2.0)
 
 
 async def test_admin_set_verify_prices_override_env_fallback():

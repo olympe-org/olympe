@@ -1,15 +1,13 @@
-"""Schéma de scène v1 (Pydantic) — une scène décrit entièrement une vidéo.
+"""Scene schema v1 (Pydantic): a scene fully describes a video.
 
-Conventions (voir orphee/docs/montage_scene_v1.md) :
-- coordonnées et tailles de zones normalisées dans [0, 1], rapportées au canevas ;
-- `size` et `border` des textes : fraction de la HAUTEUR du canevas ;
-- couleurs au format `0xRRGGBB` ;
-- temps en secondes.
+Conventions (docs/montage_scene_v1.md):
+- coordinates and area sizes are normalised in [0, 1] relative to the canvas;
+- text `size` and `border` are fractions of the canvas HEIGHT;
+- colours are `0xRRGGBB`;
+- times are in seconds.
 
-Ce module ne contient que la STRUCTURE (types, bornes simples). Les règles
-qui croisent plusieurs champs (zones dans le canevas, polices au registre,
-crops cohérents, limites, variables) sont dans montage/validation.py, pour
-renvoyer toutes les erreurs d'un coup avec leur chemin."""
+Only the STRUCTURE lives here (types, simple bounds). Rules across fields are in
+montage/validation.py, which reports all errors at once with their paths."""
 from typing import Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -21,6 +19,8 @@ from .constants import (
   ACTIVE_SCALE_MAX, ACTIVE_SCALE_MIN, DEFAULT_ACTIVE_SCALE,
   DEFAULT_FADE_SECONDS, MAX_RANK_MARKER_LENGTH, MAX_VIDEO_MARGIN_PX, MAX_WATERMARK_LENGTH, WATERMARK_DEFAULT_OPACITY_PCT,
   Align, AnimationType, HighlightType, Shape, SubtitleMode,
+  DEFAULT_ACCENT_COLOR, DEFAULT_ACCENT_TEXT_COLOR, DEFAULT_TITLE_LINE_HEIGHT, MAX_BELOW_GAP,
+  MAX_HIGHLIGHTED_WORDS, MAX_RANK_GAP, MAX_TITLE_LINE_HEIGHT, MIN_TITLE_LINE_HEIGHT, DecorationType, TextOverflow,
 )
 from .fonts import DEFAULT_FONT_KEY
 
@@ -34,10 +34,10 @@ class _Model(BaseModel):
   model_config = ConfigDict(extra="forbid")
 
 
-# ── Géométrie ────────────────────────────────────────────────────────────────
+# ── Geometry ─────────────────────────────────────────────────────────────────
 
 class Rect(_Model):
-  """Zone normalisée (x, y = coin haut-gauche)."""
+  """Normalised area (x, y = top left corner)."""
   x: Unit
   y: Unit
   w: PositiveUnit
@@ -45,15 +45,15 @@ class Rect(_Model):
 
 
 class TextDest(_Model):
-  """Bande horizontale [x, x+w] dans laquelle le texte est aligné ; `y` =
-  haut de la boîte du texte. Un texte plus large que `w` passe à la ligne."""
+  """Horizontal band [x, x+w] in which text is aligned; `y` is the top of the text box.
+  Text wider than `w` wraps."""
   x: Unit
   y: Unit
   w: PositiveUnit
   align: Align = "center"
 
 
-# ── Textes ───────────────────────────────────────────────────────────────────
+# ── Texts ─────────────────────────────────────────────────────────────────
 
 class TextStyle(_Model):
   font: str = DEFAULT_FONT_KEY
@@ -66,7 +66,7 @@ class TextStyle(_Model):
 
 class Animation(_Model):
   type: AnimationType = "none"
-  # None = durée par défaut du type (constants.DEFAULT_ANIMATION_SECONDS).
+  # None: the type's default duration (constants.DEFAULT_ANIMATION_SECONDS).
   duration: Optional[Annotated[float, Field(gt=0.0, le=10.0)]] = None
 
 
@@ -88,18 +88,40 @@ class TimingFirstSeconds(_Model):
 Timing = Annotated[Union[TimingAlways, TimingRange, TimingFirstSeconds], Field(discriminator="type")]
 
 
+class TextDecoration(_Model):
+  """Title style. Its PRESENCE switches the text to the browser layout (montage/title_render.py):
+  line boxes of `line_height` × font size, one baseline per line; `style.border` is then ignored."""
+  type: DecorationType = "plain"
+  # Indices (0-based) in text.split(); an index outside the text is ignored.
+  words: Annotated[list[Annotated[int, Field(ge=0)]], Field(max_length=MAX_HIGHLIGHTED_WORDS)] = []
+  accent: Color = DEFAULT_ACCENT_COLOR
+  accent_text: Color = DEFAULT_ACCENT_TEXT_COLOR
+  line_height: Annotated[float, Field(ge=MIN_TITLE_LINE_HEIGHT, le=MAX_TITLE_LINE_HEIGHT)] = DEFAULT_TITLE_LINE_HEIGHT
+
+
+class TextBelow(_Model):
+  """Places a text under another one of the SAME list: its top = the other's top + its rendered
+  lines × their height + `gap` (fraction of the canvas height). `dest.y` is then ignored."""
+  id: Annotated[str, Field(min_length=1, max_length=64)]
+  gap: Annotated[float, Field(ge=0.0, le=MAX_BELOW_GAP)] = 0.0
+
+
 class TextElement(_Model):
-  """Texte global (timing en temps de la vidéo finale) ou de clip (timing
-  relatif au début du clip). Peut contenir des variables {{...}}."""
+  """Global text (timed on the final video) or clip text (timed from the start of the clip).
+  May contain {{...}} variables."""
   id: Annotated[str, Field(min_length=1, max_length=64)]
   text: str
   dest: TextDest
   style: TextStyle
   animation: Animation = Animation()
   timing: Timing = TimingAlways()
+  decoration: Optional[TextDecoration] = None
+  below: Optional[TextBelow] = None
+  # "ellipsis": one single line, cut with "…" when wider than dest.w.
+  overflow: TextOverflow = "wrap"
 
 
-# ── Fond ─────────────────────────────────────────────────────────────────────
+# ── Background ────────────────────────────────────────────────────────────
 
 class BackgroundBlur(_Model):
   type: Literal["blur"] = "blur"
@@ -113,7 +135,7 @@ class BackgroundColor(_Model):
 Background = Annotated[Union[BackgroundBlur, BackgroundColor], Field(discriminator="type")]
 
 
-# ── Sous-titres ──────────────────────────────────────────────────────────────
+# ── Subtitles ────────────────────────────────────────────────────────────────
 
 class SubtitleStyle(_Model):
   font: str = DEFAULT_FONT_KEY
@@ -123,15 +145,14 @@ class SubtitleStyle(_Model):
   border_color: Color = DEFAULT_BORDER_COLOR
 
 
-# Rayon, marge et décalage : fraction de la HAUTEUR du canevas (comme `size`).
+# Radius, padding and offset: fractions of the canvas HEIGHT, like `size`.
 BoxRadius = Annotated[float, Field(ge=0.0, le=MAX_BOX_RADIUS)]
 BoxPadding = Annotated[float, Field(ge=0.0, le=MAX_BOX_PADDING)]
 
 
 class HighlightStyle(_Model):
-  """Mise en avant du mot. `color` : le mot prend `highlight_color` (karaoke_fill,
-  active_word ; sans effet en word_reveal). `box` (active_word, word_reveal) :
-  pastille derrière le mot, le texte garde sa couleur."""
+  """Word highlighting. `color`: the word takes `highlight_color` (karaoke_fill, active_word; no effect
+  in word_reveal). `box` (active_word, word_reveal): a pill behind the word, whose colour is unchanged."""
   type: HighlightType = "color"
   box_color: Color = "0xFFD700"
   box_opacity: Unit = 1.0
@@ -146,7 +167,7 @@ class SubtitleShadow(_Model):
 
 
 class LineBox(_Model):
-  """Fond derrière toute la ligne (lisibilité sur vidéo claire)."""
+  """Background behind the whole line, for readability on bright video."""
   color: Color = "0x000000"
   opacity: Unit = 0.55
   radius: BoxRadius = 0.012
@@ -163,23 +184,22 @@ class SubtitleTrack(_Model):
   max_words_per_line: Annotated[int, Field(ge=1, le=MAX_WORDS_PER_LINE_LIMIT)] = DEFAULT_MAX_WORDS_PER_LINE
   uppercase: bool = False
   words_per_group: Annotated[int, Field(ge=1, le=MAX_WORDS_PER_GROUP)] = 1
-  # Animation INTÉGRÉE à chaque mode (jamais de déplacement de la mise en page) ;
-  # False : rendu totalement statique.
+  # Animation built into each mode (never moves the layout); False: static.
   animated: bool = True
-  # active_word : grossissement du mot actif autour de son centre (1 = aucun).
+  # active_word: scale of the active word around its centre (1 = none).
   active_scale: Annotated[float, Field(ge=ACTIVE_SCALE_MIN, le=ACTIVE_SCALE_MAX)] = DEFAULT_ACTIVE_SCALE
   shadow: Optional[SubtitleShadow] = None
   line_box: Optional[LineBox] = None
 
 
-# ── Composants ───────────────────────────────────────────────────────────────
+# ── Components ────────────────────────────────────────────────────────────
 
 class RankedItem(_Model):
-  rank: Annotated[str, Field(max_length=16)]
+  rank: Annotated[str, Field(max_length=MAX_RANK_MARKER_LENGTH)]
   title: str
   subtitle: Optional[str] = None
-  # Index (0-based) du clip de la timeline lié à cet item ; None = teaser
-  # (item texte seul, révélé dans les `teaser_seconds` finales de la vidéo).
+  # 0-based index of the timeline clip of this item; None = teaser (a text-only item revealed in the
+  # last `teaser_seconds` of the video).
   clip: Optional[Annotated[int, Field(ge=0)]] = None
   rank_style: Optional[TextStyle] = None
   title_style: Optional[TextStyle] = None
@@ -187,22 +207,29 @@ class RankedItem(_Model):
 
 
 class RankedList(_Model):
-  """Liste classée (le « Top ») en primitive générique : items affichés de
-  haut en bas dans l'ordre de la liste, chacun révélé quand son clip joue."""
+  """Generic ranked list (the "Top"): items shown from top to bottom in list order, each revealed when
+  its clip plays."""
   type: Literal["ranked_list"] = "ranked_list"
   id: Annotated[str, Field(min_length=1, max_length=64)]
   zone: Rect
   items: list[RankedItem] = []
-  # Largeur (fraction du canevas) réservée au rang ; le titre commence après.
+  # Width (fraction of the canvas) reserved for the rank; the title starts after it.
   rank_column_width: Unit = 0.1111
   title_align: Align = "left"
+  # Any of the next three set to a non-default value switches the WHOLE list to the layout by font
+  # metrics: marker and title of a place centred on the same axis.
+  rank_align: Literal["left", "center"] = "left"
+  # Fraction of the canvas WIDTH. When set, the widest marker W is measured by the server: markers
+  # are aligned in [0, W], titles start at W + rank_gap, and rank_column_width is ignored.
+  rank_gap: Optional[Annotated[float, Field(ge=0.0, le=MAX_RANK_GAP)]] = None
+  title_overflow: TextOverflow = "wrap"
   rank_style: TextStyle
   title_style: TextStyle
   subtitle_style: Optional[TextStyle] = None
   title_animation: Animation = Animation(type="fade")
   highlight_active: bool = False
   inactive_color: Color = DEFAULT_INACTIVE_COLOR
-  # None = MONTAGE_RANKED_LIST_VISIBLE_ITEMS ; au-delà, fenêtre glissante.
+  # None: MONTAGE_RANKED_LIST_VISIBLE_ITEMS; beyond it the list scrolls.
   visible_items: Optional[Annotated[int, Field(ge=1, le=20)]] = None
   teaser_seconds: Optional[Annotated[float, Field(gt=0.0)]] = None
   # true: the items are DERIVED from the extracts (each clip's title, subtitle and marker) and `items`
@@ -217,7 +244,7 @@ Component = Annotated[Union[RankedList], Field(discriminator="type")]
 # ── Timeline ─────────────────────────────────────────────────────────────────
 
 class MomentSource(_Model):
-  """Extrait du clipper — start/end en secondes de la vidéo SOURCE."""
+  """Clipper extract: start and end in seconds of the SOURCE video."""
   type: Literal["moment"] = "moment"
   moment_id: str
   start: Seconds
@@ -225,7 +252,7 @@ class MomentSource(_Model):
 
 
 class UrlSource(_Model):
-  """Montage classique — une URL (YouTube, Instagram, TikTok...)."""
+  """Classic montage: a URL (YouTube, Instagram, TikTok...)."""
   type: Literal["url"] = "url"
   url: Annotated[str, Field(min_length=8, max_length=2048)]
   start: Seconds
@@ -236,8 +263,8 @@ ClipSource = Annotated[Union[MomentSource, UrlSource], Field(discriminator="type
 
 
 class Slot(_Model):
-  """Couche vidéo : `crop` (zone normalisée de la source, au ratio de
-  `shape`) rendue en mode « cover » dans `dest` (zone du canevas)."""
+  """Video layer: `crop` (normalised area of the source, with the ratio of `shape`) rendered in "cover"
+  mode into `dest` (area of the canvas)."""
   shape: Shape
   dest: Rect
   crop: Rect = Rect(x=0.0, y=0.0, w=1.0, h=1.0)
@@ -266,7 +293,7 @@ class Clip(_Model):
   audio: Audio = Audio()
 
 
-# ── Scène ────────────────────────────────────────────────────────────────────
+# ── Scene ────────────────────────────────────────────────────────────────────
 
 class Canvas(_Model):
   width: Annotated[int, Field(gt=0)]

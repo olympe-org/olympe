@@ -1,4 +1,4 @@
-"""Sondage des fichiers vidéo (ffprobe) — dimensions, audio, durée."""
+"""Video file probing (ffprobe): dimensions, audio, duration."""
 import asyncio
 import json
 from dataclasses import dataclass

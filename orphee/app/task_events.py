@@ -1,9 +1,6 @@
-"""Bus d'événements SSE pour la file (brief phase A, point 6) : une connexion
-LISTEN persistante côté API, réveil quasi instantané des générateurs SSE sur
-NOTIFY (payload = id de tâche uniquement), reconnexion automatique, et repli
-sur un polling lent (pas rapide) tant que la connexion LISTEN est en panne —
-jamais de dépendance dure à ce mécanisme, juste une optimisation de latence.
-"""
+"""Event bus of the live streams: one LISTEN connection in the API wakes them almost instantly on
+NOTIFY (payload: the task id), reconnects by itself and falls back to slow polling while down.
+Only a latency optimisation, never a dependency."""
 import asyncio
 
 import psycopg
@@ -27,9 +24,7 @@ class TaskEventBus:
       self._task.cancel()
 
   async def wait_for_change(self) -> None:
-    """Attend soit un NOTIFY, soit l'expiration d'un délai de repli — ne
-    lève jamais, l'appelant (générateur SSE) relit toujours la base derrière
-    quoi qu'il arrive, ce n'est qu'une optimisation de latence."""
+    """Waits for a NOTIFY or the fallback delay. Never raises: callers read the database anyway."""
     timeout = SSE_SAFETY_TIMEOUT_SECONDS if self.connected else SSE_DISCONNECTED_POLL_SECONDS
     try:
       await asyncio.wait_for(self._event.wait(), timeout=timeout)
@@ -56,6 +51,5 @@ class TaskEventBus:
         backoff = min(backoff * 2, 30.0)
 
 
-# Singleton applicatif : une seule connexion LISTEN pour tout le process API
-# (démarrée dans main.py), partagée par tous les générateurs SSE.
+# One LISTEN connection for the whole API process (started in main.py).
 bus = TaskEventBus()

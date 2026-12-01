@@ -4,11 +4,8 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL:
   raise RuntimeError("DATABASE_URL is not set. Provide it via docker-compose/.env")
 
-# Racine du volume de stockage — SEUL app/storage/ construit des chemins
-# dessous (voir orphee/docs/storage.md). STORAGE_ROOT reste la racine des
-# anciens "jobs" (compilations/téléchargements simples), rangés par
-# utilisateur ; tout le reste (sources, rendus, temporaires) vit sous
-# STORAGE_BASE.
+# Root of the storage volume. Only app/storage/ builds paths under it (docs/storage.md).
+# STORAGE_ROOT keeps the per-user download folders; sources, renders and temporary files live under STORAGE_BASE.
 STORAGE_BASE = os.getenv("STORAGE_BASE", "/storage")
 STORAGE_ROOT = os.getenv("STORAGE_ROOT", os.path.join(STORAGE_BASE, "jobs"))
 
@@ -18,96 +15,78 @@ if not JWT_SECRET:
 
 JWT_EXPIRE_HOURS = int(os.getenv("JWT_EXPIRE_HOURS", "72"))
 
-RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
+# `fake`: paid providers are never called (app/llm_mode.py). Any value other than real/fake stops the
+# startup, so that a typo never falls back to real calls.
+LLM_MODE = (os.getenv("LLM_MODE") or "real").strip().lower()
+if LLM_MODE not in ("real", "fake"):
+  raise RuntimeError(f"LLM_MODE invalide : '{LLM_MODE}' (attendu : real ou fake).")
+
+
+def _paid_key(name: str) -> str:
+  """Key of a paid service, always empty in fake mode."""
+  return "" if LLM_MODE == "fake" else os.getenv(name, "")
+
+
+RESEND_API_KEY = _paid_key("RESEND_API_KEY")
 RESEND_FROM    = os.getenv("RESEND_FROM", "notifications@vexia.studio")
 # Base URL of the FRONT: deep links in emails and notifications, and the share link `{APP_URL}/v/{token}`.
 APP_URL        = os.getenv("APP_URL", "https://vexia.studio")
 API_URL        = os.getenv("API_URL", "https://orphee.olympe.center")
 
-# ── Clipper IA ──────────────────────────────────────────────────────────────
-# Clés optionnelles (comme RESEND_API_KEY) : le service démarre sans, chaque
-# fonctionnalité clipper échoue explicitement à l'appel si sa clé manque,
-# plutôt que de bloquer tout le conteneur au démarrage pour une feature
-# encore derrière un feature flag.
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+# ── AI clipper ──────────────────────────────────────────────────────────────
+# Keys are optional: the service starts without them and each feature fails explicitly when called.
+OPENAI_API_KEY = _paid_key("OPENAI_API_KEY")
+GEMINI_API_KEY = _paid_key("GEMINI_API_KEY")
 
-# Modèle de transcription isolé derrière services/transcribe.py — whisper-1
-# est le seul modèle OpenAI à donner des timestamps par mot aujourd'hui, mais
-# il est annoncé en dépréciation (26/02/2027) : ce nom doit pouvoir changer
-# sans toucher au reste du pipeline.
+# Only used through services/transcribe.py, so it can be replaced here. whisper-1 provides the
+# word timestamps the pipeline needs.
 TRANSCRIBE_MODEL = os.getenv("TRANSCRIBE_MODEL", "whisper-1")
 
-# Pas de défaut deviné : la doc Gemini cite plusieurs noms de modèle Flash
-# selon la version de page consultée. À fixer explicitement après vérification
-# contre ai.google.dev/gemini-api/docs/models.
+# No default on purpose: set it to a model name checked against ai.google.dev/gemini-api/docs/models.
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "")
 
-# Désactivé par défaut : le nom exact du paramètre SDK pour le mode agentic
-# n'a pas pu être vérifié sans accès réseau. À activer après vérification
-# contre la doc google-genai live, lors du premier test réel.
+# Off by default: check the SDK parameter against the google-genai documentation before enabling it.
 GEMINI_AGENTIC_MODE = os.getenv("GEMINI_AGENTIC_MODE", "false").lower() == "true"
 
-# Modèle léger pour l'étape verify (brief qualité, 2026-11-17) — relit chaque
-# contenu détecté contre ses propres segments pour attraper un texte associé
-# au mauvais timecode. Pas de défaut deviné (même logique que GEMINI_MODEL) :
-# à fixer explicitement (ex. un Flash-Lite) après vérification contre la doc.
+# Light model for the verify step, which checks each moment against its own segments to catch a text
+# attached to the wrong timecode. No default on purpose, like GEMINI_MODEL.
 GEMINI_VERIFY_MODEL = os.getenv("GEMINI_VERIFY_MODEL", "")
 
-# Langue des textes d'AFFICHAGE (historique, interface, mails) — distincte de
-# la langue de PUBLICATION (celle des sous-titres/piste audio, résolue par
-# analyse via audio_language). Pas encore exposée dans l'UI : un seul réglage
-# global pour l'instant, par compte/site plus tard.
+# Language of the DISPLAY texts (history, interface, e-mails). The PUBLICATION language (subtitles,
+# audio track) is resolved per analysis from audio_language. One global value for now.
 SITE_LANGUAGE = os.getenv("SITE_LANGUAGE", "fr")
 
-# Durée max de la plage analysée en une fois (secondes).
+# Longest range analysed in one request, in seconds.
 CLIPPER_MAX_ANALYSIS_SECONDS = int(os.getenv("CLIPPER_MAX_ANALYSIS_SECONDS", "3600"))
 
-# Analyse par tranches (brief qualité, suite, 2026-11-17) : "single" = un
-# seul appel Gemini sur la vidéo entière (comportement historique) ;
-# "chunked" = découpage en tranches, un appel par tranche, en parallèle.
-# Passé en défaut après test réel validé (--repeat 3 chunked MEDIUM : 9-10
-# contenus/run, aucun run raté, ~0,31 $/analyse) — "single" reste
-# disponible pour comparer.
+# "single": one Gemini call for the whole video. "chunked": one call per slice, in parallel.
+# "single" is kept for comparison.
 CLIPPER_ANALYSIS_MODE = os.getenv("CLIPPER_ANALYSIS_MODE", "chunked")
 
-# Taille des tranches et chevauchement entre tranches voisines — 3 min de
-# chevauchement par défaut = la durée max d'un "solo" (SOLO_COMPILATION_MAX_
-# SECONDS), pour qu'aucun moment ne puisse être à cheval sur une frontière
-# sans être entièrement visible dans au moins une tranche.
+# Slice length and overlap between neighbours. The overlap equals the longest "solo"
+# (SOLO_COMPILATION_MAX_SECONDS), so every moment is fully visible in at least one slice.
 CLIPPER_CHUNK_SECONDS = float(os.getenv("CLIPPER_CHUNK_SECONDS", "600"))
 CLIPPER_CHUNK_OVERLAP_SECONDS = float(os.getenv("CLIPPER_CHUNK_OVERLAP_SECONDS", "180"))
 
-# Appels Gemini en parallèle en mode chunked — borne le débit vers l'API
-# (quota/rate-limit) et la charge locale (extraction ffmpeg par tranche).
+# Parallel Gemini calls in chunked mode: bounds the API rate and the local ffmpeg load.
 CLIPPER_CHUNK_CONCURRENCY = int(os.getenv("CLIPPER_CHUNK_CONCURRENCY", "3"))
 
-# Valeur par défaut de `transcribe` à la création d'une source — pas encore
-# passé à false par défaut (en préparation : transcription à la demande des
-# seuls clips rendus, phase 4), mais configurable sans toucher au code.
+# Default of `transcribe` for a new source.
 CLIPPER_TRANSCRIBE_DEFAULT = os.getenv("CLIPPER_TRANSCRIBE_DEFAULT", "true").lower() == "true"
 
-# Limite le nombre de threads ffmpeg du proxy 720p — il tourne en parallèle
-# de Gemini/Whisper (diagnostic de contention CPU), ne doit pas affamer le
-# reste du conteneur. 0/vide = pas de limite (laisse ffmpeg décider).
+# ffmpeg threads for the 720p proxy, which runs alongside Gemini and Whisper and must not starve
+# the container. 0 or empty: let ffmpeg decide.
 CLIPPER_PROXY_FFMPEG_THREADS = int(os.getenv("CLIPPER_PROXY_FFMPEG_THREADS", "2"))
 
-# Rétention des fichiers : voir la section « Stockage » en fin de fichier.
+# File retention: see the "Storage" section at the end of this file.
 
-# Plateformes qui passent par le proxy résidentiel (Raspberry Pi) — Twitch en
-# est exclu par défaut, pas bloqué depuis l'IP du serveur.
+# Platforms downloaded through the residential proxy (Raspberry Pi). Twitch does not block the server.
 YTDLP_PROXY_PLATFORMS = {
   p.strip() for p in os.getenv("YTDLP_PROXY_PLATFORMS", "youtube,instagram,tiktok").split(",") if p.strip()
 }
 
-# Fichier de cookies optionnel, au cas où Instagram exige une connexion.
-INSTAGRAM_COOKIES_FILE = os.getenv("INSTAGRAM_COOKIES_FILE", "")
-
-# Coût estimé par analyse (admin) — tarifs gemini-3.7-flash input/output
-# distincts (le coût de sortie est nettement plus cher que l'entrée, les
-# confondre sous-estime fortement le coût réel). Promo jusqu'au 31/12/2026
-# d'après la doc au moment de l'implémentation, à reconfirmer sur
-# ai.google.dev/gemini-api/docs/pricing si le tarif semble décaler après coup.
+# Estimated cost of an analysis, shown to admins. Output tokens cost far more than input tokens, so
+# both are priced separately. Check the rates at ai.google.dev/gemini-api/docs/pricing.
 GEMINI_INPUT_PRICE_PER_M_PROMO     = float(os.getenv("GEMINI_INPUT_PRICE_PER_M_PROMO", "0.75"))
 GEMINI_OUTPUT_PRICE_PER_M_PROMO    = float(os.getenv("GEMINI_OUTPUT_PRICE_PER_M_PROMO", "3.75"))
 GEMINI_INPUT_PRICE_PER_M_STANDARD  = float(os.getenv("GEMINI_INPUT_PRICE_PER_M_STANDARD", "1.50"))
@@ -116,157 +95,109 @@ GEMINI_PROMO_END_DATE              = os.getenv("GEMINI_PROMO_END_DATE", "2026-12
 
 WHISPER_PRICE_PER_MINUTE = float(os.getenv("WHISPER_PRICE_PER_MINUTE", "0.006"))
 
-# Tarifs de l'étape verify — modèle distinct de GEMINI_MODEL (généralement
-# moins cher), logués et affichés à part (jamais mélangés à cost_estimate,
-# brief qualité point 2). Pas de défaut deviné : 0 tant que non configuré,
-# plutôt qu'un tarif inventé qui fausserait silencieusement le coût affiché.
+# Rates of the verify step, which uses its own (usually cheaper) model and is reported apart from
+# cost_estimate. 0 until configured: a guessed rate would silently distort the displayed cost.
 GEMINI_VERIFY_INPUT_PRICE_PER_M  = float(os.getenv("GEMINI_VERIFY_INPUT_PRICE_PER_M", "0"))
 GEMINI_VERIFY_OUTPUT_PRICE_PER_M = float(os.getenv("GEMINI_VERIFY_OUTPUT_PRICE_PER_M", "0"))
 
-# Réglage du "thinking" Gemini — MEDIUM par défaut, explicite (c'est déjà le
-# défaut propre du modèle gemini-3.7-flash quand rien n'est réglé, mais
-# l'écrire ici fixe le comportement indépendamment d'un futur changement de
-# défaut côté Google ; surchargeable par run via scripts/clipper_test.py
-# --thinking-level, voir brief variabilité). Pour Gemini 3+, thinking_level
-# (LOW/MEDIUM/HIGH — MINIMAL est explicitement rejeté par l'API pour ce
-# modèle) remplace thinking_budget, déprécié sur cette génération : poser les
-# deux à la fois lève une erreur API (pas de priorité silencieuse côté SDK,
-# vérifié contre la doc Gemini 3 au 17/11/2026). thinking_budget reste
-# disponible ici seulement pour un modèle Gemini 2.5 ou antérieur.
+# Gemini thinking level, set explicitly so that a change of the provider's default changes nothing here.
+# Gemini 3+ takes thinking_level (LOW, MEDIUM or HIGH; MINIMAL is rejected). thinking_budget is only
+# for Gemini 2.5 and older: sending both is an API error. scripts/clipper_test.py can override it.
 GEMINI_THINKING_BUDGET = int(os.getenv("GEMINI_THINKING_BUDGET")) if os.getenv("GEMINI_THINKING_BUDGET") else None
 GEMINI_THINKING_LEVEL  = os.getenv("GEMINI_THINKING_LEVEL", "MEDIUM") or None
 
-# Recalage sans transcription (transcribe=false, brief point 7) : pas de mots
-# pour caler précisément les bornes, on cale sur le silence ffmpeg le plus
-# proche dans une fenêtre de recherche autour de la borne brute de Gemini —
-# repli sur cette borne brute si aucun silence n'y est trouvé.
+# Without transcription (transcribe=false) there are no word timings: each boundary snaps to the
+# nearest silence found within this window, or keeps Gemini's value.
 SILENCE_SEARCH_WINDOW_SECONDS = float(os.getenv("SILENCE_SEARCH_WINDOW_SECONDS", "1.5"))
 SILENCE_NOISE_DB              = os.getenv("SILENCE_NOISE_DB", "-30dB")
 SILENCE_MIN_DURATION_SECONDS  = float(os.getenv("SILENCE_MIN_DURATION_SECONDS", "0.1"))
 
-# ── File d'attente (phase A, orphee/docs/task_queue_architecture.md) ───────
-# Un seul service worker en phase A/B ("clipper" + "video" — tâche 6,
-# 2026-11-18, téléchargement simple) — WORKER_QUEUES est une liste pour
-# pouvoir scinder en plusieurs services dès la phase D (analyse vs rendu)
-# sans changer le code, seulement la config Docker.
+# ── Task queue (docs/task_queue_architecture.md) ────────────────────────────
+# Queues served by a worker. A list, so that they can be split over several services by
+# configuration only.
 WORKER_QUEUES = [q.strip() for q in os.getenv("WORKER_QUEUES", "clipper,video").split(",") if q.strip()]
 WORKER_CONCURRENCY = int(os.getenv("WORKER_CONCURRENCY", "2"))
 
-# Bail nettement plus long que l'intervalle de heartbeat (brief phase A,
-# point 1) : plusieurs battements manqués doivent pouvoir arriver (blip DB
-# transitoire) sans qu'un worker toujours vivant perde sa tâche pour autant.
+# The lease is much longer than the heartbeat interval: a live worker keeps its task through a few
+# missed beats (for instance a short database outage).
 WORKER_LEASE_SECONDS = int(os.getenv("WORKER_LEASE_SECONDS", "120"))
 WORKER_HEARTBEAT_SECONDS = int(os.getenv("WORKER_HEARTBEAT_SECONDS", "10"))
 
-# Plafond dur de tâches simultanées (leased/running) par utilisateur, toutes
-# files confondues — équité (brief phase A, point 4) : au-delà, les tâches
-# de cet utilisateur restent `queued` même si un worker est libre, pour
-# qu'un autre utilisateur ne soit jamais bloqué derrière une rafale.
+# Hard limit of leased or running tasks per user, all queues together. Beyond it the user's tasks
+# stay queued, so that one burst never blocks other users.
 WORKER_MAX_CONCURRENT_TASKS_PER_USER = int(os.getenv("WORKER_MAX_CONCURRENT_TASKS_PER_USER", "2"))
 
-# Délai de relance après un échec transitoire : backoff exponentiel +
-# jitter (RETRY_BACKOFF_BASE_SECONDS/MAX/JITTER_RATIO, brief phase B,
-# tâche 2, plus loin dans ce fichier) — remplace l'ancien délai fixe.
+# Retries after a transient failure use exponential backoff with jitter (RETRY_BACKOFF_* below).
 
-# Intervalle du reaper (tâches dont le bail a expiré sans heartbeat — worker
-# mort/gelé, brief phase A, point 1).
+# How often the reaper recovers tasks whose lease expired without a heartbeat (dead or frozen worker).
 WORKER_REAPER_INTERVAL_SECONDS = int(os.getenv("WORKER_REAPER_INTERVAL_SECONDS", "30"))
 
-# Délai laissé aux tâches en cours pour se terminer naturellement sur
-# SIGTERM avant annulation forcée (brief phase A, point 5) — doit rester
-# sous le `stop_grace_period` du service Docker, sans quoi Docker enverrait
-# un SIGKILL avant que ce délai n'ait eu l'occasion de jouer.
+# Time left to running tasks after SIGTERM before they are cancelled. Must stay below the Docker
+# `stop_grace_period`, or SIGKILL arrives first.
 WORKER_SHUTDOWN_GRACE_SECONDS = int(os.getenv("WORKER_SHUTDOWN_GRACE_SECONDS", "150"))
 
-# Logs persistants (brief phase A, résistance, suite, 2026-11-18) : `docker
-# logs` est perdu à chaque rebuild/recreate du conteneur (stockage propre au
-# conteneur, pas au volume) — app/log_setup.py écrit en PLUS dans ce
-# répertoire, sur le volume orphee-storage partagé par orphee/orphee-worker,
-# qui lui survit à un rebuild. Taille bornée (fichier courant + N archives)
-# pour ne jamais remplir le disque.
+# `docker logs` is lost when a container is recreated, so app/log_setup.py also writes to the shared
+# storage volume. Size is bounded (current file plus N backups).
 APP_LOG_DIR          = os.getenv("APP_LOG_DIR", os.path.join(STORAGE_BASE, "logs"))
-APP_LOG_MAX_BYTES     = int(os.getenv("APP_LOG_MAX_BYTES", str(10 * 1024 * 1024)))  # 10 Mio/fichier
-APP_LOG_BACKUP_COUNT = int(os.getenv("APP_LOG_BACKUP_COUNT", "5"))  # + 5 archives -> 60 Mio max/rôle
+APP_LOG_MAX_BYTES     = int(os.getenv("APP_LOG_MAX_BYTES", str(10 * 1024 * 1024)))  # 10 MiB per file
+APP_LOG_BACKUP_COUNT = int(os.getenv("APP_LOG_BACKUP_COUNT", "5"))  # + 5 backups: 60 MiB at most per role
 
-# Filet de sécurité (brief phase A, résistance, suite, 2026-11-18) : un appel
-# Gemini/Whisper qui ne répond plus ne doit jamais bloquer indéfiniment —
-# asyncio.to_thread() ne peut pas être interrompu de force (aucun moyen sûr
-# de tuer un thread Python en cours), donc une limite explicite est le seul
-# filet possible. Large : bien au-dessus d'un appel normal (observé : 50-70s
-# par tranche), pour ne jamais couper un appel légitime juste lent.
+# A hung Gemini or Whisper call cannot be interrupted (asyncio.to_thread cannot kill a thread), so
+# an explicit timeout is the only safety net. Kept well above a normal slice call (about a minute).
 GEMINI_CALL_TIMEOUT_SECONDS  = int(os.getenv("GEMINI_CALL_TIMEOUT_SECONDS", "600"))
 WHISPER_CALL_TIMEOUT_SECONDS = int(os.getenv("WHISPER_CALL_TIMEOUT_SECONDS", "600"))
 
-# Rafraîchissement SSE (brief tâche 1, 2026-11-18) : quand LISTEN/NOTIFY
-# fonctionne, ce délai ne sert que de filet de sécurité (un NOTIFY manqué,
-# ex. redémarrage du process entre deux notifys) — abaissé à 2s (au lieu de
-# 15s) pour qu'une tâche encore "en file" (rien à notifier tant qu'aucun
-# worker ne l'a prise) reste visible sans attendre inutilement. Repli plus
-# lent si LISTEN est en panne, pour ne pas remettre la base sous pression.
+# Live stream (SSE) refresh. With LISTEN/NOTIFY working this only covers a missed notification and
+# keeps a queued task visible; the slower fallback spares the database when LISTEN is down.
 SSE_SAFETY_TIMEOUT_SECONDS      = float(os.getenv("SSE_SAFETY_TIMEOUT_SECONDS", "2.0"))
 SSE_DISCONNECTED_POLL_SECONDS   = float(os.getenv("SSE_DISCONNECTED_POLL_SECONDS", "3.0"))
 
-# ── File d'attente, phase B (tâche 2, 2026-11-18) ───────────────────────────
+# ── Task queue: shared resources, retries and circuit breaker ───────────────
 #
-# Créneaux de ressources globaux — limitent la concurrence RÉELLE sur une
-# ressource partagée, tous workers confondus (orphee_task_resource_slots).
-# "pi_download" : un seul Raspberry Pi résidentiel, 1 par défaut (augmenter
-# demanderait de vérifier sa bande passante réelle en prod avant tout).
+# Server-wide slots limiting the real concurrency on a shared resource, across all workers
+# (orphee_task_resource_slots). "pi_download": there is a single residential Raspberry Pi.
 RESOURCE_SLOTS_PI_DOWNLOAD   = int(os.getenv("RESOURCE_SLOTS_PI_DOWNLOAD", "1"))
 RESOURCE_SLOTS_GEMINI        = int(os.getenv("RESOURCE_SLOTS_GEMINI", "3"))
 RESOURCE_SLOTS_FFMPEG_CPU    = int(os.getenv("RESOURCE_SLOTS_FFMPEG_CPU", "2"))
 RESOURCE_SLOTS_TRANSCRIPTION = int(os.getenv("RESOURCE_SLOTS_TRANSCRIPTION", "2"))
 
-# "analysis" — limite GLOBALE de concurrence sur les analyses clipper
-# elles-mêmes (brief, suite tâche 2, 2026-11-18) : un créneau tenu pour
-# TOUTE la durée d'une tâche clipper_analysis (pas par appel interne comme
-# les autres créneaux ci-dessus) — une analyse qui n'en obtient aucun est
-# remise en file sans consommer de tentative (voir clipper_task_handler.py).
+# "analysis": how many clipper analyses run at once. The slot is held for the whole task; without
+# one, the task goes back to the queue and no attempt is consumed (clipper_task_handler.py).
 RESOURCE_SLOTS_ANALYSIS = int(os.getenv("RESOURCE_SLOTS_ANALYSIS", "3"))
 
-# "download" — même principe, pour le téléchargement simple sur la file
-# (brief, tâche 6, 2026-11-18).
+# "download": the same for plain downloads.
 RESOURCE_SLOTS_DOWNLOAD = int(os.getenv("RESOURCE_SLOTS_DOWNLOAD", "3"))
 
-# Délai de nouvelle tentative quand aucun créneau n'est libre — court,
-# volontairement : ce n'est pas un échec, juste de la contention passagère,
-# et ça ne consomme jamais une tentative (brief tâche 2).
+# Delay before trying again when no slot is free. This is not a failure and consumes no attempt.
 RESOURCE_CONTENTION_RETRY_SECONDS = float(os.getenv("RESOURCE_CONTENTION_RETRY_SECONDS", "5.0"))
 
-# Retries — backoff exponentiel avec jitter (brief tâche 2) : base * 2^(n-1),
-# borné par un plafond, plus un jitter aléatoire (évite que toutes les
-# tâches en échec au même instant ne retentent toutes exactement ensemble).
+# Backoff is base * 2^(n-1), capped, plus a random jitter so that tasks which failed together do
+# not all retry together.
 RETRY_BACKOFF_BASE_SECONDS = float(os.getenv("RETRY_BACKOFF_BASE_SECONDS", "10.0"))
 RETRY_BACKOFF_MAX_SECONDS  = float(os.getenv("RETRY_BACKOFF_MAX_SECONDS", "300.0"))
 RETRY_BACKOFF_JITTER_RATIO = float(os.getenv("RETRY_BACKOFF_JITTER_RATIO", "0.2"))
 
-# Disjoncteur sur le proxy résidentiel (Pi) — brief tâche 2 : après N échecs
-# CONSÉCUTIFS liés au Pi (403/429/connexion refusée/timeout SOCKS), le
-# circuit s'ouvre pendant X secondes (aucune tâche Pi n'est même tentée),
-# puis repasse en demi-ouvert (une seule sonde).
+# Circuit breaker of the residential proxy: after N consecutive proxy errors (403, 429, refused
+# connection, SOCKS timeout) no proxy task is tried for a while, then a single probe is let through.
 PI_CIRCUIT_BREAKER_FAILURE_THRESHOLD = int(os.getenv("PI_CIRCUIT_BREAKER_FAILURE_THRESHOLD", "5"))
 PI_CIRCUIT_BREAKER_OPEN_SECONDS      = float(os.getenv("PI_CIRCUIT_BREAKER_OPEN_SECONDS", "600"))
-# Un seul mail d'alerte admin par ouverture — jamais un par tâche repoussée
-# (brief tâche 2) : fenêtre de déduplication (ne ré-alerte pas si une
-# ouverture précédente a déjà alerté il y a moins de ce délai).
+# At most one admin alert per opening: no new alert within this window of the previous one.
 PI_CIRCUIT_BREAKER_ALERT_DEDUP_SECONDS = float(os.getenv("PI_CIRCUIT_BREAKER_ALERT_DEDUP_SECONDS", "1800"))
 
-# Argent et erreurs (brief phase B, tâche 3, 2026-11-18) — plafonds à 0 =
-# désactivés (aucun plafond appliqué) : ne bloque jamais le service tant
-# qu'un admin n'a pas choisi une vraie limite en dollars.
+# ── Money ───────────────────────────────────────────────────────────────────
+# A cap of 0 is disabled: nothing is blocked until an admin sets a real limit in dollars.
 BUDGET_DAILY_CAP_USD   = float(os.getenv("BUDGET_DAILY_CAP_USD", "0"))
 BUDGET_MONTHLY_CAP_USD = float(os.getenv("BUDGET_MONTHLY_CAP_USD", "0"))
-BUDGET_CAP_ALERT_DEDUP_SECONDS = float(os.getenv("BUDGET_CAP_ALERT_DEDUP_SECONDS", "3600"))
+# Share of a cap from which the admins are warned, once per period.
+BUDGET_WARNING_RATIO = float(os.getenv("BUDGET_WARNING_RATIO", "0.8"))
 
-# Réglages admin versionnés (brief phase B, tâche 4, 2026-11-18) — cache
-# court PAR PROCESS, invalidé immédiatement à l'écriture dans le process qui
-# écrit ; les autres process (ex. worker si l'écriture vient de l'api)
-# convergent dans cette fenêtre plutôt que par notification inter-process.
+# Versioned admin settings are cached per process and invalidated on write in the writing process;
+# the others catch up within this delay.
 SETTINGS_CACHE_TTL_SECONDS = float(os.getenv("SETTINGS_CACHE_TTL_SECONDS", "10"))
 
-# ── Montage (moteur de rendu piloté par une scène JSON) ─────────────────────
-# Voir orphee/docs/montage_scene_v1.md. Toutes les limites sont réglables en
-# admin (orphee_admin_settings, clés "montage_*") avec repli sur ces valeurs.
+# ── Montage (render engine driven by a JSON scene) ──────────────────────────
+# See docs/montage_scene_v1.md. Every limit can be set by an admin (orphee_admin_settings, keys
+# "montage_*"); these are the fallbacks.
 
 def _parse_canvas_formats(raw: str) -> tuple[tuple[int, int], ...]:
   """"1080x1920,1920x1080" -> ((1080, 1920), (1920, 1080))."""
@@ -282,85 +213,89 @@ def _parse_canvas_formats(raw: str) -> tuple[tuple[int, int], ...]:
 MONTAGE_CANVAS_FORMATS = _parse_canvas_formats(os.getenv("MONTAGE_CANVAS_FORMATS", "1080x1920,1920x1080"))
 MONTAGE_CANVAS_FPS = tuple(int(f) for f in os.getenv("MONTAGE_CANVAS_FPS", "30").split(",") if f.strip())
 
-MONTAGE_MAX_CLIPS              = int(os.getenv("MONTAGE_MAX_CLIPS", "20"))
+MONTAGE_MAX_CLIPS              = int(os.getenv("MONTAGE_MAX_CLIPS", "10"))
+# Rules of the Montage journey, published in GET /montage/config (`montage_rules`). The maximum number
+# of extracts is MONTAGE_MAX_CLIPS (admin setting `montage_max_clips`). The ranking minimum applies
+# when a render is LAUNCHED, never to a project being edited.
+MONTAGE_RANKING_MIN_CLIPS        = int(os.getenv("MONTAGE_RANKING_MIN_CLIPS", "3"))
+MONTAGE_VERTICAL_WARNING_SECONDS = int(os.getenv("MONTAGE_VERTICAL_WARNING_SECONDS", "180"))
+MONTAGE_DEFAULT_PASSAGE_SECONDS  = int(os.getenv("MONTAGE_DEFAULT_PASSAGE_SECONDS", "30"))
+# Sites a link can come from, for the three tools (`supported_sources`): "id:Label", comma-separated.
+SUPPORTED_SOURCES = [
+  {"id": item.split(":", 1)[0].strip(), "label": item.split(":", 1)[-1].strip()}
+  for item in os.getenv("SUPPORTED_SOURCES", "youtube:YouTube,twitch:Twitch,tiktok:TikTok").split(",") if item.strip()
+]
 MONTAGE_MAX_TOTAL_SECONDS      = float(os.getenv("MONTAGE_MAX_TOTAL_SECONDS", "600"))
 MONTAGE_MAX_GLOBAL_TEXTS       = int(os.getenv("MONTAGE_MAX_GLOBAL_TEXTS", "10"))
 MONTAGE_MAX_CLIP_TEXTS         = int(os.getenv("MONTAGE_MAX_CLIP_TEXTS", "5"))
 MONTAGE_MAX_TEXT_LENGTH        = int(os.getenv("MONTAGE_MAX_TEXT_LENGTH", "200"))
-# Le typewriter rend une image PNG par préfixe du texte : borne dure.
+# The typewriter effect renders one PNG per text prefix, hence a hard limit.
 MONTAGE_MAX_TYPEWRITER_CHARS   = int(os.getenv("MONTAGE_MAX_TYPEWRITER_CHARS", "60"))
-# Nombre d'items visibles d'une ranked_list avant fenêtre glissante.
+# Items visible in a ranked_list before it starts scrolling.
 MONTAGE_RANKED_LIST_VISIBLE_ITEMS = int(os.getenv("MONTAGE_RANKED_LIST_VISIBLE_ITEMS", "5"))
 
-# Répertoire des polices (registre montage/fonts.py, fontsdir des sous-titres ASS).
+# Fonts folder (registry in montage/fonts.py, and fontsdir of the ASS subtitles).
 MONTAGE_FONTS_DIR = os.getenv("MONTAGE_FONTS_DIR", "/app/fonts")
-# Aperçus (une image PNG, rendus dans le process API, priorité CPU basse) :
-# nombre maximum d'aperçus calculés en même temps.
+# Previews are single PNG images rendered in the API process at low CPU priority: how many at once.
 MONTAGE_PREVIEW_CONCURRENCY = int(os.getenv("MONTAGE_PREVIEW_CONCURRENCY", "1"))
 
-# Traduction des sous-titres et des titres (services/translate.py) — modèle
-# isolé, par défaut celui de l'étape verify (Flash-Lite). Tarifs à 0 tant que
-# non configurés (même logique que verify : jamais de tarif inventé).
+# Translation of subtitles and titles uses its own model, by default the verify one. Rates stay at 0
+# until configured.
 GEMINI_TRANSLATE_MODEL = os.getenv("GEMINI_TRANSLATE_MODEL", "") or GEMINI_VERIFY_MODEL
 GEMINI_TRANSLATE_INPUT_PRICE_PER_M  = float(os.getenv("GEMINI_TRANSLATE_INPUT_PRICE_PER_M", "") or GEMINI_VERIFY_INPUT_PRICE_PER_M)
 GEMINI_TRANSLATE_OUTPUT_PRICE_PER_M = float(os.getenv("GEMINI_TRANSLATE_OUTPUT_PRICE_PER_M", "") or GEMINI_VERIFY_OUTPUT_PRICE_PER_M)
-# Nombre de phrases envoyées par appel de traduction.
+# Sentences sent per translation call.
 TRANSLATE_BATCH_SIZE = int(os.getenv("TRANSLATE_BATCH_SIZE", "40"))
 
-# Préparation des sources d'un rendu : marge téléchargée autour de chaque
-# extrait, et écart max entre deux extraits d'une même vidéo pour les
-# télécharger en un seul segment.
+# Sources of a render: margin downloaded around each extract, and the largest gap between two
+# extracts of one video that are still downloaded as a single segment.
 MONTAGE_SEGMENT_MARGIN_SECONDS = float(os.getenv("MONTAGE_SEGMENT_MARGIN_SECONDS", "3"))
 MONTAGE_SEGMENT_MERGE_GAP_SECONDS = float(os.getenv("MONTAGE_SEGMENT_MERGE_GAP_SECONDS", "30"))
-# Résolution maximale des sources téléchargées pour un rendu.
+# Highest resolution of the sources downloaded for a render.
 MONTAGE_SOURCE_MAX_HEIGHT = int(os.getenv("MONTAGE_SOURCE_MAX_HEIGHT", "1080"))
-# Rendus mis en pause par le kill switch admin `kill_switch_renders` :
-# délai avant nouvelle prise (sans consommer de tentative).
+# While the admin switch `kill_switch_renders` is on: delay before a render is picked up again.
 MONTAGE_RENDERS_PAUSED_RETRY_SECONDS = float(os.getenv("MONTAGE_RENDERS_PAUSED_RETRY_SECONDS", "60"))
 
 
-# ── Stockage : rétention, réservation d'espace, quotas ──────────────────────
-# Principe : en base rien n'est jamais supprimé, les fichiers sont des caches
-# qui expirent (orphee/docs/storage.md). Toutes ces valeurs sont des REPLIS :
-# l'admin les règle via orphee_admin_settings (clés « storage_* », voir
-# app/storage/settings.py) sans redéployer.
+# ── Storage: retention, space reservation, quotas ───────────────────────────
+# Database rows are never deleted; files are caches that expire (docs/storage.md). These values are
+# FALLBACKS: an admin overrides them without redeploying (keys "storage_*", app/storage/settings.py).
 
-# Durées de rétention (heures / jours).
-STORAGE_SOURCE_FILES_TTL_HOURS      = float(os.getenv("STORAGE_SOURCE_FILES_TTL_HOURS", "48"))    # proxy 720p + audio, après le dernier accès
-STORAGE_FAILED_INTERMEDIATE_TTL_HOURS = float(os.getenv("STORAGE_FAILED_INTERMEDIATE_TTL_HOURS", "48"))  # intermédiaires d'un rendu en échec
-STORAGE_RENDER_TTL_DAYS             = float(os.getenv("STORAGE_RENDER_TTL_DAYS", "30"))          # rendus finaux
-MEDIA_URL_TTL_HOURS                 = float(os.getenv("MEDIA_URL_TTL_HOURS", "6"))               # validité d'une URL signée de lecture vidéo
-STORAGE_RENDER_EXPIRY_NOTICE_DAYS   = float(os.getenv("STORAGE_RENDER_EXPIRY_NOTICE_DAYS", "3")) # mail avant expiration
-STORAGE_ORPHAN_GRACE_HOURS          = float(os.getenv("STORAGE_ORPHAN_GRACE_HOURS", "24"))       # dossiers/fichiers orphelins
+# Retention periods, in hours or days.
+STORAGE_SOURCE_FILES_TTL_HOURS      = float(os.getenv("STORAGE_SOURCE_FILES_TTL_HOURS", "48"))    # 720p proxy and audio, after the last access
+STORAGE_FAILED_INTERMEDIATE_TTL_HOURS = float(os.getenv("STORAGE_FAILED_INTERMEDIATE_TTL_HOURS", "48"))  # intermediate files of a failed render
+STORAGE_RENDER_TTL_DAYS             = float(os.getenv("STORAGE_RENDER_TTL_DAYS", "30"))          # final renders (clips, montages)
+STORAGE_DOWNLOAD_TTL_DAYS           = float(os.getenv("STORAGE_DOWNLOAD_TTL_DAYS", "2"))         # plain downloads (2 days = 48 h)
+MEDIA_URL_TTL_HOURS                 = float(os.getenv("MEDIA_URL_TTL_HOURS", "6"))               # lifetime of a signed playback URL
+STORAGE_RENDER_EXPIRY_NOTICE_DAYS   = float(os.getenv("STORAGE_RENDER_EXPIRY_NOTICE_DAYS", "2")) # e-mail sent before expiry
+STORAGE_ORPHAN_GRACE_HOURS          = float(os.getenv("STORAGE_ORPHAN_GRACE_HOURS", "24"))       # orphan files and folders
 
-# Nettoyeur périodique (un seul actif à la fois, verrou consultatif).
+# Periodic cleaner (a single one active, through an advisory lock).
 STORAGE_CLEANER_INTERVAL_SECONDS    = float(os.getenv("STORAGE_CLEANER_INTERVAL_SECONDS", "900"))
 
-# Réservation d'espace : marge de sécurité jamais réservée, et seuils (% du
-# disque utilisé) — purge anticipée, puis blocage des nouvelles tâches.
+# Space reservation: a margin that is never reserved, and disk usage thresholds (%) that first
+# trigger an early purge, then block new tasks.
 STORAGE_SAFETY_MARGIN_GB            = float(os.getenv("STORAGE_SAFETY_MARGIN_GB", "3"))
 STORAGE_PURGE_THRESHOLD_PERCENT     = float(os.getenv("STORAGE_PURGE_THRESHOLD_PERCENT", "75"))
 STORAGE_BLOCK_THRESHOLD_PERCENT     = float(os.getenv("STORAGE_BLOCK_THRESHOLD_PERCENT", "85"))
 STORAGE_RESERVATION_RETRY_SECONDS   = float(os.getenv("STORAGE_RESERVATION_RETRY_SECONDS", "60"))
-STORAGE_ALERT_DEDUP_SECONDS         = float(os.getenv("STORAGE_ALERT_DEDUP_SECONDS", "21600"))   # une alerte admin / 6 h max
+STORAGE_ALERT_DEDUP_SECONDS         = float(os.getenv("STORAGE_ALERT_DEDUP_SECONDS", "21600"))   # at most one admin alert every 6 h
 
-# Estimation de l'espace d'une tâche : coefficients en Mo par minute de
-# vidéo, calibrés sur les tailles MESURÉES (orphee/docs/storage.md §Mesures :
-# rendu 1080x1920 ≈ 46-53 Mo/min, proxy 720p ≈ 8,7, 360p ≈ 3,7, audio ≈ 0,24).
-# Arrondis AU-DESSUS (marge) : on préfère réserver trop que pas assez.
+# Space estimate of a task, in MB per minute of video, from measured sizes (docs/storage.md:
+# 1080x1920 render ≈ 46-53, 720p proxy ≈ 8.7, 360p ≈ 3.7, audio ≈ 0.24), rounded up on purpose.
 STORAGE_MB_PER_MIN_RENDER           = float(os.getenv("STORAGE_MB_PER_MIN_RENDER", "55"))
 STORAGE_MB_PER_MIN_PROXY_720P       = float(os.getenv("STORAGE_MB_PER_MIN_PROXY_720P", "12"))
 STORAGE_MB_PER_MIN_LOWRES_360P      = float(os.getenv("STORAGE_MB_PER_MIN_LOWRES_360P", "5"))
 STORAGE_MB_PER_MIN_AUDIO            = float(os.getenv("STORAGE_MB_PER_MIN_AUDIO", "0.5"))
-STORAGE_MB_PER_MIN_SOURCE_1080P     = float(os.getenv("STORAGE_MB_PER_MIN_SOURCE_1080P", "30"))  # segments 1080p téléchargés par un rendu
-# Les transcodages passent par des fichiers temporaires : facteur de travail.
+STORAGE_MB_PER_MIN_SOURCE_1080P     = float(os.getenv("STORAGE_MB_PER_MIN_SOURCE_1080P", "30"))  # 1080p segments downloaded by a render
+# Transcoding goes through temporary files, hence a working factor.
 STORAGE_WORKING_FACTOR              = float(os.getenv("STORAGE_WORKING_FACTOR", "1.5"))
 
-# Quota d'espace par utilisateur pour ses rendus finaux (Go) — jamais
-# bloquant : éviction des plus anciens. Surchargeable par utilisateur.
+# Per-user quota (GB) for the files kept on the server. It never blocks: the oldest are evicted.
+# Can be overridden per user.
 STORAGE_USER_QUOTA_GB               = float(os.getenv("STORAGE_USER_QUOTA_GB", "2"))
-STORAGE_EVICTION_MIN_AGE_HOURS      = float(os.getenv("STORAGE_EVICTION_MIN_AGE_HOURS", "24"))   # jamais évincer un rendu plus récent
-# Limite d'usage : rendus par jour et par utilisateur, 0 = illimité.
+STORAGE_EVICTION_MIN_AGE_HOURS      = float(os.getenv("STORAGE_EVICTION_MIN_AGE_HOURS", "24"))   # never evict anything more recent
+# Renders per user and per day, 0 = unlimited.
 RENDER_DAILY_LIMIT                  = int(os.getenv("RENDER_DAILY_LIMIT", "0"))
 # ── Pins, projects, tracking, YouTube search, credits (orphee/docs/projects.md) ──
 
@@ -383,8 +318,71 @@ PROJECT_SCENE_MAX_BYTES = _env("PROJECT_SCENE_MAX_BYTES", 512 * 1024)  # one sce
 PROJECT_TITLE_MAX_LENGTH = _env("PROJECT_TITLE_MAX_LENGTH", 100)
 
 # Tracking: "my tasks" shows the active ones plus those finished less than N hours ago.
+# ── Account ──────────────────────────────────────────────────────────────────
+PASSWORD_MIN_LENGTH = _env("PASSWORD_MIN_LENGTH", 8)
+PASSWORD_RESET_TTL_MINUTES = _env("PASSWORD_RESET_TTL_MINUTES", 60)
+EMAIL_CHANGE_TTL_MINUTES = _env("EMAIL_CHANGE_TTL_MINUTES", 1440)
+# Login: after this many wrong passwords on one account from one address, that pair waits this long.
+LOGIN_MAX_FAILURES = _env("LOGIN_MAX_FAILURES", 5)
+LOGIN_PAUSE_SECONDS = _env("LOGIN_PAUSE_SECONDS", 180)
+# Per hour: per caller address on the public routes, and per account for the mails sent.
+PASSWORD_RESET_LIMIT_PER_HOUR = _env("PASSWORD_RESET_LIMIT_PER_HOUR", 5)
+ACCESS_REQUEST_LIMIT_PER_HOUR = _env("ACCESS_REQUEST_LIMIT_PER_HOUR", 5)
+# Front pages the mailed links open (APP_URL + path + ?token=).
+PASSWORD_RESET_PATH = os.getenv("PASSWORD_RESET_PATH", "/reset-password")
+EMAIL_CONFIRM_PATH = os.getenv("EMAIL_CONFIRM_PATH", "/confirm-email")
+# `last_seen_at` of a device is rewritten at most this often.
+SESSION_TOUCH_SECONDS = _env("SESSION_TOUCH_SECONDS", 60)
+
+# ── Filmstrip of a source (choosing a passage) ───────────────────────────────
+FILMSTRIP_FRAMES = _env("FILMSTRIP_FRAMES", 60)
+FILMSTRIP_FRAME_WIDTH = _env("FILMSTRIP_FRAME_WIDTH", 160)
+
+# ── Service status (GET /status) ─────────────────────────────────────────────
+STATUS_CHECK_INTERVAL_SECONDS = _env("STATUS_CHECK_INTERVAL_SECONDS", 60)
+STATUS_HISTORY_DAYS = _env("STATUS_HISTORY_DAYS", 30)
+STATUS_CACHE_SECONDS = _env("STATUS_CACHE_SECONDS", 30)
+# A worker silent for longer is considered stopped; it writes every STATUS_HEARTBEAT_SECONDS.
+STATUS_HEARTBEAT_SECONDS = _env("STATUS_HEARTBEAT_SECONDS", 30)
+STATUS_WORKER_STALE_SECONDS = _env("STATUS_WORKER_STALE_SECONDS", 120)
+# "Degraded": that many tasks of a kind ended in the window and ALL failed, or one waits too long.
+STATUS_FAILURE_WINDOW_MINUTES = _env("STATUS_FAILURE_WINDOW_MINUTES", 60)
+STATUS_FAILED_TASKS_DEGRADED = _env("STATUS_FAILED_TASKS_DEGRADED", 3)
+STATUS_QUEUE_WAIT_DEGRADED_SECONDS = _env("STATUS_QUEUE_WAIT_DEGRADED_SECONDS", 900)
+
+# Lifetime of the signed addresses an ADMINISTRATOR gets for another account's videos.
+ADMIN_MEDIA_URL_TTL_MINUTES = _env("ADMIN_MEDIA_URL_TTL_MINUTES", 15)
+
+# ── Data archive of an account (POST /me/data-export) ────────────────────────
+DATA_EXPORT_TTL_DAYS = _env("DATA_EXPORT_TTL_DAYS", 7)
+DATA_EXPORT_URL_TTL_MINUTES = _env("DATA_EXPORT_URL_TTL_MINUTES", 5)
+DATA_EXPORT_MIN_INTERVAL_HOURS = _env("DATA_EXPORT_MIN_INTERVAL_HOURS", 24)   # after a successful archive
+DATA_EXPORT_MAX_PER_DAY = _env("DATA_EXPORT_MAX_PER_DAY", 3)                  # failed requests included
+DATA_EXPORT_MAX_ATTEMPTS = _env("DATA_EXPORT_MAX_ATTEMPTS", 3)
+DATA_EXPORT_MAX_WAIT_HOURS = _env("DATA_EXPORT_MAX_WAIT_HOURS", 24)           # waiting for disk space, then failed
+DATA_EXPORT_RESERVED_MB = _env("DATA_EXPORT_RESERVED_MB", 200)
+DATA_EXPORT_PASSWORD_TRIES_PER_HOUR = _env("DATA_EXPORT_PASSWORD_TRIES_PER_HOUR", 10)
+
+# ── Plain downloads ──────────────────────────────────────────────────────────
+# Beyond this duration (or when it is unknown) a passage is required.
+ADMIN_TASKS_MAX_ITEMS = _env("ADMIN_TASKS_MAX_ITEMS", 100)   # GET /admin/users/{id}/tasks
+# Reading a link (preview, check, launch): time limit, readings at once for the whole server process,
+# and for the PUBLIC preview: calls per minute and per address, and readings at once.
+LINK_READ_TIMEOUT_SECONDS = _env("LINK_READ_TIMEOUT_SECONDS", 45)
+LINK_READ_CONCURRENCY = _env("LINK_READ_CONCURRENCY", 4)
+PREVIEW_LIMIT_PER_MINUTE = _env("PREVIEW_LIMIT_PER_MINUTE", 20)
+PREVIEW_CONCURRENCY = _env("PREVIEW_CONCURRENCY", 2)
+DOWNLOAD_MAX_FULL_SECONDS = _env("DOWNLOAD_MAX_FULL_SECONDS", 3600)
+# A whole video whose duration the platform does not give (Instagram only): the download is stopped
+# past this size or this time; its duration is then measured on the file (limit above).
+DOWNLOAD_UNKNOWN_MAX_MB = _env("DOWNLOAD_UNKNOWN_MAX_MB", 500)
+DOWNLOAD_UNKNOWN_TIMEOUT_SECONDS = _env("DOWNLOAD_UNKNOWN_TIMEOUT_SECONDS", 600)
+# Downloads queued or running at once per account (admin setting `download_max_active_per_user`).
+DOWNLOAD_MAX_ACTIVE_PER_USER = _env("DOWNLOAD_MAX_ACTIVE_PER_USER", 10)
+
 TRACKING_RECENT_HOURS = _env("TRACKING_RECENT_HOURS", 24, float)
 TRACKING_ACTIVE_MAX_ITEMS = _env("TRACKING_ACTIVE_MAX_ITEMS", 50)
+TRACKING_HISTORY_DAYS = _env("TRACKING_HISTORY_DAYS", 7, float)
 # Time-left estimate: the median duration of the latest TRACKING_ETA_SAMPLE successful tasks of the same
 # kind (re-read at most every TRACKING_ETA_CACHE_SECONDS); with no history, the kind's default duration.
 TRACKING_ETA_SAMPLE = _env("TRACKING_ETA_SAMPLE", 20)

@@ -1,18 +1,16 @@
-"""Lancement de rendus : validation (scène, propriété des contenus, kill
-switch, budget de traduction) AVANT toute écriture, puis version de scène,
-ligne de rendu et tâche de file. Partagé par le rendu seul, l'envoi groupé
-et la relance."""
+"""Launching renders: validation (scene, ownership, kill switch, translation budget) BEFORE any
+write, then scene version, render row and queue task. Shared by single, batch and relaunch."""
 from dataclasses import dataclass
 from typing import Optional
 
-from .. import admin_settings, montage_store, task_queue
+from .. import admin_settings, config, montage_store, task_queue
 from ..montage_task_handler import QUEUE_NAME, RELATED_ENTITY_TYPE, TASK_TYPE
 from ..services import budget
 from ..services.clipper_errors import ClipperError
 from .errors import RENDERS_DISABLED, SceneIssue, SceneValidationError
 from .limits import SceneLimits
 from .moments import load_owned_moment
-from .scene import MomentSource, Scene
+from .scene import MomentSource, RankedList, Scene
 from .translations import needs_translation
 from .validation import parse_scene
 
@@ -23,7 +21,7 @@ RENDER_MAX_ATTEMPTS = 3
 class ValidatedScene:
   scene: Scene
   payload: dict
-  moments: dict[int, dict]  # index de clip -> contenu clipper
+  moments: dict[int, dict]  # clip index -> clipper content
 
 
 async def assert_renders_enabled() -> None:
@@ -33,10 +31,13 @@ async def assert_renders_enabled() -> None:
 
 async def validate_for_launch(user: dict, payload: dict, limits: SceneLimits,
                               expected_source_id: Optional[str] = None) -> ValidatedScene:
-  """Scène valide, contenus appartenant à l'utilisateur (et à l'analyse
-  `expected_source_id` si fournie), budget disponible si une traduction
-  sera nécessaire. Lève SceneValidationError ou ClipperError."""
+  """Valid scene, contents owned by the user (and by `expected_source_id` if given), and budget
+  available if a translation is needed. Raises SceneValidationError or ClipperError."""
   scene = parse_scene(payload, limits)
+  if any(isinstance(c, RankedList) for c in scene.components) and len(scene.timeline) < config.MONTAGE_RANKING_MIN_CLIPS:
+    raise SceneValidationError([SceneIssue(
+      "timeline", f"Un classement demande au moins {config.MONTAGE_RANKING_MIN_CLIPS} extraits "
+                  f"({len(scene.timeline)} pour le moment).")])
   moments: dict[int, dict] = {}
   issues: list[SceneIssue] = []
   for index, clip in enumerate(scene.timeline):
@@ -61,7 +62,7 @@ async def validate_for_launch(user: dict, payload: dict, limits: SceneLimits,
 
 
 async def _remember_crops(user_id: str, validated: ValidatedScene) -> None:
-  """Recadrage par couche mémorisé par chaîne source (proposé la fois suivante)."""
+  """Crop of each layer remembered per source channel, to be proposed next time."""
   for index, moment in validated.moments.items():
     if not moment.get("channel_id") or not moment.get("platform"):
       continue
@@ -75,9 +76,8 @@ async def _remember_crops(user_id: str, validated: ValidatedScene) -> None:
 async def enqueue_render(user: dict, validated: ValidatedScene, batch_id: str, moment_id: Optional[str] = None,
                          lineage_id: Optional[str] = None, previous_render_id: Optional[str] = None,
                          existing_scene_id: Optional[str] = None, project_id: Optional[str] = None) -> dict:
-  """Nouvelle ligne de rendu + tâche. `existing_scene_id` : relance à
-  l'identique (pas de nouvelle version) ; sinon nouvelle version de scène,
-  dans la lignée `lineage_id` si fournie (scène modifiée puis relancée).
+  """New render row and its task. `existing_scene_id`: identical relaunch, no new version; otherwise a
+  new scene version, in lineage `lineage_id` if given (edited scene).
   `project_id`: the project the render starts from (already checked by the caller)."""
   user_id = str(user["id"])
   scene_id = existing_scene_id or str(

@@ -8,25 +8,15 @@ from .prompts.clipper_moments import (
   SHORT_MIN_SCORE, SHORT_MIN_SECONDS, SOLO_COMPILATION_MAX_SECONDS, SOLO_COMPILATION_MIN_SECONDS,
 )
 
-# &XX (2 chiffres hexa, "point-virgule" optionnel) — PAS une entité HTML
-# valide (il manque "#"), mais constaté en pratique dans des sorties de
-# modèle ("c&e9l&e9brer" pour "célébrer", brief qualité, suite,
-# 2026-11-17) : &e9 est le code Latin-1 de é (0xE9), qui coïncide avec son
-# code Unicode sur cette plage. Appliqué APRÈS html.unescape() (voir
-# clean_model_text) pour ne jamais confondre les 2 premiers caractères
-# hexadécimaux d'une entité nommée VALIDE (ex. "&eacute;" -> "ea" ressemble
-# à de l'hexa) avec ce motif cassé — à ce stade, toute entité reconnue est
-# déjà convertie, il ne reste que les fragments non standard.
+# &XX (two hex digits, optional semicolon) is NOT a valid HTML entity, yet models emit it
+# ("c&e9l&e9brer"): &e9 is the Latin-1 code of é. Applied AFTER html.unescape(), so that the start of
+# a valid named entity is never mistaken for this broken form.
 _BARE_HEX_ENTITY_RE = re.compile(r"&([0-9a-fA-F]{2});?")
 
 
 def clean_model_text(text: str | None) -> str | None:
-  """Désentité une sortie de modèle (détection ET verify) — les deux
-  peuvent renvoyer des entités HTML cassées/partielles dans du texte par
-  ailleurs normal, alors que notre propre pipeline n'en produit jamais pour
-  de l'accentué (html.escape() ne touche que &<>"'). Idempotent sur du texte
-  déjà propre, donc sûr à appliquer systématiquement sur toute sortie texte
-  des deux modèles."""
+  """Decodes HTML entities in model output (detection and verify), which can contain broken ones.
+  Idempotent on clean text, so it is applied to every text both models return."""
   if not text:
     return text
   text = html.unescape(text)
@@ -34,20 +24,14 @@ def clean_model_text(text: str | None) -> str | None:
 
 
 def normalize_hashtag(tag: str) -> str:
-  """Garantit le "#" en tête et une casse cohérente (minuscules), quel que
-  soit ce que le modèle a renvoyé — un run sur deux omettait le "#", et la
-  casse d'un MÊME hashtag variait d'un appel à l'autre (brief qualité,
-  suite, 2026-11-17, puis 2026-11-18). Utilisé pour les hashtags proposés
-  par Gemini ET par les corrections de l'étape verify (gemini_verify.py)."""
+  """Ensures a leading "#" and lower case, whatever the model returned. Used for the proposed hashtags
+  and for verify's corrections."""
   tag = clean_model_text(str(tag).strip()).lower()
   return tag if tag.startswith("#") else f"#{tag}"
 
 
 def normalize_hashtags(tags: list | None) -> list[str]:
-  """Normalise puis déduplique une LISTE de hashtags (brief qualité, suite,
-  2026-11-18) — la casse déjà cohérente de normalize_hashtag rend la
-  déduplication directe (ex. "#MrBeast" et "#mrbeast" ne doivent compter
-  qu'une fois). Garde le premier ordre d'apparition."""
+  """Normalises then deduplicates hashtags, keeping the order of first appearance."""
   seen: list[str] = []
   for tag in tags or []:
     normalized = normalize_hashtag(tag)
@@ -57,9 +41,8 @@ def normalize_hashtags(tags: list | None) -> list[str]:
 
 
 def _publish_body(text: str) -> str:
-  """Description de publication bornée (GENERATED_BODY_MAX) : le modèle suit rarement
-  une limite de longueur à la lettre ; la place restante sert aux hashtags et aux crédits."""
-  from ..publication import GENERATED_BODY_MAX, fit_text   # import tardif : publication.py dépend de ce module
+  """Bounds the publication description (GENERATED_BODY_MAX), leaving room for hashtags and credits."""
+  from ..publication import GENERATED_BODY_MAX, fit_text   # late import: publication.py depends on this module
   return fit_text(text, GENERATED_BODY_MAX)
 
 
@@ -69,15 +52,11 @@ def _max_hashtags() -> int:
 
 
 def parse_contents_response(raw_text: str, range_duration: float) -> list[dict] | None:
-  """Parse et valide la réponse Gemini (nouveau schéma `{"contents": [...]}`).
+  """Parses and validates Gemini's answer (`{"contents": [...]}`).
 
-  None : JSON structurellement invalide (pas de clé "contents", pas une
-  liste...) — déclenche un retry côté appelant (gemini_clipper._generate).
-  Une liste, vide ou non : réponse structurellement correcte. Les contenus
-  individuellement invalides sont silencieusement écartés plutôt que de faire
-  échouer toute l'analyse (brief point 2) — une liste vide est un résultat
-  valide à part entière.
-  """
+  None: structurally invalid JSON, which makes the caller retry (gemini_clipper._generate).
+  A list, even empty, is a valid answer. Individually invalid contents are dropped rather than
+  failing the whole analysis."""
   try:
     data = json.loads(raw_text)
   except (json.JSONDecodeError, TypeError):
@@ -175,9 +154,7 @@ def _validate_segments(raw_segments, range_duration: float) -> list[dict] | None
       return None
     if end <= start or start < 0 or end > range_duration:
       return None
-    # start_visual/end_visual (v3) obligatoires : sans eux, l'étape verify n'a
-    # rien à comparer au clip réel — un segment qui ne les fournit pas est
-    # rejeté comme structurellement invalide, même logique que start/end.
+    # start_visual and end_visual are required: without them verify has nothing to compare with the clip.
     start_visual, end_visual = seg.get("start_visual"), seg.get("end_visual")
     if not start_visual or not end_visual:
       return None
@@ -190,12 +167,8 @@ def _validate_segments(raw_segments, range_duration: float) -> list[dict] | None
 
 
 def dedupe_overlapping_contents(contents: list[dict]) -> list[dict]:
-  """Aucun passage utilisé dans deux contenus : en cas de chevauchement, garde
-  le contenu le mieux noté. Résultat déjà trié par score décroissant.
-
-  Public (brief qualité, analyse par tranches, 2026-11-17) : réutilisée par
-  clipper_chunking.py pour dédoublonner les contenus trouvés dans la zone de
-  chevauchement entre deux tranches voisines — même logique, même fonction."""
+  """No passage appears in two contents: on overlap the best score wins. The result is sorted by score.
+  Also used by clipper_chunking.py for the overlap between neighbouring slices."""
   ordered = sorted(contents, key=lambda c: c["score"], reverse=True)
   accepted: list[dict] = []
   accepted_ranges: list[tuple[float, float]] = []

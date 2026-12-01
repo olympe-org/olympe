@@ -1,18 +1,13 @@
-"""Réservation d'espace disque : une tâche estime l'espace dont elle a besoin
-AVANT de démarrer et le réserve ; si le disque ne peut pas l'absorber, elle
-est remise en file SANS consommer de tentative et réessaie plus tard.
+"""Disk space reservation: a task estimates the space it needs BEFORE starting and reserves it; if the
+disk cannot take it, the task is requeued without consuming an attempt.
 
-    disponible = espace libre du disque − réservations en cours − marge de sécurité
+available = free disk space - current reservations - safety margin
 
-Le calcul et l'insertion se font sous un verrou consultatif transactionnel :
-deux tâches simultanées ne peuvent jamais réserver la même place. Les
-réservations sont libérées à la fin de la tâche (gestionnaire de contexte), à
-sa remise en file, et par le reaper pour les tâches mortes.
+Computation and insert run under a transaction advisory lock, so two tasks never reserve the same
+space. Reservations are released when the task ends or is requeued, and by the reaper for dead tasks.
 
-Seuils (% du disque utilisé, réglables) : au-delà du seuil de BLOCAGE (85 %)
-aucune nouvelle tâche ne démarre (les tâches en cours vont au bout) et l'admin
-reçoit UNE alerte (dédupliquée) ; le seuil de PURGE (75 %) déclenche la purge
-anticipée du nettoyeur (cleaner.py). Voir orphee/docs/storage.md."""
+Thresholds (% used): at the BLOCK threshold (85 %) no new task starts and admins get one alert; the
+PURGE threshold (75 %) triggers an early purge by the cleaner. See docs/storage.md."""
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Optional
@@ -26,7 +21,7 @@ from ..pg import fetch_one
 from . import fsops
 from .settings import MB, Policy, load_policy
 
-# Même rôle que CLEANER_LOCK_KEY : sérialise calcul + insertion.
+# like CLEANER_LOCK_KEY: serialises computation and insert
 RESERVATION_LOCK_KEY = 7_346_202
 ALERT_BLOCKED = "storage_blocked"
 
@@ -35,22 +30,23 @@ KIND_RESTORE = "source_restore"
 KIND_RENDER = "montage_render"
 KIND_TRANSCRIBE = "extract_transcribe"
 KIND_DOWNLOAD = "video_download"
+KIND_EXPORT = "data_export"
 
-# Une tâche réserve au moins ceci (fichiers temporaires, miniatures, journaux).
+# minimum a task reserves (temporary files, thumbnails, logs)
 MIN_RESERVATION_BYTES = 20 * MB
-# Durée supposée d'un téléchargement simple dont la durée est inconnue.
+# assumed duration of a download whose duration is unknown
 DEFAULT_DOWNLOAD_MINUTES = 10.0
 
 
-# ── Estimation (coefficients mesurés, voir docs/storage.md §4) ──────────────
+# ── Estimates (measured coefficients, docs/storage.md) ──────────────────────
 
 def _bytes(mb_per_minute: float, minutes: float, factor: float) -> int:
   return int(mb_per_minute * max(minutes, 0.0) * factor * MB)
 
 
 def estimate_analysis(policy: Policy, minutes: float, native_variants: bool = True) -> int:
-  """Proxy 720p + 360p + audio ; hors YouTube (pas de variantes natives), un
-  téléchargement 1080p transitoire s'y ajoute."""
+  """720p proxy, 360p copy and audio; outside YouTube (no native variants) a temporary 1080p download
+  is added."""
   per_minute = policy.mb_per_min_proxy_720p + policy.mb_per_min_lowres_360p + policy.mb_per_min_audio
   if not native_variants:
     per_minute += policy.mb_per_min_source_1080p
@@ -65,7 +61,7 @@ def estimate_restore(policy: Policy, minutes: float, native_variants: bool = Tru
 
 
 def estimate_render(policy: Policy, output_minutes: float, source_minutes: float) -> int:
-  """Vidéo finale + segments 1080p téléchargés + clips préparés."""
+  """Final video, downloaded 1080p segments and prepared clips."""
   per_minute_output = policy.mb_per_min_render
   total = _bytes(per_minute_output, output_minutes, policy.working_factor)
   total += _bytes(policy.mb_per_min_source_1080p, source_minutes, policy.working_factor)
@@ -80,7 +76,7 @@ def estimate_download(policy: Policy, minutes: Optional[float]) -> int:
   return max(_bytes(policy.mb_per_min_source_1080p, minutes or DEFAULT_DOWNLOAD_MINUTES, policy.working_factor), MIN_RESERVATION_BYTES)
 
 
-# ── État du disque ──────────────────────────────────────────────────────────
+# ── Disk state ──────────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)
 class DiskState:
@@ -88,8 +84,8 @@ class DiskState:
   free: int
   used_percent: float
   reserved: int
-  available: int          # free − reserved − marge (peut être négatif)
-  blocked: bool           # seuil de blocage atteint
+  available: int          # free - reserved - margin (may be negative)
+  blocked: bool           # block threshold reached
 
 
 def compute_state(usage: fsops.DiskUsage, reserved: int, policy: Policy) -> DiskState:
@@ -110,12 +106,11 @@ async def current_state(policy: Optional[Policy] = None) -> DiskState:
   return compute_state(fsops.disk_usage(), await reserved_bytes(), policy)
 
 
-# ── Réservation ──────────────────────────────────────────────────────────────
+# ── Reservation ─────────────────────────────────────────────────────────────
 
 async def try_reserve(task_id: str, kind: str, needed: int, policy: Optional[Policy] = None) -> bool:
-  """Réserve `needed` octets pour la tâche. Idempotent (une tâche déjà
-  titulaire d'une réservation reste servie : une reprise ne se réserve pas
-  deux fois). False si le disque est au seuil de blocage ou manque de place."""
+  """Reserves `needed` bytes for the task. Idempotent, so a resume never reserves twice. False if the
+  disk is at the block threshold or lacks space."""
   policy = policy or await load_policy()
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     async with conn.cursor() as cur:
@@ -143,9 +138,7 @@ async def release(task_id: str) -> None:
 
 
 async def release_orphaned() -> int:
-  """Libère les réservations dont la tâche n'est plus prise par un worker
-  (terminée, échouée, annulée, supprimée, ou remise en file par le reaper
-  après la mort de son worker). Appelé par la boucle du reaper."""
+  """Releases reservations of tasks no longer held by a worker. Called by the reaper loop."""
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     async with conn.cursor() as cur:
       await cur.execute(
@@ -164,7 +157,7 @@ async def release_orphaned() -> int:
 
 
 async def should_alert(alert_key: str, dedup_seconds: float = STORAGE_ALERT_DEDUP_SECONDS) -> bool:
-  """True pour UN seul appelant par fenêtre de déduplication."""
+  """True for ONE caller per deduplication window."""
   row = await fetch_one(
     """
     INSERT INTO orphee_storage_alert_state (alert_key, last_alerted_at) VALUES (%(key)s, now())
@@ -179,7 +172,7 @@ async def should_alert(alert_key: str, dedup_seconds: float = STORAGE_ALERT_DEDU
 
 async def _alert_blocked(state: DiskState) -> None:
   if await should_alert(ALERT_BLOCKED):
-    from ..services import email  # import tardif : email importe beaucoup
+    from ..services import email  # late import: email pulls in a lot
     try:
       await email.send_storage_alert(state.used_percent, state.free)
     except Exception as e:
@@ -188,8 +181,8 @@ async def _alert_blocked(state: DiskState) -> None:
 
 @asynccontextmanager
 async def reservation(lease: Optional[task_queue.TaskLease], kind: str, needed: int):
-  """Réserve pour la durée de la tâche ; sinon remise en file SANS consommer
-  de tentative. Sans bail (usage direct, tests) : aucune réservation."""
+  """Reserves for the duration of the task, or requeues it without consuming an attempt. Without a
+  lease (direct use, tests) nothing is reserved."""
   if lease is None:
     yield
     return
@@ -208,5 +201,5 @@ async def reservation(lease: Optional[task_queue.TaskLease], kind: str, needed: 
   finally:
     try:
       await release(lease.task_id)
-    except Exception as e:  # le reaper libérera
+    except Exception as e:  # the reaper will release it
       print(f"[storage] libération de la réservation task={lease.task_id} échouée ({e}) — le reaper s'en chargera")

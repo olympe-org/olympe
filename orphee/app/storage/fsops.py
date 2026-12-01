@@ -1,12 +1,11 @@
-"""Opérations sur les fichiers : tailles, espace disque, suppression
-JOURNALISÉE. Toute suppression passe par `delete_path` (chemin, taille,
-raison dans le journal) — jamais de `shutil.rmtree` éparpillé."""
+"""File operations: sizes, disk space and LOGGED deletion. Every deletion goes through `delete_path`,
+never a stray `shutil.rmtree`."""
 import os
 import shutil
 from dataclasses import dataclass
 from typing import Callable, Iterator, Optional
 
-# Un seul point d'entrée pour le journal : les tests le remplacent.
+# single logging entry point, replaced by the tests
 _log: Callable[[str], None] = print
 
 
@@ -22,8 +21,8 @@ class DiskUsage:
 
 
 def disk_usage(path: Optional[str] = None) -> DiskUsage:
-  """Espace du disque qui porte le stockage. `shutil.disk_usage` plutôt que
-  `statvfs` brut : `used` = total - free (réservé root exclu de `free`)."""
+  """Space of the disk holding the storage. shutil.disk_usage rather than statvfs: `used` is
+  total - free."""
   from . import paths
   target = path or paths.base()
   usage = shutil.disk_usage(target if os.path.exists(target) else os.path.dirname(target) or "/")
@@ -31,7 +30,7 @@ def disk_usage(path: Optional[str] = None) -> DiskUsage:
 
 
 def iter_files(path: str) -> Iterator[str]:
-  """Fichiers réguliers sous `path` (le fichier lui-même s'il en est un)."""
+  """Regular files under `path` (or the file itself)."""
   if os.path.isfile(path):
     yield path
     return
@@ -41,23 +40,21 @@ def iter_files(path: str) -> Iterator[str]:
 
 
 def path_size(path: str) -> int:
-  """Taille en octets d'un fichier ou d'un dossier ; 0 si absent. Les liens
-  symboliques ne sont pas suivis (jamais compter deux fois)."""
+  """Size in bytes of a file or folder, 0 if missing. Symlinks are not followed."""
   total = 0
   for file_path in iter_files(path):
     try:
       if not os.path.islink(file_path):
         total += os.path.getsize(file_path)
     except OSError:
-      continue  # fichier disparu entre le parcours et la mesure
+      continue  # the file disappeared between listing and measuring
   return total
 
 
 def delete_path(path: str, reason: str) -> int:
-  """Supprime un fichier ou un dossier ; retourne les octets libérés (0 si
-  absent). Journalise (chemin, taille, raison). Lève OSError si l'élément est
-  toujours là après la tentative : l'appelant ne doit alors PAS marquer la
-  ligne en base comme supprimée (même garde que l'ancien purge_source_dir)."""
+  """Deletes a file or folder and returns the bytes freed (0 if missing), logging path, size and
+  reason. Raises OSError if it still exists afterwards: the caller must then NOT mark the row as
+  deleted."""
   if not os.path.lexists(path):
     return 0
   size = path_size(path)
@@ -77,8 +74,7 @@ def delete_path(path: str, reason: str) -> int:
 
 
 def delete_quietly(path: str, reason: str) -> int:
-  """Comme `delete_path`, sans lever : pour les nettoyages best-effort
-  (dossier de travail d'un job annulé…). Retourne 0 si la suppression échoue."""
+  """Like `delete_path` without raising, for best effort cleanups. Returns 0 on failure."""
   try:
     return delete_path(path, reason)
   except OSError as e:
@@ -92,8 +88,7 @@ def ensure_dir(path: str) -> str:
 
 
 def mtime(path: str) -> Optional[float]:
-  """Date de dernière modification (la plus récente d'un dossier et de son
-  contenu direct) — sert à juger qu'un dossier est abandonné."""
+  """Latest modification of a folder or its direct content, to tell whether it is abandoned."""
   try:
     latest = os.path.getmtime(path)
   except OSError:

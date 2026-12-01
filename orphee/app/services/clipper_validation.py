@@ -5,16 +5,13 @@ from .clipper_errors import ClipperError
 def resolve_analysis_range(
   duration: float | None, start: float | None, end: float | None,
 ) -> tuple[float, float]:
-  """Valide et résout la plage à analyser.
+  """Validates and resolves the range to analyse.
 
-  - start/end doivent être fournis ensemble, ou aucun des deux (ValueError).
-  - Sans plage : la vidéo entière est analysée si elle fait ≤
-    CLIPPER_MAX_ANALYSIS_SECONDS (ou si sa durée est inconnue — on laisse
-    passer, c'est à l'appelant de décider s'il fait confiance à `duration`),
-    sinon RANGE_REQUIRED.
-  - Avec plage : end doit être après start, dans la vidéo, et ne pas dépasser
-    CLIPPER_MAX_ANALYSIS_SECONDS, sinon VIDEO_TOO_LONG.
-  """
+  - start and end come together or not at all (ValueError).
+  - Without a range, the whole video is analysed if it fits in CLIPPER_MAX_ANALYSIS_SECONDS or its
+    duration is unknown (the caller decides whether to trust it), else RANGE_REQUIRED.
+  - With a range, end must follow start, stay inside the video and not exceed the maximum, else
+    VIDEO_TOO_LONG."""
   if (start is None) != (end is None):
     raise ValueError("start et end doivent être fournis ensemble, ou aucun des deux.")
 
@@ -41,14 +38,10 @@ def resolve_analysis_range(
 
 
 def resolve_audio_language(requested: str | None, tracks: list[dict]) -> tuple[str | None, bool]:
-  """Résout la langue audio à télécharger contre la liste vue au probe.
+  """Resolves the audio language to download against the tracks seen by the probe.
 
-  Retourne (code_utilisé, fallback). code_utilisé=None signifie "laisser
-  yt-dlp choisir son défaut" (pas de filtre de langue au téléchargement) —
-  le cas normal pour la quasi-totalité des vidéos, qui n'ont qu'une piste.
-  fallback=True seulement si une langue précise a été demandée mais n'existe
-  pas parmi les pistes connues : on retombe sur l'originale et on le signale.
-  """
+  Returns (code, fallback). None lets yt-dlp choose (the usual case: a single track). fallback is
+  True only if a requested language does not exist, in which case the original is used."""
   original = next((t for t in tracks if t.get("is_original")), tracks[0] if tracks else None)
   original_code = original["code"] if original else None
 

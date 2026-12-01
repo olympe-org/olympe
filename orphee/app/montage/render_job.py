@@ -1,12 +1,9 @@
-"""Exécution d'UN rendu (appelée par le worker, voir montage_task_handler.py) :
-préparation des sources -> sous-titres -> rendu ffmpeg (créneau ffmpeg_cpu)
--> validation ffprobe -> miniature -> métadonnées. Reprise : tout fichier
-intermédiaire déjà produit et valide est réutilisé.
+"""Execution of ONE render by the worker (montage_task_handler.py): source preparation, subtitles,
+ffmpeg render (ffmpeg_cpu slot), ffprobe validation, thumbnail, metadata. On resume, every valid
+intermediate file is reused.
 
-Rangement (app/storage) : les intermédiaires (clips, segments, ASS, overlays)
-vivent dans `tmp/{task_id}/` — supprimés dès que le rendu réussit, gardés en
-cas d'échec pour la reprise (le nettoyeur les expire) ; le rendu final et sa
-miniature sont placés dans `renders/{render_id}/` par renommage atomique."""
+Intermediates live in `tmp/{task_id}/`: deleted on success, kept after a failure for the resume
+(the cleaner expires them). The final file and thumbnail are moved into `renders/{render_id}/`."""
 import asyncio
 import os
 import time
@@ -25,17 +22,16 @@ from .source_prep import PreparedClip, prepare_clips
 from .subtitles import build_subtitles_file
 from .translations import moment_texts_in
 
-FINAL_FILENAME = "final.mp4"      # nom du fichier en cours d'encodage, dans le dossier temporaire
+FINAL_FILENAME = "final.mp4"      # file being encoded, in the temporary folder
 THUMBNAIL_FILENAME = "thumbnail.jpg"
 
-# Part de la progression affichée consacrée à la préparation (le reste = encodage).
+# share of the displayed progress given to preparation (the rest is encoding)
 PREPARATION_SHARE = 0.3
 PROGRESS_MIN_INTERVAL_SECONDS = 1.5
 
 
 class ProgressWriter:
-  """Progression du rendu en base, à débit limité (réveille le suivi en
-  direct via le trigger NOTIFY de orphee_montage_renders)."""
+  """Rate limited render progress in the database; its NOTIFY trigger wakes the live stream."""
 
   def __init__(self, render_id: str) -> None:
     self.render_id = render_id
@@ -53,19 +49,19 @@ class ProgressWriter:
     task.add_done_callback(self._pending.discard)
 
   async def flush(self) -> None:
-    """Attend les écritures en vol (jamais de progression écrite APRÈS l'état final)."""
+    """Waits for pending writes, so no progress is written after the final state."""
     await asyncio.gather(*self._pending, return_exceptions=True)
 
   async def _write(self, value: float) -> None:
     try:
       await montage_store.update_render(self.render_id, progress=round(value, 3))
-    except Exception as e:  # jamais bloquant pour le rendu lui-même
+    except Exception as e:  # never blocks the render itself
       print(f"[montage] écriture de progression échouée render={self.render_id} : {e}")
 
 
 async def _metadata(render: dict, scene: Scene, prepared: list[PreparedClip], language: Optional[str],
                     batch_title: Optional[str]) -> dict:
-  """Titre/description/hashtags (langue des sous-titres) et crédits."""
+  """Title, description and hashtags (subtitle language), and credits."""
   credits = []
   for clip in prepared:
     if clip.credit not in credits:
@@ -106,8 +102,7 @@ async def run_render(render_id: str, lease: Optional[task_queue.TaskLease]) -> N
   await progress.flush()
   thumbnail_encoded = await make_thumbnail(encoded, os.path.join(work_dir, THUMBNAIL_FILENAME), plan.duration, render_id)
 
-  # Mise en place atomique (même volume : simple renommage) : jamais de
-  # fichier à moitié écrit dans renders/.
+  # Atomic move (same volume, a rename): renders/ never holds a half written file.
   fsops.ensure_dir(paths.render_dir(render_id))
   output, thumbnail = paths.render_final_path(render_id), paths.render_thumbnail_path(render_id)
   os.replace(encoded, output)

@@ -88,11 +88,8 @@ def test_contents_not_a_list_returns_none():
 
 
 def test_bare_array_without_contents_wrapper_returns_none():
-  # Ancien format (v1) : un tableau nu n'est plus valide, doit déclencher un retry.
   assert parse_contents_response(json.dumps([_solo()]), RANGE_DURATION) is None
 
-
-# ── Validation par contenu (écarté en silence, pas de retry) ────────────────
 
 def test_valid_solo_is_accepted_and_category_mapped():
   out = parse_contents_response(_wrap(_solo()), RANGE_DURATION)
@@ -102,7 +99,7 @@ def test_valid_solo_is_accepted_and_category_mapped():
 
 
 def test_invalid_item_is_dropped_but_valid_sibling_is_kept():
-  bad = _solo(start=100.0, end=110.0)  # trop court (10s) pour un solo
+  bad = _solo(start=100.0, end=110.0)
   good = _solo(start=500.0, end=570.0, score=85)
   out = parse_contents_response(_wrap(bad, good), RANGE_DURATION)
   assert len(out) == 1
@@ -120,7 +117,6 @@ def test_unknown_category_label_is_dropped():
 
 
 def test_score_below_65_is_dropped():
-  # Seuil v2 (65, abaissé depuis 70 — prompt v1 trop sévère, cf. conversation).
   bad = _solo(score=64)
   assert parse_contents_response(_wrap(bad), RANGE_DURATION) == []
 
@@ -146,8 +142,6 @@ def test_segment_end_before_start_is_dropped():
 
 
 def test_segment_missing_start_visual_is_dropped():
-  # v3 (brief qualité) : start_visual/end_visual obligatoires, même logique
-  # structurelle que start/end.
   bad = _solo()
   bad["segments"] = [{"start": 100.0, "end": 170.0, "start_visual": "", "end_visual": "x"}]
   assert parse_contents_response(_wrap(bad), RANGE_DURATION) == []
@@ -179,8 +173,6 @@ def test_missing_display_fields_is_dropped():
   assert parse_contents_response(_wrap(bad), RANGE_DURATION) == []
 
 
-# ── Règles solo (62-180s) ───────────────────────────────────────────────────
-
 def test_solo_under_62_seconds_is_dropped():
   bad = _solo(start=0.0, end=61.9)
   assert parse_contents_response(_wrap(bad), RANGE_DURATION) == []
@@ -197,18 +189,10 @@ def test_solo_with_two_segments_is_dropped():
   assert parse_contents_response(_wrap(bad), RANGE_DURATION) == []
 
 
-# ── compilation : abandonnée pour la V1 (contents-v4, brief qualité) ──────
-# FORMATS ne contient plus "compilation" : rejetée au premier filtre, quelle
-# que soit la validité de ses segments — la validation COMPILATION_* propre
-# (clipper_contents._validate_content) reste dans le code, dormante, pour
-# une réintroduction plus tard sans retoucher le modèle de données.
-
 def test_compilation_is_always_dropped_even_with_otherwise_valid_segments():
-  ok_otherwise = _compilation(segments=[_seg(10.0, 50.0), _seg(100.0, 142.0)])  # 40+42=82, valide hors format
+  ok_otherwise = _compilation(segments=[_seg(10.0, 50.0), _seg(100.0, 142.0)])  # 40+42=82, valid regardless of format
   assert parse_contents_response(_wrap(ok_otherwise), RANGE_DURATION) == []
 
-
-# ── Règles short (15-59s, score >= 80 — seuil v2, abaissé depuis 85) ───────
 
 def test_short_valid_is_accepted():
   ok = _short(start=10.0, end=40.0, score=80)
@@ -242,11 +226,9 @@ def test_short_is_never_monetizable():
   assert out[0]["monetizable"] is False
 
 
-# ── Dédoublonnage des chevauchements ─────────────────────────────────────────
-
 def test_overlapping_segments_keep_the_higher_score():
   low = _solo(start=100.0, end=170.0, score=72)
-  high = _solo(start=150.0, end=220.0, score=90)  # chevauche [150,170] avec `low`
+  high = _solo(start=150.0, end=220.0, score=90)
   out = parse_contents_response(_wrap(low, high), RANGE_DURATION)
   assert len(out) == 1
   assert out[0]["score"] == 90
@@ -266,10 +248,6 @@ def test_result_sorted_by_score_descending():
   assert [c["score"] for c in out] == [95, 72]
 
 
-# ── Hashtags : format homogène (brief qualité, suite, 2026-11-17) ──────────
-# Un run sur deux renvoyait les hashtags sans "#" — forcé programmatiquement
-# plutôt que de compter uniquement sur le prompt.
-
 def test_normalize_hashtag_adds_missing_hash():
   assert normalize_hashtag("clutch") == "#clutch"
 
@@ -287,9 +265,6 @@ def test_parse_contents_response_normalizes_hashtags_without_hash():
   out = parse_contents_response(_wrap(ok), RANGE_DURATION)
   assert out[0]["publish_hashtags"] == ["#clutch", "#gameplay", "#win"]
 
-
-# ── normalize_hashtags : casse cohérente + déduplication (brief qualité,
-# suite, 2026-11-18) ─────────────────────────────────────────────────────
 
 def test_normalize_hashtag_lowercases():
   assert normalize_hashtag("#MrBeast") == "#mrbeast"
@@ -314,12 +289,6 @@ def test_parse_contents_response_deduplicates_hashtags_differing_only_by_case():
   assert out[0]["publish_hashtags"] == ["#clutch", "#gameplay"]
 
 
-# ── clean_model_text : entités HTML cassées renvoyées par un modèle ───────
-# Constaté en pratique (brief qualité, suite, 2026-11-17) : "ar&egrave;ne",
-# "c&e9l&e9brer" dans verify_what_happens — ni notre pipeline (html.escape()
-# ne touche jamais l'accentué) ni une API ne produisent ça ; c'est la
-# sortie BRUTE du modèle qu'il faut désinfecter par sécurité.
-
 def test_clean_model_text_decodes_valid_named_entities():
   assert clean_model_text("ar&egrave;ne") == "arène"
   assert clean_model_text("for&ecirc;t") == "forêt"
@@ -327,8 +296,6 @@ def test_clean_model_text_decodes_valid_named_entities():
 
 
 def test_clean_model_text_decodes_bare_hex_fragment_without_semicolon():
-  # "&e9" sans "#" n'est pas une entité HTML valide, mais 0xE9 est le code
-  # Latin-1 de é — observé tel quel (pas de ";") dans une vraie réponse.
   assert clean_model_text("effr&e9n&e9e") == "effrénée"
 
 
@@ -346,21 +313,10 @@ def test_clean_model_text_handles_none_and_empty():
 
 
 def test_clean_model_text_does_not_corrupt_valid_named_entity_prefix():
-  # "ea" (les 2 premiers caractères de "eacute") ressemble à de l'hexa —
-  # vérifie que html.unescape() tourne AVANT le repli bare-hex, pour ne
-  # jamais le confondre avec le motif cassé.
   assert clean_model_text("&eacute;t&eacute;") == "été"
 
 
 def test_clean_model_text_never_corrupts_correctly_accented_french_text():
-  """Incident réel (2026-11-18) : des accents abîmés ("app t" pour "appât",
-  "premiere", "libenrant") et des espaces manquants ("dèsla", "labataille",
-  "parun") dans verify_what_happens. Vérifié : le MÊME texte (même mots,
-  mêmes accents) apparaît correctement orthographié ailleurs sur la même
-  source (display_description, produite par le même clean_model_text) —
-  donc pas un bug de cette fonction, confirmé ici sur un texte déjà propre
-  reprenant exactement les mots incriminés : aucune corruption, aucune
-  espace supprimée."""
   sample = (
     "Un appât attire les participants vers la première zone en libérant un piège. "
     "Dès la bataille, les joueurs fuient par un passage secret, étonnés et énervés."

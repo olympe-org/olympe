@@ -1,6 +1,4 @@
-"""Réservation d'espace disque : estimation, atomicité sous concurrence, refus
-quand l'espace manque, libération (fin de tâche, crash), seuils 75 % / 85 %.
-Faux disque ; PostgreSQL réel pour l'atomicité (skip si indisponible)."""
+"""Disk space reservation: estimates, atomicity under concurrency and refusal when space is short."""
 import asyncio
 import dataclasses
 import uuid
@@ -15,6 +13,7 @@ from app.config import DATABASE_URL
 from app.services import email
 from app.storage import cleaner, fsops, reservations, retention
 from app.storage.settings import GB, MB, load_policy
+from patching import patch_package
 
 pytestmark = pytest.mark.asyncio
 
@@ -30,8 +29,6 @@ def _async(value):
 @pytest.fixture
 async def policy(monkeypatch):
   monkeypatch.setattr(admin_settings, "get_effective", lambda key, fallback, as_of=None: _async(fallback)())
-  # Seuil de blocage relevé : ces tests règlent le disponible à l'octet près sur
-  # un disque quasi plein ; le blocage à 85 % a ses propres tests (`policy_85`).
   return dataclasses.replace(await load_policy(), block_threshold_percent=100.0)
 
 
@@ -50,7 +47,7 @@ def _disk(total_gb, used_percent):
 
 async def test_render_estimate_uses_the_measured_coefficient_and_a_working_margin(policy):
   one_minute = reservations.estimate_render(policy, output_minutes=1, source_minutes=1)
-  assert one_minute >= 55 * MB * 1.5                      # 55 Mo/min mesurés (≈ 46-53) × facteur de travail
+  assert one_minute >= 55 * MB * 1.5
   assert reservations.estimate_render(policy, 2, 2) > one_minute
 
 
@@ -76,8 +73,6 @@ async def test_new_tasks_are_blocked_from_85_percent(policy_85, percent, blocked
   assert reservations.compute_state(_disk(50, percent), 0, policy_85).blocked is blocked
 
 
-# ── Atomicité et refus (PostgreSQL réel, faux disque) ───────────────────────
-
 @pytest.fixture
 async def real_db():
   try:
@@ -99,7 +94,7 @@ def _tid(made):
 
 
 async def _fake_disk_with_available(monkeypatch, policy, available_bytes):
-  """Disque dont le disponible (libre − réservations réelles − marge) vaut exactement `available_bytes`."""
+  """A disk whose available space (free - real reservations - margin) is exactly `available_bytes`."""
   reserved = await reservations.reserved_bytes()
   free = reserved + policy.safety_margin_bytes + available_bytes
   total = 1000 * GB
@@ -123,14 +118,14 @@ async def test_the_safety_margin_is_never_reserved(real_db, policy, monkeypatch)
 async def test_concurrent_reservations_never_exceed_the_available_space(real_db, policy, monkeypatch):
   await _fake_disk_with_available(monkeypatch, policy, 350 * MB)
   results = await asyncio.gather(*(reservations.try_reserve(_tid(real_db), "t", 100 * MB, policy) for _ in range(12)))
-  assert sum(results) == 3                                     # 3 × 100 Mo tiennent dans 350 Mo, jamais 4
+  assert sum(results) == 3
 
 
 async def test_a_task_keeps_its_reservation_across_a_retry(real_db, policy, monkeypatch):
   await _fake_disk_with_available(monkeypatch, policy, 150 * MB)
   task = _tid(real_db)
   assert await reservations.try_reserve(task, "t", 100 * MB, policy) is True
-  assert await reservations.try_reserve(task, "t", 100 * MB, policy) is True    # reprise : pas de seconde réservation
+  assert await reservations.try_reserve(task, "t", 100 * MB, policy) is True
   assert await reservations.try_reserve(_tid(real_db), "t", 100 * MB, policy) is False
 
 
@@ -168,10 +163,10 @@ async def test_the_reaper_frees_the_reservations_of_dead_tasks_only(real_db, pol
   try:
     alive, crashed, failed, ghost = (_tid(real_db) for _ in range(4))
     await _insert_task(user_id, alive, "running")
-    await _insert_task(user_id, crashed, "queued")      # le reaper a remis la tâche d'un worker mort en file
+    await _insert_task(user_id, crashed, "queued")
     await _insert_task(user_id, failed, "failed")
     await _fake_disk_with_available(monkeypatch, policy, 10 * GB)
-    for task in (alive, crashed, failed, ghost):          # `ghost` : tâche inexistante
+    for task in (alive, crashed, failed, ghost):
       assert await reservations.try_reserve(task, "t", MB, policy)
     await reservations.release_orphaned()
     async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
@@ -188,13 +183,11 @@ async def test_alert_is_deduplicated(real_db):
   key = f"test-alert-{uuid.uuid4().hex}"
   assert await reservations.should_alert(key, 3600) is True
   assert await reservations.should_alert(key, 3600) is False
-  assert await reservations.should_alert(key, 0) is True      # fenêtre écoulée
+  assert await reservations.should_alert(key, 0) is True
   async with await psycopg.AsyncConnection.connect(DATABASE_URL) as conn:
     await conn.execute("DELETE FROM orphee_storage_alert_state WHERE alert_key = %s", (key,))
     await conn.commit()
 
-
-# ── Gestionnaire de contexte (comportement d'une tâche) ─────────────────────
 
 LEASE = task_queue.TaskLease("11111111-1111-1111-1111-111111111111", "w", 1)
 
@@ -210,7 +203,7 @@ def fake_reserve(monkeypatch):
     return state["alerts"] == 1
   monkeypatch.setattr(reservations, "should_alert", alert)
   sent = []
-  monkeypatch.setattr(email, "send_storage_alert", lambda pct, free: sent.append(pct) or _async(None)())
+  patch_package(monkeypatch, email, "send_storage_alert", lambda pct, free: sent.append(pct) or _async(None)())
   state["sent"] = sent
   return state
 
@@ -246,7 +239,7 @@ async def test_one_admin_alert_when_the_disk_blocks_new_tasks(fake_reserve, poli
     with pytest.raises(task_queue.TaskRequeueWithoutAttempt):
       async with _real_reservation(LEASE, "analysis", MB):
         pass
-  assert fake_reserve["sent"] == [95.0]                          # trois tâches refusées, UNE alerte
+  assert fake_reserve["sent"] == [95.0]
 
 
 async def test_without_a_lease_nothing_is_reserved(fake_reserve, policy):
@@ -255,7 +248,7 @@ async def test_without_a_lease_nothing_is_reserved(fake_reserve, policy):
   assert fake_reserve["reserved"] == []
 
 
-# ── Seuil de purge : 75 % ────────────────────────────────────────────────────
+# ── Purge threshold: 75 % ───────────────────────────────────────────────────
 
 @pytest.fixture
 def purge(monkeypatch):
@@ -278,10 +271,10 @@ def purge(monkeypatch):
     state["purged"].append(("render", rows[0]["id"], reason))
     return retention.PurgeResult(False, [retention.PurgeItem("render", rows[0]["id"], "f", 1 * GB, reason)])
 
-  monkeypatch.setattr(retention, "find_expirable_sources", sources)
-  monkeypatch.setattr(retention, "purge_source_files", purge_sources)
-  monkeypatch.setattr(retention, "find_expired_renders", renders)
-  monkeypatch.setattr(retention, "purge_render_files", purge_renders)
+  patch_package(monkeypatch, retention, "find_expirable_sources", sources)
+  patch_package(monkeypatch, retention, "purge_source_files", purge_sources)
+  patch_package(monkeypatch, retention, "find_expired_renders", renders)
+  patch_package(monkeypatch, retention, "purge_render_files", purge_renders)
   return state
 
 
@@ -290,7 +283,7 @@ async def test_below_75_percent_nothing_is_purged_in_advance(purge, policy):
 
 
 async def test_at_75_percent_sources_go_first_oldest_access_first_and_it_stops_when_enough(purge, policy):
-  result = await cleaner.relieve_disk_pressure(policy, _disk(100, 80))     # 80 % -> viser 73 % : 7 Go à libérer
+  result = await cleaner.relieve_disk_pressure(policy, _disk(100, 80))
   assert result["needed_bytes"] == pytest.approx(7 * GB, rel=0.01)
   assert [p[:2] for p in purge["purged"]] == [("source", "s0"), ("source", "s1"), ("source", "s2"), ("source", "s3")]
   assert all(p[2] == "disk_pressure" for p in purge["purged"]) and result["freed_bytes"] == 8 * GB
@@ -299,11 +292,11 @@ async def test_at_75_percent_sources_go_first_oldest_access_first_and_it_stops_w
 async def test_renders_are_only_touched_when_sources_are_not_enough_and_never_when_recent(purge, policy, monkeypatch):
   async def few_sources(ttl, **kw):
     return [{"id": "s0"}]
-  monkeypatch.setattr(retention, "find_expirable_sources", few_sources)
+  patch_package(monkeypatch, retention, "find_expirable_sources", few_sources)
   await cleaner.relieve_disk_pressure(policy, _disk(100, 80))
   kinds = [p[0] for p in purge["purged"]]
   assert kinds[0] == "source" and "render" in kinds
-  assert purge["min_age"] == 24                                 # jamais un rendu de moins de 24 h
+  assert purge["min_age"] == 24
 
 
 async def test_the_cleanup_pass_triggers_the_pressure_purge_and_alerts_when_blocked(monkeypatch, policy, purge):
@@ -313,6 +306,6 @@ async def test_the_cleanup_pass_triggers_the_pressure_purge_and_alerts_when_bloc
   monkeypatch.setattr(reservations, "_alert_blocked", lambda state: alerts.append(state.used_percent) or _async(None)())
   for name, value in (("find_purged_with_files", []), ("find_tmp_candidates", []), ("find_orphans", []), ("purge_tmp", retention.PurgeResult(False)),
                       ("purge_orphans", retention.PurgeResult(False)), ("find_renders_to_notify", [])):
-    monkeypatch.setattr(retention, name, _async(value))
+    patch_package(monkeypatch, retention, name, _async(value))
   report = await cleaner.run_cleanup()
   assert report.pressure is not None and purge["purged"] and alerts == [90.0]

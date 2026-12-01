@@ -75,7 +75,7 @@ async def test_null_watermark_goes_back_to_the_account_handle(api, db_user):
 
 async def test_every_change_archives_the_previous_state_and_identical_saves_write_nothing(api, db_user):
   api.patch("/me/settings", json={"theme": "light"})
-  api.patch("/me/settings", json={"theme": "light"})                    # identique : pas d'archive
+  api.patch("/me/settings", json={"theme": "light"})
   api.patch("/me/settings", json={"watermark": {"text": "@v1"}})
   api.patch("/me/settings", json={"watermark": {"text": "@v2"}})
   history = await db_execute("SELECT watermark, theme FROM orphee_user_settings_history WHERE user_id = %s ORDER BY replaced_at", (db_user["id"],))

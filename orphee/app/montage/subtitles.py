@@ -1,7 +1,5 @@
-"""Sous-titres d'un rendu : transcription par extrait (langue d'origine,
-cache), traduction si la langue de la piste diffère, puis fichier ASS.
-
-Seuls les clips avec `subtitles_enabled` sont transcrits/traduits."""
+"""Subtitles of a render: transcript per extract (original language, cached), translation if the
+track's language differs, then the ASS file. Only clips with `subtitles_enabled` are processed."""
 import asyncio
 import os
 import traceback
@@ -29,8 +27,8 @@ async def _clip_words(source: MomentSource, audio_language: Optional[str], track
 
 async def build_subtitles_file(scene: Scene, audio_languages: dict[int, Optional[str]], work_dir: str,
                                lease=None) -> Optional[str]:
-  """Chemin du fichier ASS, ou None si aucun clip n'a de sous-titres.
-  audio_languages : langue audio d'origine par index de clip (sources moment)."""
+  """Path of the ASS file, or None if no clip has subtitles.
+  audio_languages: original audio language per clip index (moment sources)."""
   if not scene.subtitles:
     return None
   track = scene.subtitles[0]
@@ -44,7 +42,7 @@ async def build_subtitles_file(scene: Scene, audio_languages: dict[int, Optional
       raise
     except asyncio.CancelledError:
       raise
-    except Exception as e:  # bug ou donnée invalide : message clair, classé permanent (pas de 3 tentatives)
+    except Exception as e:  # bug or invalid data: clear message, classed permanent (no retries)
       print(f"[montage] sous-titres du clip {index} : {e!r}\n{traceback.format_exc()}")
       raise ClipperError(
         SUBTITLES_FAILED, "La préparation des sous-titres a échoué.", action=SUBTITLES_FAILED_ACTION,

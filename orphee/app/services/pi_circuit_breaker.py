@@ -1,28 +1,19 @@
-"""Disjoncteur Pi/proxy résidentiel partagé (brief phase B, tâche 2,
-2026-11-18) — extrait de clipper_pipeline.py (suite, 2026-11-18) pour être
-réutilisé aussi par le téléchargement simple sur la file (tâche 6) : même
-ressource physique (le même Raspberry Pi/proxy résidentiel), donc le MÊME
-disjoncteur doit voir les échecs des deux, pas deux disjoncteurs séparés
-qui se contrediraient sur l'état réel du Pi."""
+"""Circuit breaker of the residential proxy, shared by the clipper and plain downloads: they use the
+same physical proxy, so one breaker must see the failures of both."""
 import re
 
 from .. import task_queue
 from ..config import PI_CIRCUIT_BREAKER_ALERT_DEDUP_SECONDS, PI_CIRCUIT_BREAKER_OPEN_SECONDS
 from .email import send_pi_circuit_breaker_alert
 
-# Échecs considérés comme un problème du proxy/Pi lui-même (brief : "403/429/
-# connexion refusée/timeout SOCKS") — distinct de toute autre erreur de
-# téléchargement (vidéo corrompue, plage non supportée...) qui ne doit
-# JAMAIS alimenter le disjoncteur.
+# Failures of the proxy itself. Other download errors must never feed the breaker.
 PI_CONNECTIVITY_ERROR_PATTERN = re.compile(
   r"\b(403|429)\b|connection refused|socks\w*|timed? ?out", re.IGNORECASE,
 )
 
 
 async def record_pi_download_outcome(apply_proxy: bool, ok: bool, error_message: str | None = None) -> None:
-  """Alimente le disjoncteur partagé — no-op si ce téléchargement précis ne
-  passait pas par le proxy résidentiel. Un seul mail admin par OUVERTURE
-  (déduplication déjà assurée par task_queue.circuit_breaker_should_alert)."""
+  """Feeds the shared breaker; no-op for a download without the proxy. One admin e-mail per opening."""
   if not apply_proxy:
     return
   if ok:

@@ -77,7 +77,7 @@ async def _detail(project_id: str, user: dict, include_scenes: bool = True) -> d
   selections = await store.list_selections(project_id)
   linked = await store.list_linked(project_id)
   videos, _ = await videos_store.list_videos(
-    str(user["id"]), {"project_id": project_id}, "created_at", True, 100, 0, policy.render_ttl_days)
+    str(user["id"]), {"project_id": project_id}, "created_at", True, 100, 0, policy)
   return project_detail(project, sources, selections, linked, [video_item(v, signer, user) for v in videos], signer, include_scenes)
 
 
@@ -102,21 +102,28 @@ async def list_projects(
   order: Literal["-updated_at", "updated_at", "-created_at", "created_at", "title", "-title"] = Query("-updated_at"),
   limit: int = Query(20, ge=1, le=100),
   offset: int = Query(0, ge=0),
+  include_empty: bool = Query(False, description="true: also the projects without any source (hidden by default)"),
   user: dict = Depends(require_auth),
 ):
   """My projects (summaries, no states or scenes), filterable by type, status, step and dates.
   Thumbnails are signed URLs valid until `media_expires_at`."""
   filters = {"type": type, "status": status, "step": step, "q": q, "created_after": created_after,
-             "created_before": created_before, "updated_after": updated_after, "updated_before": updated_before}
+             "created_before": created_before, "updated_after": updated_after, "updated_before": updated_before,
+             "include_empty": include_empty}
   rows, total = await store.list_projects(str(user["id"]), filters, order, limit, offset)
   signer = await media_tokens.signer_for(user)
   return {"total": total, "items": [project_summary(r, signer) for r in rows], "media_expires_at": signer.expires_at}
 
 
 @router.get("/recent")
-async def recent_unfinished_projects(limit: int = Query(5, ge=1, le=20), user: dict = Depends(require_auth)):
+async def recent_unfinished_projects(
+  limit: int = Query(5, ge=1, le=20),
+  include_empty: bool = Query(False, description="true: also the projects without any source (hidden by default)"),
+  user: dict = Depends(require_auth),
+):
   """My unfinished projects, most recently edited first ("resume where I left off")."""
-  rows, _ = await store.list_projects(str(user["id"]), {"status": "active"}, "-updated_at", limit, 0)
+  rows, _ = await store.list_projects(
+    str(user["id"]), {"status": "active", "include_empty": include_empty}, "-updated_at", limit, 0)
   signer = await media_tokens.signer_for(user)
   return {"items": [project_summary(r, signer) for r in rows], "media_expires_at": signer.expires_at}
 

@@ -40,7 +40,7 @@ def test_replacing_an_analysed_source_also_detaches_its_analysis():
   assert [k["code"] for k in preview["kept"]] == ["analysis_history"]
 
 
-def test_a_harmless_change_needs_no_confirmation():
+def test_the_impact_of_a_harmless_change_needs_no_confirmation():
   preview = impacts.build(impacts.REPLACE, selections=0, analysed=False, credits=None, style_kept=True)
   assert preview == {"requires_confirmation": False, "impacts": [], "kept": [], "confirmation_message": None}
   assert impacts.build(impacts.RANGE, 5, False, 1, True)["requires_confirmation"] is False           # never analysed: nothing to redo
@@ -91,7 +91,7 @@ async def test_a_project_can_be_renamed_but_never_left_without_a_name(api):
 async def test_an_old_project_without_a_title_still_shows_one(api, db_user):
   row = (await db_execute("INSERT INTO orphee_projects (user_id, type) VALUES (%s, 'montage') RETURNING id", (db_user["id"],)))[0]
   assert api.get(f"/projects/{row['id']}").json()["title"] == "Nouveau montage"
-  assert api.get("/projects").json()["items"][0]["title"] == "Nouveau montage"
+  assert api.get("/projects?include_empty=true").json()["items"][0]["title"] == "Nouveau montage"
 
 
 async def test_going_back_to_a_reached_step_loses_nothing_and_remembers_the_furthest(api):
@@ -102,7 +102,7 @@ async def test_going_back_to_a_reached_step_loses_nothing_and_remembers_the_furt
   sid = api.get(f"/projects/{pid}").json()["sources"][0]["id"]
   _selection(api, pid, sid)
   back = api.patch(f"/projects/{pid}?full=true", json={"step": "source"}).json()
-  assert back["step"] == "source" and back["furthest_step"] == "montage"          # revenir ne fait pas reculer « atteinte »
+  assert back["step"] == "source" and back["furthest_step"] == "montage"
   assert back["states"]["montage"]["preset_id"] == "top" and len(back["selections"]) == 1   # and loses nothing
   assert api.patch(f"/projects/{pid}", json={"step": "launch"}).json()["furthest_step"] == "launch"
 
@@ -149,7 +149,7 @@ async def test_replacing_a_source_with_passages_asks_for_confirmation_first(api)
 async def test_a_harmless_change_needs_no_confirmation(api):
   project = _create(api)
   pid, sid = project["id"], project["sources"][0]["id"]
-  assert api.patch(f"/projects/{pid}/sources/{sid}", json={"url": OTHER}).status_code == 200           # ni passages ni analyse
+  assert api.patch(f"/projects/{pid}/sources/{sid}", json={"url": OTHER}).status_code == 200           # neither passages nor analysis
   assert api.patch(f"/projects/{pid}/sources/{sid}", json={"title": "Autre titre"}).status_code == 200
   preview = api.patch(f"/projects/{pid}/sources/{sid}?confirm=false", json={"title": "x"}).json()
   assert preview["dry_run"] is True and preview["requires_confirmation"] is False and preview["impacts"] == []

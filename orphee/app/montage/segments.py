@@ -1,5 +1,4 @@
-"""Regroupement des téléchargements d'un rendu (fonction pure) : les
-extraits proches d'une même vidéo sont couverts par UN seul segment."""
+"""Groups a render's downloads (pure function): nearby extracts of one video share ONE segment."""
 from dataclasses import dataclass
 
 
@@ -20,8 +19,8 @@ class Segment:
 
 
 def plan_segments(requests: list[SegmentRequest], margin: float, merge_gap: float) -> list[Segment]:
-  """Un segment par groupe d'extraits d'une même URL dont les plages (marge
-  comprise) se touchent ou sont séparées de moins de `merge_gap` secondes."""
+  """One segment per group of extracts of a URL whose ranges (margin included) touch or are closer
+  than `merge_gap` seconds."""
   segments: list[Segment] = []
   by_url: dict[str, list[SegmentRequest]] = {}
   for request in requests:

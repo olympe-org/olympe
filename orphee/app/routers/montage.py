@@ -1,8 +1,7 @@
-"""Montage — configuration, presets, polices et validation de scène.
+"""Montage: configuration, presets, fonts and scene validation.
 
-Aucun coût ni token n'est jamais renvoyé par ces endpoints (aucun n'en
-manipule). Les polices sont publiques : le front les charge via @font-face,
-sans en-tête d'authentification possible."""
+These endpoints never return costs or tokens. Fonts are public: the front loads them with
+@font-face, which cannot send an Authorization header."""
 import asyncio
 import json
 import shutil
@@ -16,7 +15,8 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from .. import config
-from .. import credit_costs, user_settings
+from .. import credit_costs, downloads, user_settings
+from . import video as video_router
 from ..auth import require_auth
 from ..montage import constants
 from ..montage.errors import SceneValidationError
@@ -54,6 +54,8 @@ async def get_montage_config(user: dict = Depends(require_auth)):
   limits, fonts, subtitle modes, presets, project limits, sharing, and — specific to the caller — their
   space, pinned videos, default watermark and the credit cost of an analysis.
 
+  Under `videos`, `retention_days` is how long clips and montages are kept, `download_retention_days` how long downloads are.
+
   Exact shape and example: orphee/docs/montage_scene_v1.md ("GET /montage/config")."""
   limits = await load_limits()
   policy = await load_policy()
@@ -72,6 +74,13 @@ async def get_montage_config(user: dict = Depends(require_auth)):
       "max_typewriter_chars": limits.max_typewriter_chars,
       "ranked_list_visible_items": limits.ranked_list_visible_items,
     },
+    "montage_rules": {
+      "compilation": {"min": 1, "max": limits.max_clips},
+      "ranking": {"min": config.MONTAGE_RANKING_MIN_CLIPS, "max": limits.max_clips},
+      "vertical_warning_seconds": config.MONTAGE_VERTICAL_WARNING_SECONDS,
+      "default_passage_seconds": config.MONTAGE_DEFAULT_PASSAGE_SECONDS,
+    },
+    "supported_sources": config.SUPPORTED_SOURCES,
     "shapes": constants.SHAPE_RATIOS,
     "animations": {name: constants.DEFAULT_ANIMATION_SECONDS[name] for name in constants.ANIMATION_TYPES},
     "variables": list(constants.VARIABLES),
@@ -88,7 +97,17 @@ async def get_montage_config(user: dict = Depends(require_auth)):
         "max_width": constants.WATERMARK_MAX_WIDTH, "max_length": constants.MAX_WATERMARK_LENGTH,
         "default_opacity_pct": constants.WATERMARK_DEFAULT_OPACITY_PCT,
       },
+      "decoration": {
+        "types": list(constants.DECORATION_TYPES), "default_line_height": constants.DEFAULT_TITLE_LINE_HEIGHT,
+        "default_accent": constants.DEFAULT_ACCENT_COLOR, "default_accent_text": constants.DEFAULT_ACCENT_TEXT_COLOR,
+      },
+      "free_shape": constants.FREE_SHAPE,
       "rank_marker": {"max_length": constants.MAX_RANK_MARKER_LENGTH, "default": "{place}" + constants.DEFAULT_RANK_MARKER_SUFFIX},
+    },
+    "download": {
+      "qualities": list(downloads.QUALITIES), "default_quality": downloads.DEFAULT_QUALITY,
+      "max_full_seconds": config.DOWNLOAD_MAX_FULL_SECONDS,
+      "max_active_per_user": await video_router.max_active_downloads(),
     },
     "subtitle_modes": list(constants.SUBTITLE_MODES),
     "max_subtitle_tracks": constants.MAX_SUBTITLE_TRACKS,
@@ -111,7 +130,8 @@ async def get_montage_config(user: dict = Depends(require_auth)):
     },
     "analysis": {"credits_per_analysis": await credit_costs.cost_of("analysis"), "max_range_seconds": config.CLIPPER_MAX_ANALYSIS_SECONDS},
     "videos": {
-      "retention_days": policy.render_ttl_days,
+      "retention_days": policy.render_ttl_days,              # clips and montages
+      "download_retention_days": policy.downloads.ttl_days,  # downloads
       "media_url_ttl_hours": policy.media_url_ttl_hours,
       "share": {"durations": list(SHARE_DURATIONS), "default": DEFAULT_SHARE_DURATION, "url_pattern": f"{config.APP_URL.rstrip('/')}/v/{{token}}"},
     },
@@ -150,7 +170,7 @@ async def get_preset_detail(preset_id: str, _user: dict = Depends(require_auth))
 
 @router.post("/validate")
 async def validate_scene_endpoint(payload: dict, _user: dict = Depends(require_auth)):
-  """200 si la scène est valide, 422 SCENE_INVALID avec la liste des erreurs sinon."""
+  """200 if the scene is valid, else 422 SCENE_INVALID with the errors."""
   try:
     parse_scene(payload, await load_limits())
   except SceneValidationError as e:
@@ -165,9 +185,8 @@ class PreviewRequest(BaseModel):
 
 @router.post("/preview")
 async def preview_frame(body: PreviewRequest, user: dict = Depends(require_auth)):
-  """Une image PNG de la scène à l'instant `at` (secondes), rendue par le
-  même moteur que la vidéo finale — sans sous-titres (ils dépendent de la
-  transcription, faite seulement au rendu)."""
+  """A PNG of the scene at `at` seconds from the same engine as the final video, without subtitles
+  (they depend on the transcription made at render time)."""
   limits = await load_limits()
   try:
     scene = parse_scene(body.scene, limits)
@@ -186,7 +205,7 @@ async def preview_frame(body: PreviewRequest, user: dict = Depends(require_auth)
     raise_montage_error(e)
   return FileResponse(
     output, media_type=PREVIEW_MEDIA_TYPE,
-    # JSON encodé URL (accents interdits dans un en-tête) : decodeURIComponent côté front.
+    # URL-encoded JSON, since headers cannot hold accents.
     headers={"X-Montage-Warnings": urllib.parse.quote(json.dumps(list(plan.warnings), ensure_ascii=False))},
     background=BackgroundTask(shutil.rmtree, work_dir, ignore_errors=True),
   )

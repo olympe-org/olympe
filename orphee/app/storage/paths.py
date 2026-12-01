@@ -1,17 +1,14 @@
-"""Arborescence unique du volume de stockage — SEUL endroit où un chemin de
-fichier est construit (orphee/docs/storage.md).
+"""Layout of the storage volume: the ONLY place where a file path is built (docs/storage.md).
 
-    /storage/
-      sources/{source_id}/          proxy.mp4, audio.mp3, lowres.mp4 (jetables), thumbnails/
-      renders/{render_id}/          final.mp4, thumbnail.jpg (rendus finaux)
-      tmp/{task_id}/                intermédiaires d'un rendu (clips, segments, ASS), reprise
-      jobs/{user_id}/{job_id}/      anciens jobs (compilations / téléchargements simples)
-      logs/                         journaux applicatifs
+/storage/
+  sources/{source_id}/      proxy.mp4, audio.mp3, lowres.mp4 (disposable), thumbnails/
+  renders/{render_id}/      final.mp4, thumbnail.jpg
+  tmp/{task_id}/            intermediates of a render (clips, segments, ASS), kept for a resume
+  jobs/{user_id}/{job_id}/  plain downloads
+  logs/                     application logs
 
-Un identifiant n'est jamais utilisé tel quel dans un chemin : `_component`
-refuse tout ce qui pourrait en sortir (séparateur, `..`). Pour ranger un jour
-les rendus sur un stockage objet S3 (OVH Object Storage), seul ce paquet
-change : les appelants ne manipulent que des clés renvoyées ici."""
+An identifier is never used as is: `_component` refuses anything that could escape (separator,
+`..`). Moving renders to object storage later only changes this package."""
 import os
 from typing import Union
 
@@ -30,11 +27,10 @@ THUMBNAILS_DIRNAME = "thumbnails"
 RENDER_FINAL_FILENAME = "final.mp4"
 RENDER_THUMBNAIL_FILENAME = "thumbnail.jpg"
 JOB_FINAL_FILENAME = "final.mp4"
-JOB_METADATA_FILENAME = "job.json"
 
 
 def base() -> str:
-  """Racine du volume (relue à chaque appel : les tests la déplacent)."""
+  """Root of the volume, read at every call so that tests can move it."""
   return config.STORAGE_BASE
 
 
@@ -43,14 +39,14 @@ def jobs_root() -> str:
 
 
 def _component(identifier: Identifier) -> str:
-  """Un identifiant = un seul composant de chemin, jamais un chemin."""
+  """An identifier is a single path component, never a path."""
   value = str(identifier)
   if not value or value in (".", "..") or "/" in value or "\\" in value or "\x00" in value:
     raise ValueError(f"Identifiant invalide pour un chemin de stockage : {value!r}")
   return value
 
 
-# ── Sources (analyses clipper) ──────────────────────────────────────────────
+# ── Sources (clipper analyses) ────────────────────────────────────────────
 
 def sources_root() -> str:
   return os.path.join(base(), SOURCES_DIRNAME)
@@ -76,13 +72,7 @@ def thumbnails_dir(source_id: Identifier) -> str:
   return os.path.join(source_dir(source_id), THUMBNAILS_DIRNAME)
 
 
-def source_work_dir(source_id: Identifier, name: str) -> str:
-  """Sous-dossier de travail d'un téléchargement (`_dl_*`), dans le dossier
-  de la source : vidé/supprimé par le pipeline, jamais servi."""
-  return os.path.join(source_dir(source_id), _component(name))
-
-
-# ── Rendus finaux ────────────────────────────────────────────────────────────
+# ── Final renders ─────────────────────────────────────────────────────────
 
 def renders_root() -> str:
   return os.path.join(base(), RENDERS_DIRNAME)
@@ -100,18 +90,18 @@ def render_thumbnail_path(render_id: Identifier) -> str:
   return os.path.join(render_dir(render_id), RENDER_THUMBNAIL_FILENAME)
 
 
-# ── Temporaires (une tâche = un dossier) ────────────────────────────────────
+# ── Temporary files (one folder per task) ───────────────────────────────────
 
 def tmp_root() -> str:
   return os.path.join(base(), TMP_DIRNAME)
 
 
 def tmp_dir(task_key: Identifier) -> str:
-  """Dossier de travail d'une tâche (clé = id de tâche, à défaut id du rendu)."""
+  """Working folder of a task (keyed by task id, else render id)."""
   return os.path.join(tmp_root(), _component(task_key))
 
 
-# ── Anciens jobs ─────────────────────────────────────────────────────────────
+# ── Download jobs ─────────────────────────────────────────────────────────
 
 def user_jobs_dir(user_id: Identifier) -> str:
   return os.path.join(jobs_root(), _component(user_id))
@@ -121,32 +111,54 @@ def job_dir(user_id: Identifier, job_id: Identifier) -> str:
   return os.path.join(user_jobs_dir(user_id), _component(job_id))
 
 
+JOB_AUDIO_FILENAME = "final.mp3"
+
+
 def job_final_path(user_id: Identifier, job_id: Identifier) -> str:
-  return os.path.join(job_dir(user_id, job_id), JOB_FINAL_FILENAME)
+  """The download's file: its MP3 for an audio download, else the MP4 (also the answer when
+  neither exists yet)."""
+  directory = job_dir(user_id, job_id)
+  audio = os.path.join(directory, JOB_AUDIO_FILENAME)
+  return audio if os.path.isfile(audio) else os.path.join(directory, JOB_FINAL_FILENAME)
 
 
-def job_metadata_path(user_id: Identifier, job_id: Identifier) -> str:
-  return os.path.join(job_dir(user_id, job_id), JOB_METADATA_FILENAME)
+def job_output_path(user_id: Identifier, job_id: Identifier, audio: bool) -> str:
+  """Where the pipeline writes the file of a new download."""
+  return os.path.join(job_dir(user_id, job_id), JOB_AUDIO_FILENAME if audio else JOB_FINAL_FILENAME)
+
+
+def job_thumbnail_path(user_id: Identifier, job_id: Identifier) -> str:
+  return os.path.join(job_dir(user_id, job_id), "thumbnail.jpg")
 
 
 def job_subdir(user_id: Identifier, job_id: Identifier, name: str) -> str:
   return os.path.join(job_dir(user_id, job_id), _component(name))
 
 
-# ── Divers ───────────────────────────────────────────────────────────────────
+# ── Account data archives ───────────────────────────────────────────────────
+
+def exports_root() -> str:
+  return os.path.join(base(), "exports")
+
+
+def export_path(user_id: Identifier, export_id: Identifier) -> str:
+  return os.path.join(exports_root(), _component(user_id), _component(export_id) + ".zip")
+
+
+# ── Misc ──────────────────────────────────────────────────────────────────
 
 def logs_dir() -> str:
   return config.APP_LOG_DIR
 
 
 def test_results_dir() -> str:
-  """Sorties JSON des scripts de test réel (scripts/clipper_test.py)."""
+  """JSON outputs of the manual test scripts (scripts/clipper_test.py)."""
   return os.path.join(base(), "clipper_test_results")
 
 
 def is_under_storage(path: str) -> bool:
-  """Vrai si `path` (liens résolus) est sous le volume — garde contre la
-  traversée de répertoire pour tout fichier servi depuis un chemin en base."""
+  """True if `path`, links resolved, is inside the volume: the guard against path traversal for any
+  file served from a path stored in the database."""
   roots = {os.path.realpath(base()), os.path.realpath(jobs_root())}
   real = os.path.realpath(path)
   return any(real == root or real.startswith(root + os.sep) for root in roots)

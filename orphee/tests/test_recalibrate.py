@@ -14,33 +14,33 @@ def _content(segments):
 
 
 def test_snaps_segment_start_to_word_start_when_inside_a_word():
-  contents = [_content([{"start": 10.3, "end": 11.0}])]  # 10.3 tombe dans "hello"
+  contents = [_content([{"start": 10.3, "end": 11.0}])]
   out = recalibrate_moments(contents, WORDS)
   assert out[0]["segments"][0]["start"] == 10.0
 
 
 def test_snaps_segment_end_to_word_end_when_inside_a_word():
-  contents = [_content([{"start": 10.0, "end": 10.3}])]  # 10.3 tombe dans "hello"
+  contents = [_content([{"start": 10.0, "end": 10.3}])]
   out = recalibrate_moments(contents, WORDS)
   assert out[0]["segments"][0]["end"] == 10.5
 
 
 def test_start_in_silence_gap_snaps_forward_to_next_word():
-  contents = [_content([{"start": 11.5, "end": 13.3}])]  # entre "world" et "this"
+  contents = [_content([{"start": 11.5, "end": 13.3}])]
   out = recalibrate_moments(contents, WORDS)
   assert out[0]["segments"][0]["start"] == 13.0
 
 
 def test_end_in_silence_gap_snaps_backward_to_previous_word():
-  contents = [_content([{"start": 10.0, "end": 12.0}])]  # entre "world" et "this"
+  contents = [_content([{"start": 10.0, "end": 12.0}])]
   out = recalibrate_moments(contents, WORDS)
   assert out[0]["segments"][0]["end"] == 11.0
 
 
 def test_recalibrates_every_segment_of_a_compilation_independently():
   contents = [_content([
-    {"start": 10.3, "end": 11.0},  # 10.3 dans "hello" -> snap à 10.0
-    {"start": 13.0, "end": 13.4},  # 13.4 dans "is" -> snap à 13.5
+    {"start": 10.3, "end": 11.0},
+    {"start": 13.0, "end": 13.4},
   ])]
   out = recalibrate_moments(contents, WORDS)
   assert out[0]["segments"][0]["start"] == 10.0

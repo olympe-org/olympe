@@ -32,7 +32,7 @@ LANGUAGE_QUERY = Query(None, pattern=LANGUAGE_CODE_PATTERN)
 
 
 async def _owned_moment(moment_id: str, user: dict, owner_only: bool = False) -> dict:
-  """The content, or a 404. Reading is open to admins; writing (`owner_only`) never is."""
+  """The caller's content, or a 404 (administrators included; `owner_only` is now always true)."""
   try:
     moment = await load_owned_moment(moment_id, user)
   except ClipperError:

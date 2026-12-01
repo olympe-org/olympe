@@ -1,22 +1,12 @@
-"""Réglages admin versionnés + audit (brief phase B, tâche 4, 2026-11-18) —
-infrastructure générique réutilisée par tous les réglages du brief (prompts,
-prix, modèles, paramètres clipper, plafonds, kill switches, quotas par
-défaut) : une table, un mécanisme, jamais une table dédiée par réglage.
+"""Versioned admin settings with an audit log: one generic mechanism for every setting.
 
-Principe : un `setting_key` n'est JAMAIS écrasé ni supprimé — chaque
-changement ajoute une nouvelle version (`set_value`) ; un rollback
-(`rollback_to_version`) ajoute lui aussi une NOUVELLE version, qui recopie
-la valeur d'une version antérieure. La valeur "courante" à un instant donné
-est la version la plus récente dont `effective_from` est passé — ce qui
-donne gratuitement la sémantique "prix en vigueur au moment de l'appel"
-nécessaire pour les tarifs (en passant `as_of=<date de l'appel>`), et la
-sémantique "valeur active" pour tout le reste (as_of=None -> maintenant).
+A `setting_key` is never overwritten or deleted: each change adds a version (`set_value`), and a
+rollback (`rollback_to_version`) adds a new version copying an earlier one. The current value is the
+latest version whose `effective_from` has passed, which also gives "the price in force at call
+time" through `as_of`.
 
-Repli env var : get_effective(key, env_fallback) renvoie la valeur DB si un
-admin a DÉJÀ réglé cette clé au moins une fois, sinon `env_fallback` (lu
-depuis config.py par l'appelant) — comportement actuel inchangé tant que
-personne n'a rien réglé en base (brief : "fallback env var quand rien n'est
-réglé en DB")."""
+get_effective(key, env_fallback) returns the database value if an admin ever set the key, else the
+caller's fallback from config.py."""
 import time
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -27,13 +17,8 @@ from psycopg.types.json import Jsonb
 
 from .config import DATABASE_URL, SETTINGS_CACHE_TTL_SECONDS
 
-# Cache court, PAR PROCESS (brief phase B, tâche 4) — un process (api ou
-# worker) voit sa propre écriture immédiatement (invalidation au write), les
-# AUTRES process convergent dans la fenêtre TTL plutôt que par un mécanisme
-# de notification inter-process (hors scope, pas demandé par le brief).
-# Seules les lectures "maintenant" (as_of=None) sont cachées — une lecture
-# historique (prix en vigueur à une date passée) ne l'est jamais : rare,
-# et sa valeur ne doit jamais venir d'un cache périmé par erreur.
+# Short cache per process: a process sees its own write at once, the others within the TTL.
+# Only "current" reads are cached; reads at a past date never are.
 _cache: dict[str, tuple[float, Any]] = {}
 
 
@@ -57,9 +42,7 @@ def _cache_invalidate(key: str) -> None:
 
 
 async def get_current_row(setting_key: str, as_of: Optional[datetime] = None) -> Optional[dict]:
-  """Version en vigueur à `as_of` (now() si omis) — None si ce réglage n'a
-  jamais été réglé par un admin (l'appelant retombe alors sur son défaut
-  env var, voir get_effective)."""
+  """Version in force at `as_of` (now if omitted), or None if no admin ever set the key."""
   use_cache = as_of is None
   if use_cache:
     hit, cached = _cache_get(setting_key)
@@ -82,19 +65,14 @@ async def get_current_row(setting_key: str, as_of: Optional[datetime] = None) ->
 
 
 async def get_effective(setting_key: str, env_fallback: Any, as_of: Optional[datetime] = None) -> Any:
-  """Valeur à utiliser MAINTENANT (ou à `as_of`) — DB si réglée au moins une
-  fois, sinon `env_fallback` tel que lu depuis config.py par l'appelant
-  (comportement actuel inchangé tant que personne n'a rien réglé, brief
-  phase B, tâche 4)."""
+  """Value to use now (or at `as_of`): the database one if ever set, else `env_fallback`."""
   row = await get_current_row(setting_key, as_of)
   return row["value"] if row is not None else env_fallback
 
 
 async def set_value(setting_key: str, value: Any, admin_user_id: str, effective_from: Optional[datetime] = None) -> int:
-  """Nouvelle version — jamais un UPDATE sur une version existante (brief :
-  "jamais supprimer, jamais écraser"). Journalise avant/après dans la MÊME
-  transaction que l'insertion, pour que l'audit ne puisse jamais désynchroniser
-  de la réalité des versions."""
+  """Adds a version, never updates one. The audit entry is written in the SAME transaction, so it
+  cannot drift from the versions."""
   before = await get_current_row(setting_key)
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     async with conn.cursor() as cur:
@@ -116,9 +94,7 @@ async def set_value(setting_key: str, value: Any, admin_user_id: str, effective_
 
 
 async def rollback_to_version(setting_key: str, target_version: int, admin_user_id: str) -> int:
-  """Ajoute une NOUVELLE version qui recopie `target_version` — jamais une
-  réactivation en place de l'ancienne ligne (brief : "rollback, jamais
-  supprimer"). 404-like ValueError si la version visée n'existe pas."""
+  """Adds a new version copying `target_version`. ValueError if it does not exist."""
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     async with conn.cursor() as cur:
       await cur.execute(
@@ -175,11 +151,8 @@ async def get_audit_log(setting_key: Optional[str] = None, limit: int = 100) -> 
 
 
 async def write_audit(setting_key: str, after_value: Any, admin_user_id: str) -> None:
-  """Écrit une entrée dans le journal d'audit pour une action admin qui n'est
-  pas un changement de réglage (ex. purge de stockage : qui, quoi, combien
-  d'espace libéré). Utilise action='set' — la contrainte du journal n'admet que
-  set/rollback et les migrations sont additives ; la clé (`storage_purge:…`)
-  et la valeur (JSON) disent de quoi il s'agit."""
+  """Audit entry for an admin action that is not a setting change (a storage purge, for instance).
+  action='set' because the table only allows set and rollback; the key and JSON value describe it."""
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     await conn.execute(
       "INSERT INTO orphee_admin_settings_audit (setting_key, action, before_value, after_value, changed_by) "

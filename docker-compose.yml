@@ -82,14 +82,14 @@ services:
     #   - "8000:8000" # Swagger: http://localhost:8000/docs // only for local
     restart: unless-stopped
 
-  privoxy: # -> Pont HTTP -> SOCKS5 pour que ffmpeg passe par le proxy résidentiel (Raspberry Pi)
+  privoxy: # -> HTTP -> SOCKS5 bridge, so that ffmpeg uses the residential proxy (Raspberry Pi)
     build: ./privoxy
     container_name: olympe-privoxy
     environment:
       YTDLP_PROXY: ${YTDLP_PROXY:-}
     restart: unless-stopped
 
-  orphee: # -> Orphée — génération automatique de vidéos musicales
+  orphee: # -> Orphée: video creation API
     build: ./orphee
     container_name: olympe-orphee
     depends_on:
@@ -111,6 +111,7 @@ services:
       RESEND_FROM: ${RESEND_FROM:-notifications@vexia.studio}
       APP_URL: ${APP_URL:-https://vexia.studio}
       API_URL: ${API_URL:-https://orphee.olympe.center}
+      LLM_MODE: ${LLM_MODE:-real}   # fake: no paid call (see orphee/app/llm_mode.py)
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       TRANSCRIBE_MODEL: ${TRANSCRIBE_MODEL:-whisper-1}
@@ -118,10 +119,9 @@ services:
       CLIPPER_MAX_ANALYSIS_SECONDS: ${CLIPPER_MAX_ANALYSIS_SECONDS:-3600}
       CLIPPER_TRANSCRIBE_DEFAULT: ${CLIPPER_TRANSCRIBE_DEFAULT:-true}
       CLIPPER_PROXY_FFMPEG_THREADS: ${CLIPPER_PROXY_FFMPEG_THREADS:-2}
-      # "-" et non ":-" : une valeur vide dans .env (désactivation volontaire en
-      # dev) doit rester vide, pas retomber sur le défaut comme ":-" le ferait.
+      # "-" and not ":-": an empty value in .env (proxy disabled on purpose in development) must stay
+      # empty instead of falling back to the default.
       YTDLP_PROXY_PLATFORMS: ${YTDLP_PROXY_PLATFORMS-youtube,instagram,tiktok}
-      INSTAGRAM_COOKIES_FILE: ${INSTAGRAM_COOKIES_FILE:-}
       GEMINI_INPUT_PRICE_PER_M_PROMO: ${GEMINI_INPUT_PRICE_PER_M_PROMO:-0.75}
       GEMINI_OUTPUT_PRICE_PER_M_PROMO: ${GEMINI_OUTPUT_PRICE_PER_M_PROMO:-3.75}
       GEMINI_INPUT_PRICE_PER_M_STANDARD: ${GEMINI_INPUT_PRICE_PER_M_STANDARD:-1.50}
@@ -133,10 +133,12 @@ services:
       - orphee-storage:/storage
       - ./orphee/yt-dlp-cache:/root/.cache/yt-dlp
     ports:
-      - "8001:8000" # Swagger: http://localhost:8001/docs // only for local
+      # 127.0.0.1: this machine only. The public goes through Caddy; reached directly, the back would believe any
+      # X-Forwarded-For and every per-address limit could be bypassed. Swagger: http://localhost:8001/docs
+      - "127.0.0.1:8001:8000"
     restart: unless-stopped
 
-  orphee-worker: # -> File d'attente clipper (phase A) — même image qu'orphee, point d'entrée différent (ROLE=worker)
+  orphee-worker: # -> Queue worker: same image as orphee, another entry point (ROLE=worker)
     build: ./orphee
     container_name: olympe-orphee-worker
     depends_on:
@@ -156,20 +158,17 @@ services:
       RESEND_FROM: ${RESEND_FROM:-notifications@vexia.studio}
       APP_URL: ${APP_URL:-https://vexia.studio}
       API_URL: ${API_URL:-https://orphee.olympe.center}
+      LLM_MODE: ${LLM_MODE:-real}   # fake: no paid call (see orphee/app/llm_mode.py)
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      # Un seul service en phase A/B (brief point 3 ; tâche 6, 2026-11-18 :
-      # "video" pour le téléchargement simple) — WORKER_QUEUES est déjà une
-      # liste pour pouvoir scinder en orphee-worker-render (phase D) sans
-      # toucher au code, seulement à cette config.
+      # WORKER_QUEUES is a list, so rendering can get its own worker service by configuration only.
       WORKER_QUEUES: ${WORKER_QUEUES:-clipper,video}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
     volumes:
       - orphee-storage:/storage
       - ./orphee/yt-dlp-cache:/root/.cache/yt-dlp
-    # Doit rester AU-DESSUS de WORKER_SHUTDOWN_GRACE_SECONDS (brief phase A,
-    # point 5) — sinon Docker envoie un SIGKILL avant que le worker n'ait eu
-    # l'occasion de relâcher proprement son bail en cours.
+    # Must stay ABOVE WORKER_SHUTDOWN_GRACE_SECONDS, or Docker sends SIGKILL before the worker can
+    # release its lease.
     stop_grace_period: 180s
     restart: unless-stopped
 

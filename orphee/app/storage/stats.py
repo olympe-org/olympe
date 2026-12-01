@@ -1,5 +1,4 @@
-"""Statistiques de stockage (admin) : disque, répartition par catégorie,
-réservations, plus gros consommateurs. Lecture seule."""
+"""Storage statistics for admins (disk, categories, reservations, top consumers). Read only."""
 import os
 
 from ..pg import fetch_all
@@ -21,7 +20,7 @@ def _empty_breakdown() -> dict[str, int]:
 
 
 def scan_sources() -> tuple[dict[str, int], dict[str, int]]:
-  """(octets par catégorie, octets par source_id)."""
+  """(bytes per category, bytes per source_id)"""
   breakdown = _empty_breakdown()
   per_source: dict[str, int] = {}
   root = paths.sources_root()
@@ -74,7 +73,7 @@ async def collect(policy: Policy) -> dict:
   by_category["jobs_legacy"] = fsops.path_size(paths.jobs_root())
   by_category["logs"] = fsops.path_size(paths.logs_dir())
   known = sum(by_category.values())
-  # Le reste du volume (cookies, tokens, résultats de tests… et les systèmes de fichiers partagés).
+  # the rest of the volume (cookies, tokens, test outputs and shared filesystems)
   by_category["other"] = max(fsops.path_size(paths.base()) - known, 0)
 
   reservation_rows = await fetch_all(
@@ -133,18 +132,3 @@ async def _top_users(per_source: dict[str, int], per_render: dict[str, int]) -> 
 async def reservation_rows() -> list[dict]:
   return await fetch_all(
     "SELECT id, task_id, kind, bytes, created_at FROM orphee_storage_reservations WHERE released_at IS NULL ORDER BY created_at")
-
-
-def delete_user_files_plan(source_ids: list[str], render_ids: list[str]) -> list[str]:
-  return [paths.source_dir(i) for i in source_ids] + [paths.render_dir(i) for i in render_ids]
-
-
-async def delete_user_files(user_id: str, reason: str = "utilisateur supprimé") -> int:
-  """Supprime tous les fichiers (sources + rendus) d'un utilisateur avant que
-  sa suppression ne cascade en base. Retourne les octets libérés."""
-  sources = [str(r["id"]) for r in await fetch_all("SELECT id FROM orphee_clipper_sources WHERE user_id = %s", (user_id,))]
-  renders = [str(r["id"]) for r in await fetch_all("SELECT id FROM orphee_montage_renders WHERE user_id = %s", (user_id,))]
-  freed = 0
-  for path in delete_user_files_plan(sources, renders):
-    freed += fsops.delete_quietly(path, reason)
-  return freed

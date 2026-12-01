@@ -1,4 +1,3 @@
-"""Variables {{...}} (résolution par clip) et presets versionnés."""
 import pytest
 
 from app.montage.limits import SceneLimits

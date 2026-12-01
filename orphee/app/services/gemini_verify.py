@@ -4,42 +4,28 @@ import json
 from google import genai
 from google.genai import types
 
-from .. import admin_settings
+from .. import admin_settings, llm_mode
 from ..config import GEMINI_API_KEY, GEMINI_CALL_TIMEOUT_SECONDS, GEMINI_VERIFY_MODEL
+from . import llm_fake
 from .clipper_contents import clean_model_text, normalize_hashtags
 from .clipper_errors import ClipperError, map_ai_error
 from .gemini_clipper import _upload_and_wait_active
 
-# Étape verify (brief qualité, 2026-11-17) : un contenu réel ("Son Avenges
-# His Mom") a été associé au mauvais timecode (le cercle de feu). Cette
-# étape relit chaque contenu détecté contre un clip du SEGMENT RÉEL (extrait
-# depuis la 360p, +1s de marge) avec un modèle léger, distinct de
-# GEMINI_MODEL — non critique, jamais bloquant pour `analyzed`.
+# Verify step: checks each detected content against a clip of its REAL segment (from the 360p copy,
+# with a margin) using a light model, to catch a text attached to the wrong timecode. Not critical:
+# it never blocks `analyzed`.
 #
-# brief qualité, suite (2026-11-17) : deux runs réels ont montré verify
-# RENOMMER plutôt que rejeter — une fois une scène banale (vie au
-# campement) avec un titre plausible, une fois un repérage temporel décalé
-# de 8 minutes (le "duel 1v1" décrit n'existait pas à ce timecode, mais
-# ailleurs dans la vidéo) avec un nouveau titre tout aussi plausible. Dans
-# les deux cas, verify avait un moyen d'éviter l'erreur (worth_a_clip pour
-# le premier cas) mais la tentation de corriger le texte l'a emporté.
-#
-# Règle simplifiée (plus robuste qu'une liste de cas particuliers) :
-# match=false -> TOUJOURS verify_rejected, jamais de renommage. La
-# correction (verified_corrected) ne sert plus qu'à une retouche MINEURE
-# quand match=true (le contenu est le bon, juste un détail imprécis).
+# match=false ALWAYS rejects, with no renaming: a model allowed to rewrite tends to invent a
+# plausible title instead. verified_corrected is only for a minor detail when match is true.
 
 _VERIFY_SCHEMA = types.Schema(
   type=types.Type.OBJECT,
   properties={
     "match":                         types.Schema(type=types.Type.BOOLEAN),
-    # Pas dans le schéma demandé à l'origine, mais nécessaire pour détecter
-    # un faux positif sans analyser du texte libre côté Python : signal
-    # structuré plutôt qu'une heuristique fragile sur `what_happens`.
+    # A structured signal to detect a false positive, rather than a heuristic on free text.
     "worth_a_clip":                   types.Schema(type=types.Type.BOOLEAN),
     "what_happens":                   types.Schema(type=types.Type.STRING),
-    # Les 6 champs corrigés couvrent TOUJOURS TOUS les textes proposés
-    # ensemble (display_* ET publish_*), jamais une partie seulement.
+    # The six corrected fields always cover ALL proposed texts together (display_* and publish_*).
     "corrected_display_title":        types.Schema(type=types.Type.STRING, nullable=True),
     "corrected_display_description":  types.Schema(type=types.Type.STRING, nullable=True),
     "corrected_publish_title":        types.Schema(type=types.Type.STRING, nullable=True),
@@ -104,23 +90,19 @@ async def verify_content(
   publish_hashtags: list[str] | None = None,
   site_language: str | None = None, output_language: str | None = None,
 ) -> dict:
-  """Vérifie un contenu contre des clips de ses segments réels.
+  """Checks a content against clips of its real segments.
 
-  Retourne {match, worth_a_clip, what_happens, corrected_display_title,
-  corrected_display_description, corrected_publish_title,
-  corrected_publish_hook, corrected_publish_description,
-  corrected_publish_hashtags, input_tokens, output_tokens, thinking_tokens}
-  — ClipperError si GEMINI_VERIFY_MODEL n'a pas renvoyé un format de réponse
-  valide après retry (l'appelant doit traiter ça comme un échec non
-  bloquant, voir clipper_pipeline._run_verify_step).
-  """
+  Returns {match, worth_a_clip, what_happens, corrected_* texts, input_tokens, output_tokens,
+  thinking_tokens}. Raises ClipperError if the model still returns an invalid format after a retry,
+  which the caller treats as non blocking."""
+  if llm_mode.is_fake():
+    return llm_fake.verify_content()
   if not GEMINI_API_KEY:
     raise ClipperError("AI_UNAVAILABLE", "Vérification indisponible : GEMINI_API_KEY non configurée.")
   if not GEMINI_VERIFY_MODEL:
     raise ClipperError("AI_UNAVAILABLE", "GEMINI_VERIFY_MODEL non configuré.")
 
-  # Brief phase B, tâche 4, 2026-11-18 : réglage admin si réglé, sinon
-  # GEMINI_VERIFY_MODEL (comportement inchangé).
+  # Admin setting if set, else GEMINI_VERIFY_MODEL.
   effective_model = await admin_settings.get_effective("gemini_verify_model", GEMINI_VERIFY_MODEL)
 
   prompt = _build_verify_prompt(
@@ -140,8 +122,7 @@ async def verify_content(
   except genai.errors.APIError as e:
     raise map_ai_error(str(e), "Gemini (verify)")
   except asyncio.TimeoutError:
-    # Filet de sécurité (brief phase A, résistance, suite, 2026-11-18) — voir
-    # gemini_clipper.detect_contents, même raisonnement.
+    # Same timeout safety net as gemini_clipper.detect_contents.
     raise ClipperError("AI_UNAVAILABLE", f"Gemini (verify) n'a pas répondu dans le délai ({GEMINI_CALL_TIMEOUT_SECONDS}s).")
 
   if data is None:
@@ -154,6 +135,7 @@ async def verify_content(
 
 
 def _generate(uploaded_files: list, prompt: str, model_override: str | None = None) -> tuple[dict | None, int, int, int]:
+  llm_mode.ensure_real_call("Gemini, vérification")
   client = genai.Client(api_key=GEMINI_API_KEY)
   config = types.GenerateContentConfig(
     response_mime_type="application/json",
@@ -163,7 +145,7 @@ def _generate(uploaded_files: list, prompt: str, model_override: str | None = No
 
   input_tokens, output_tokens, thinking_tokens = 0, 0, 0
   prompt_text = prompt
-  for attempt in range(2):  # 1 essai + 1 retry si le JSON est structurellement invalide
+  for attempt in range(2):  # one try, plus one if the JSON is structurally invalid
     response = client.models.generate_content(
       model=model_override or GEMINI_VERIFY_MODEL,
       contents=[*uploaded_files, prompt_text],

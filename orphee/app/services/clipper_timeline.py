@@ -1,7 +1,5 @@
 def offset_contents(contents: list[dict], offset: float) -> list[dict]:
-  """Convertit les segments de secondes-dans-le-fichier téléchargé en
-  secondes-dans-la-vidéo-source, en ajoutant le début de la plage demandée.
-  """
+  """Converts segments from seconds in the downloaded file to seconds in the source video."""
   if not offset:
     return contents
   return [
@@ -17,7 +15,7 @@ def offset_contents(contents: list[dict], offset: float) -> list[dict]:
 
 
 def offset_words(words: list[dict], offset: float) -> list[dict]:
-  """Même conversion pour la transcription stockée au niveau de la source."""
+  """The same conversion for the transcript stored on the source."""
   if not offset:
     return words
   return [{**w, "start": w["start"] + offset, "end": w["end"] + offset} for w in words]

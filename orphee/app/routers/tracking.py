@@ -22,20 +22,21 @@ import json
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import AsyncGenerator, Awaitable, Callable, Optional
+from typing import AsyncGenerator, Awaitable, Callable, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 
-from .. import clipper_store, config, media_tokens, montage_store, task_queue, tracking_feed, tracking_progress
+from .. import clipper_store, config, media_tokens, montage_store, task_queue, tracking_feed, tracking_history, tracking_progress
+from ..api_models import ApiModel
 from ..auth import require_auth
+from ..clipper_views import FILES_EXPIRED_MESSAGE, FILES_PREPARING_MESSAGE, current_source_view
+from ..download_views import current_job, job_view
 from ..montage.views import render_view
 from ..montage_task_handler import RELATED_ENTITY_TYPE as RENDER_ENTITY
 from ..task_events import bus as task_event_bus
 from ..storage import retention
-from .clipper import FILES_EXPIRED_MESSAGE, FILES_PREPARING_MESSAGE, current_source_view
-from .video import current_job, job_view
 
 router = APIRouter()
 
@@ -47,8 +48,7 @@ _STATUS_MAP = {
   "download": {"pending": QUEUED, "downloading": RUNNING, "processing": RUNNING},
   "analysis": {"pending": QUEUED, "downloading": RUNNING, "analyzing": RUNNING, "analyzed": DONE, "expired": FAILED},
   "render": {"preparing": RUNNING, "rendering": RUNNING},
-  # Fichiers d'une source (rétention) : `preparing` = « préparation de la
-  # vidéo » ; `expired` = rien en cours, donc rien à attendre.
+  # Files of a source: `preparing` while they are being rebuilt; `expired` means nothing is running.
   "source_files": {"preparing": RUNNING, "ready": DONE, "expired": FAILED},
 }
 
@@ -83,12 +83,20 @@ def analysis_progress(steps: dict) -> Optional[float]:
   return round(finished / len(clipper_store.ALL_STEPS), 3)
 
 
+def download_progress(job: dict) -> Optional[float]:
+  """0..1, None while unknown. A finished download is complete."""
+  if job["status"] == "done":
+    return 1.0
+  return job.get("progress")
+
+
 async def _download(item_id: str, user: dict, signer: Optional[media_tokens.MediaSigner]) -> Optional[Snapshot]:
   job = await current_job(item_id)
   if job is None:
     return None
   error = {"code": DOWNLOAD_FAILED, "message": job["error"]} if job.get("error") else None
-  return Snapshot(str(job["user_id"]), job["status"], None, job.get("message"), error, job.get("updated_at"), job_view(job))
+  return Snapshot(str(job["user_id"]), job["status"], download_progress(job), job.get("message"), error,
+                  job.get("updated_at"), job_view(job))
 
 
 async def _analysis(item_id: str, user: dict, signer: Optional[media_tokens.MediaSigner]) -> Optional[Snapshot]:
@@ -107,6 +115,11 @@ async def _render(item_id: str, user: dict, signer: Optional[media_tokens.MediaS
     return None
   task = await task_queue.get_latest_task_for_entity(RENDER_ENTITY, item_id) if user["is_admin"] else None
   view = render_view(render, user["is_admin"], task, signer=signer)
+  if not view.get("thumbnail_url") and render["status"] in ("queued", "preparing", "rendering"):
+    try:
+      view["thumbnail_url"] = await tracking_history.source_thumbnail(item_id, signer)
+    except Exception as e:  # noqa: BLE001 - a picture never breaks tracking
+      print(f"[tracking] miniature de source illisible render={item_id} : {e}")
   return Snapshot(str(render["user_id"]), render["status"], view["progress"], render.get("message"), view["error"],
                   render.get("updated_at"), view)
 
@@ -137,7 +150,7 @@ async def load(kind: str, item_id: str, user: dict, signer: Optional[media_token
   if signer is None and kind in _KINDS_WITH_THUMBNAILS:
     signer = await media_tokens.signer_for(user)
   snapshot = await loader(item_id, user, signer)
-  if snapshot is None or (snapshot.owner_id != str(user["id"]) and not user["is_admin"]):
+  if snapshot is None or snapshot.owner_id != str(user["id"]):
     raise HTTPException(status_code=404, detail="Élément introuvable.")
   extras = await tracking_progress.describe(
     kind, item_id, common_status(kind, snapshot.phase), snapshot.phase, snapshot.progress, snapshot.data)
@@ -221,6 +234,34 @@ async def stream_tasks(user: dict = Depends(require_auth)):
   """ONE SSE stream for all my tasks: my active ones on connection, then each creation, progress and end,
   with the same envelope as `GET /tracking/active`. Read with `fetch` + `Authorization` (see the module docstring)."""
   return _sse(_feed_events(user))
+
+
+class HistoryItem(ApiModel):
+  id: str
+  kind: Literal["analysis", "download", "render"]
+  title: Optional[str] = None
+  thumbnail_url: Optional[str] = None
+  status: Literal["done", "failed"]
+  result: Optional[dict] = None
+  processing_seconds: Optional[float] = None
+  finished_at: datetime
+  credits_refunded: Optional[bool] = None
+  project_id: Optional[str] = None
+  video_id: Optional[str] = None
+
+
+class HistoryPage(ApiModel):
+  total: int
+  items: list[HistoryItem]
+
+
+@router.get("/history", response_model=HistoryPage)
+async def get_history(period: Literal["all", "today", "week"] = Query("all"), limit: int = Query(20, ge=1, le=100),
+                      offset: int = Query(0, ge=0), user: dict = Depends(require_auth)):
+  """My tasks ended in the last 7 days, successes and failures, newest first (cancelled ones excluded).
+  `today`: since midnight (Paris); `week`: since Monday."""
+  signer = await media_tokens.signer_for(user)
+  return await tracking_history.history(str(user["id"]), period, limit, offset, datetime.now(timezone.utc), signer)
 
 
 @router.get("/{kind}/{item_id}")

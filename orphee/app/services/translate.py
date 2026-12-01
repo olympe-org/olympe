@@ -1,9 +1,7 @@
-"""Traduction de textes courts (phrases de sous-titres, titres) via Gemini
-— modèle isolé derrière GEMINI_TRANSLATE_MODEL (réglage admin
-`gemini_translate_model`), par lots de TRANSLATE_BATCH_SIZE.
+"""Translates short texts (subtitle sentences, titles) with Gemini, in batches of
+TRANSLATE_BATCH_SIZE, using GEMINI_TRANSLATE_MODEL (admin setting `gemini_translate_model`).
 
-Ce module ne fait QUE l'appel au modèle : cache, persistance, coûts et
-plafonds sont gérés par l'appelant (montage/translations.py)."""
+Only the model call: caching, persistence, costs and caps belong to montage/translations.py."""
 import asyncio
 import json
 from dataclasses import dataclass
@@ -11,14 +9,15 @@ from dataclasses import dataclass
 from google import genai
 from google.genai import types
 
-from .. import admin_settings
+from .. import admin_settings, llm_mode
 from ..config import GEMINI_API_KEY, GEMINI_CALL_TIMEOUT_SECONDS, GEMINI_TRANSLATE_MODEL, TRANSLATE_BATCH_SIZE
+from . import llm_fake
 from .clipper_errors import ClipperError, map_ai_error
 from .languages import language_label
 
 _PROVIDER = "Gemini (traduction)"
 _RESPONSE_SCHEMA = types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING))
-_ATTEMPTS_PER_BATCH = 2  # 1 essai + 1 retry si la réponse n'a pas le bon nombre d'éléments
+_ATTEMPTS_PER_BATCH = 2  # one try, plus one if the answer has the wrong number of items
 
 
 @dataclass(frozen=True)
@@ -51,6 +50,7 @@ def parse_response(raw_text: str, expected: int) -> list[str] | None:
 
 
 def _generate(prompt: str, expected: int, model: str) -> tuple[list[str] | None, int, int, int]:
+  llm_mode.ensure_real_call("Gemini, traduction")
   client = genai.Client(api_key=GEMINI_API_KEY)
   config = types.GenerateContentConfig(response_mime_type="application/json", response_schema=_RESPONSE_SCHEMA)
   tokens = [0, 0, 0]
@@ -67,6 +67,8 @@ def _generate(prompt: str, expected: int, model: str) -> tuple[list[str] | None,
 
 
 async def translate_texts(texts: list[str], source_language: str | None, target_language: str) -> TranslationResult:
+  if llm_mode.is_fake():
+    return TranslationResult(llm_fake.translate(texts, target_language), llm_mode.FAKE_MODEL, 0, 0, 0)
   model = await admin_settings.get_effective("gemini_translate_model", GEMINI_TRANSLATE_MODEL)
   if not GEMINI_API_KEY or not model:
     raise ClipperError("AI_UNAVAILABLE", "Traduction indisponible : GEMINI_API_KEY ou GEMINI_TRANSLATE_MODEL non configuré.")

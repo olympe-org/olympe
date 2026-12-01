@@ -1,8 +1,7 @@
 import urllib.parse
 
-# Détection par domaine, pas par extractor_key yt-dlp : on doit savoir si le
-# proxy résidentiel s'applique AVANT d'appeler yt-dlp (get_source_info en a
-# besoin pour son propre appel), donc pas de dépendance circulaire possible.
+# Detected from the domain, not yt-dlp's extractor: whether the proxy applies must be known BEFORE
+# calling yt-dlp.
 _DOMAIN_PLATFORMS = {
   "youtube.com":  "youtube",
   "youtu.be":     "youtube",
@@ -11,8 +10,10 @@ _DOMAIN_PLATFORMS = {
   "instagram.com": "instagram",
 }
 
-# Paramètres de requête à garder par plateforme — tout le reste (tracking :
-# si, utm_*, feature, igshid...) est retiré de l'URL normalisée.
+# The sites a link may come from (safe_links.check_link): nothing else is ever read.
+PLATFORM_DOMAINS = tuple(_DOMAIN_PLATFORMS)
+
+# Query parameters kept per platform; everything else (tracking) is dropped from the normalised URL.
 _KEPT_QUERY_PARAMS = {
   "youtube": {"v"},
 }
@@ -28,7 +29,7 @@ def detect_platform(url: str) -> str:
 
 
 def normalize_url(url: str) -> str:
-  """Retire les paramètres de tracking d'une URL, garde le strict nécessaire."""
+  """Removes tracking parameters from a URL."""
   parsed = urllib.parse.urlparse(url)
   platform = detect_platform(url)
   kept_keys = _KEPT_QUERY_PARAMS.get(platform, set())
@@ -43,9 +44,8 @@ def normalize_url(url: str) -> str:
 
 
 def timestamped_link(url: str, platform: str, seconds: float) -> str | None:
-  """Lien direct vers la source au bon moment, seulement quand la plateforme
-  le permet (historique clipper) — TikTok/Instagram n'ont pas d'équivalent
-  fiable, on retourne None plutôt qu'un lien qui ne sautera pas au bon endroit."""
+  """Link to the source at the right moment, only where the platform supports it; None otherwise
+  rather than a link that would not jump there."""
   total = max(0, int(seconds))
   parsed = urllib.parse.urlparse(url)
 

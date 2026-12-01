@@ -8,6 +8,7 @@ from app import clipper_store
 from app.auth import require_auth
 from app.routers import clipper as clipper_router
 from app.services import yt_dlp
+from patching import patch_package
 
 FAKE_USER = {
   "id": "11111111-1111-1111-1111-111111111111",
@@ -19,8 +20,6 @@ FAKE_USER = {
 
 @pytest.fixture
 def client():
-  # App minimale (juste le router clipper) : évite de déclencher le
-  # startup de main.app, qui tape la vraie DB au démarrage.
   app = FastAPI()
   app.include_router(clipper_router.router, prefix="/clipper")
   app.dependency_overrides[require_auth] = lambda: FAKE_USER
@@ -36,14 +35,11 @@ def _mock_remaining(monkeypatch, remaining: int):
     }
   async def fake_active(user_id):
     return None
-  monkeypatch.setattr(clipper_store, "db_get_active_source_for_user", fake_active)
-  monkeypatch.setattr(clipper_store, "db_get_quota_and_remaining", fake_remaining)
+  patch_package(monkeypatch, clipper_store, "db_get_active_source_for_user", fake_active)
+  patch_package(monkeypatch, clipper_store, "db_get_quota_and_remaining", fake_remaining)
 
 
 def test_quota_exhausted_blocks_launch_via_real_endpoint(client, monkeypatch):
-  """Preuve par l'endpoint réel, pas seulement par la fonction de décompte :
-  POST /clipper/sources doit refuser AVANT tout appel réseau ou toute
-  écriture (yt_dlp, db_record_launch, create_source jamais appelés)."""
   _mock_remaining(monkeypatch, remaining=0)
 
   calls = {"get_source_info": False, "record_launch": False, "create_source": False}
@@ -59,8 +55,8 @@ def test_quota_exhausted_blocks_launch_via_real_endpoint(client, monkeypatch):
     calls["create_source"] = True
 
   monkeypatch.setattr(yt_dlp, "get_source_info", fake_get_source_info)
-  monkeypatch.setattr(clipper_store, "db_record_launch", fake_record_launch)
-  monkeypatch.setattr(clipper_store, "create_source", fake_create_source)
+  patch_package(monkeypatch, clipper_store, "db_record_launch", fake_record_launch)
+  patch_package(monkeypatch, clipper_store, "create_source", fake_create_source)
 
   resp = client.post("/clipper/sources", json={"url": "https://www.youtube.com/watch?v=abc"})
 
@@ -70,8 +66,6 @@ def test_quota_exhausted_blocks_launch_via_real_endpoint(client, monkeypatch):
 
 
 def test_quota_exhausted_blocks_even_with_start_end_given(client, monkeypatch):
-  """Même blocage quand une plage précise est demandée, pas seulement en
-  vidéo entière — le check quota est totalement indépendant du contenu."""
   _mock_remaining(monkeypatch, remaining=0)
   monkeypatch.setattr(yt_dlp, "get_source_info", lambda *a, **kw: (_ for _ in ()).throw(
     AssertionError("ne doit jamais être appelé"),
@@ -87,9 +81,6 @@ def test_quota_exhausted_blocks_even_with_start_end_given(client, monkeypatch):
 
 
 def test_quota_available_lets_the_request_proceed_past_the_gate(client, monkeypatch):
-  """Avec du crédit restant, la requête doit dépasser le check quota et
-  atteindre l'étape suivante (probe yt-dlp) — preuve que le gate n'est pas
-  bloquant par erreur dans le cas normal."""
   _mock_remaining(monkeypatch, remaining=3)
 
   probe_called = {"value": False}

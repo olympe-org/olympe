@@ -1,13 +1,13 @@
-"""Nettoyeur périodique (tourne dans le worker) : applique la politique de
-rétention, prévient les utilisateurs avant l'expiration de leurs vidéos et
-libère de l'espace en avance quand le disque se remplit.
+"""Periodic cleaner, run by the worker: applies the retention policy, warns users before their videos
+expire and frees space early when the disk fills up.
 
-Un seul nettoyeur actif à la fois (verrou consultatif PostgreSQL : plusieurs
-workers peuvent le lancer, un seul travaille). Il ne supprime jamais un
-fichier utilisé par une tâche en cours (voir retention.py) ; chaque
-suppression est journalisée (chemin, taille, raison) par fsops.delete_path."""
+A single cleaner is active at a time (PostgreSQL advisory lock). It never deletes a file used by a
+running task, and every deletion is logged (path, size, reason) by fsops.delete_path."""
 import asyncio
 import traceback
+from ..account import deletion
+from ..account import store as account_store
+from ..account import export as data_export
 from dataclasses import dataclass
 from typing import Optional
 
@@ -18,9 +18,9 @@ from ..services import email
 from . import fsops, reservations, retention
 from .settings import Policy, load_policy
 
-# Entier arbitraire mais fixe : même verrou pour tous les workers.
+# arbitrary but fixed: the same lock for every worker
 CLEANER_LOCK_KEY = 7_346_201
-# Points de pourcentage sous le seuil visés par une purge d'urgence.
+# percentage points below the threshold that an emergency purge aims for
 PRESSURE_HYSTERESIS_POINTS = 2.0
 _KEEPALIVE_KWARGS = {"keepalives": 1, "keepalives_idle": 10, "keepalives_interval": 5, "keepalives_count": 3}
 
@@ -37,32 +37,27 @@ class CleanupReport:
 
 
 async def notify_expiring_renders(policy: Policy) -> int:
-  """Un mail par utilisateur et par passage, listant ses vidéos qui expirent
-  bientôt ; chaque vidéo n'est annoncée qu'UNE fois (marquée avant l'envoi)."""
+  """One e-mail per user and pass listing their RENDERS about to expire; each is announced once (marked
+  before sending). Never downloads: kept 48 h, the notice would leave as soon as they finish."""
   if policy.render_expiry_notice_days <= 0:
     return 0
   by_user: dict[str, list[dict]] = {}
-  for finder, claim in ((retention.find_renders_to_notify, retention.claim_expiry_notice),
-                        (retention.find_jobs_to_notify, retention.claim_job_expiry_notice)):  # rendus ET téléchargements : un seul mail
-    for row in await finder(policy.render_ttl_days, policy.render_expiry_notice_days):
-      if await claim(str(row["id"])):
-        by_user.setdefault(str(row["user_id"]), []).append(row)
+  for row in await retention.find_renders_to_notify(policy.render_ttl_days, policy.render_expiry_notice_days):
+    if await retention.claim_expiry_notice(str(row["id"])):
+      by_user.setdefault(str(row["user_id"]), []).append(row)
   for user_id, renders in by_user.items():
     try:
       await email.send_render_expiry_notice(user_id, renders)
-    except Exception as e:  # un mail raté ne doit jamais bloquer le nettoyage
+    except Exception as e:  # a failed e-mail never blocks the cleaning
       print(f"[storage] mail d'expiration non envoyé à {user_id} : {e}")
   return sum(len(v) for v in by_user.values())
 
 
 async def relieve_disk_pressure(policy: Policy, usage: Optional[fsops.DiskUsage] = None) -> Optional[dict]:
-  """Au seuil de purge (75 % par défaut), libère de l'espace EN AVANCE, sans
-  attendre les durées de rétention : d'abord les proxys/audio non consultés
-  depuis le plus longtemps, puis les rendus les plus anciens (les plus proches
-  de l'expiration). Ne touche JAMAIS un fichier en cours d'utilisation (tâche
-  active, téléchargement en cours) ni un rendu de moins de
-  `eviction_min_age_hours`. S'arrête dès que l'utilisation repasse 2 points
-  sous le seuil (évite de relancer une purge au passage suivant)."""
+  """At the purge threshold (75 % by default), frees space EARLY without waiting for retention periods:
+  first the proxies and audio unused for longest, then the oldest videos. Never a file in use nor a
+  video younger than `eviction_min_age_hours`. Stops 2 points below the threshold, so that the next
+  pass does not start again at once."""
   usage = usage or fsops.disk_usage()
   if usage.used_percent < policy.purge_threshold_percent:
     return None
@@ -76,8 +71,8 @@ async def relieve_disk_pressure(policy: Policy, usage: Optional[fsops.DiskUsage]
     freed.merge(await retention.purge_source_files([row], retention.REASON_EMERGENCY))
   if freed.freed_bytes < to_free:
     candidates = [("render", r) for r in await retention.find_expired_renders(0, only_before_age_hours=policy.eviction_min_age_hours)]
-    candidates += [("job", r) for r in await retention.find_expired_jobs(0, only_before_age_hours=policy.eviction_min_age_hours)]
-    candidates.sort(key=lambda c: c[1]["finished_at"])                    # les plus anciens d'abord, rendus et téléchargements confondus
+    candidates += [("job", r) for r in await retention.find_expired_jobs(None, only_before_age_hours=policy.eviction_min_age_hours)]
+    candidates.sort(key=lambda c: c[1]["finished_at"])                    # oldest first, renders and downloads together
     for kind, row in candidates:
       if freed.freed_bytes >= to_free:
         break
@@ -88,7 +83,7 @@ async def relieve_disk_pressure(policy: Policy, usage: Optional[fsops.DiskUsage]
 
 
 async def run_cleanup() -> CleanupReport:
-  """Un passage complet (sans verrou : voir run_cleanup_locked)."""
+  """One full pass, without the lock (see run_cleanup_locked)."""
   policy = await load_policy()
   result = retention.PurgeResult(dry_run=False)
 
@@ -101,7 +96,7 @@ async def run_cleanup() -> CleanupReport:
   rows = await retention.find_expired_renders(policy.render_ttl_days)
   result.merge(await retention.purge_render_files(rows, retention.REASON_EXPIRED, "expired"))
 
-  rows = await retention.find_expired_jobs(policy.render_ttl_days)           # téléchargements simples : même durée
+  rows = await retention.find_expired_jobs(policy.downloads)                 # downloads have their own duration
   result.merge(await retention.purge_job_files(rows, retention.REASON_EXPIRED, "expired"))
 
   candidates = await retention.find_tmp_candidates(policy.failed_intermediate_ttl_hours, policy.orphan_grace_hours)
@@ -110,6 +105,21 @@ async def run_cleanup() -> CleanupReport:
   orphans = await retention.find_orphans(policy.orphan_grace_hours)
   result.merge(await retention.purge_orphans(orphans))
 
+  try:
+    await data_export.cleanup()                   # expiry and leftovers of the data archives
+  except Exception as e:  # noqa: BLE001 - never blocks the rest of the cleaning
+    print(f"[storage] nettoyage des archives de données impossible : {e}")
+
+  try:
+    await account_store.purge_old_rate_events()   # callers who never came back
+  except Exception as e:  # noqa: BLE001
+    print(f"[storage] anciens compteurs non purgés : {e}")
+
+  try:
+    await deletion.remove_leftover_folders()      # download folders of erased accounts still on disk
+  except Exception as e:  # noqa: BLE001
+    print(f"[storage] restes de comptes supprimés non traités : {e}")
+
   notified = await notify_expiring_renders(policy)
   pressure = await relieve_disk_pressure(policy)
   if pressure is not None:
@@ -117,15 +127,14 @@ async def run_cleanup() -> CleanupReport:
     print(f"[storage] disque à {pressure['used_percent']} % : purge anticipée, "
           f"{pressure['freed_bytes'] / 1e6:.0f} Mo libérés sur {pressure['needed_bytes'] / 1e6:.0f} Mo visés")
   state = await reservations.current_state(policy)
-  if state.blocked:  # les nouvelles tâches attendent : l'admin est prévenu (une alerte par fenêtre)
+  if state.blocked:  # new tasks wait: the admin is told (one alert per window)
     await reservations._alert_blocked(state)
   return CleanupReport(result, notified, pressure)
 
 
 async def run_cleanup_locked() -> Optional[CleanupReport]:
-  """Un passage si ce worker obtient le verrou, sinon None (un autre
-  nettoyeur travaille déjà). Verrou de SESSION sur une connexion dédiée avec
-  keepalive : si le worker meurt, la connexion tombe et PostgreSQL le libère."""
+  """One pass if this worker gets the lock, else None. It is a session lock on a dedicated connection
+  with keepalives: if the worker dies, PostgreSQL releases it."""
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, autocommit=True, **_KEEPALIVE_KWARGS) as conn:
     cursor = await conn.execute("SELECT pg_try_advisory_lock(%s)", (CLEANER_LOCK_KEY,))
     if not (await cursor.fetchone())[0]:

@@ -1,8 +1,6 @@
-"""URLs signées de lecture vidéo (`<video src>` ne sait pas envoyer d'en-tête
-Authorization). Le jeton est lié à l'utilisateur ET à la ressource (type + id),
-expire après `storage_media_url_ttl_hours` (réglable par l'admin) et ne sert
-qu'à lire : il n'ouvre aucun autre endpoint. Les lectures par ce jeton
-acceptent les requêtes Range (206) et comptent comme un accès."""
+"""Signed video URLs, since `<video src>` cannot send an Authorization header. The token is tied to
+the user AND the resource, expires after `storage_media_url_ttl_hours` and only allows reading: it
+opens no other endpoint. Reads accept Range requests and count as an access."""
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -19,18 +17,27 @@ KIND_RENDER_FILE = "render_file"
 KIND_JOB_FILE = "job_file"
 KIND_RENDER_THUMBNAIL = "render_thumbnail"
 KIND_MOMENT_THUMBNAIL = "moment_thumbnail"
+KIND_JOB_THUMBNAIL = "job_thumbnail"
+KIND_FILMSTRIP = "filmstrip"
+KIND_DATA_EXPORT = "data_export"
 
 
-def _encode(user_id: str, kind: str, resource_id: str, token_version: Optional[int], expires_at: datetime) -> str:
-  return jwt.encode(
-    {"type": MEDIA_TOKEN_TYPE, "sub": str(user_id), "kind": kind, "res": str(resource_id), "tv": token_version, "exp": expires_at},
-    JWT_SECRET, algorithm="HS256",
-  )
+def _encode(user_id: str, kind: str, resource_id: str, token_version: Optional[int], expires_at: datetime,
+            session_id: Optional[str] = None, admin_of: Optional[str] = None) -> str:
+  claims = {"type": MEDIA_TOKEN_TYPE, "sub": str(user_id), "kind": kind, "res": str(resource_id), "tv": token_version,
+            "exp": expires_at}
+  if session_id:
+    claims["sid"] = session_id        # signing this device out also ends its addresses
+  if admin_of:
+    claims["adm"], claims["own"] = True, str(admin_of)   # an administrator reading THAT account
+  return jwt.encode(claims, JWT_SECRET, algorithm="HS256")
 
 
-def create_media_token(user_id: str, kind: str, resource_id: str, ttl_hours: float, token_version: Optional[int] = None) -> tuple[str, datetime]:
+def create_media_token(user_id: str, kind: str, resource_id: str, ttl_hours: float, token_version: Optional[int] = None,
+                       session_id: Optional[str] = None) -> tuple[str, datetime]:
+  """A token for the user's OWN resource."""
   expires_at = datetime.now(timezone.utc) + timedelta(hours=ttl_hours)
-  return _encode(user_id, kind, resource_id, token_version, expires_at), expires_at
+  return _encode(user_id, kind, resource_id, token_version, expires_at, session_id), expires_at
 
 
 @dataclass(frozen=True)
@@ -42,16 +49,32 @@ class MediaSigner:
   user_id: str
   token_version: Optional[int]
   expires_at: datetime
+  session_id: Optional[str] = None
+  admin_of: Optional[str] = None     # set only by the admin routes, see for_admin
 
   @classmethod
   def create(cls, user: dict, ttl_hours: float) -> "MediaSigner":
-    return cls(str(user["id"]), user.get("token_version"), datetime.now(timezone.utc) + timedelta(hours=ttl_hours))
+    return cls(str(user["id"]), user.get("token_version"), datetime.now(timezone.utc) + timedelta(hours=ttl_hours),
+               user.get("session_id"))
+
+  @classmethod
+  def for_admin(cls, admin: dict, owner_id: str, ttl_minutes: float) -> "MediaSigner":
+    """Addresses of ANOTHER account's files. Only routers/admin_user_content.py calls this."""
+    return cls(str(admin["id"]), admin.get("token_version"),
+               datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes), admin.get("session_id"), str(owner_id))
 
   def url(self, kind: str, resource_id: str, url_path: str) -> str:
-    return f"{url_path}?token={_encode(self.user_id, kind, resource_id, self.token_version, self.expires_at)}"
+    token = _encode(self.user_id, kind, resource_id, self.token_version, self.expires_at, self.session_id, self.admin_of)
+    return f"{url_path}?token={token}"
 
   def render_thumbnail(self, render_id: str) -> str:
     return self.url(KIND_RENDER_THUMBNAIL, render_id, f"/montage/videos/{render_id}/thumbnail")
+
+  def job_thumbnail(self, job_id: str) -> str:
+    return self.url(KIND_JOB_THUMBNAIL, job_id, f"/jobs/{job_id}/thumbnail")
+
+  def filmstrip(self, source_id: str) -> str:
+    return self.url(KIND_FILMSTRIP, source_id, f"/clipper/sources/{source_id}/filmstrip/image")
 
   def moment_thumbnail(self, moment_id: str) -> str:
     return self.url(KIND_MOMENT_THUMBNAIL, moment_id, f"/clipper/moments/{moment_id}/thumbnail")
@@ -64,9 +87,8 @@ async def signer_for(user: dict) -> MediaSigner:
 
 
 def verify_media_token(token: str, kind: str, resource_id: str) -> Optional[dict]:
-  """Les claims si le jeton est valide, non expiré, du bon type ET pour CETTE
-  ressource ; None sinon (un jeton d'une autre ressource ou d'un autre usage — JWT de
-  session, lien de partage — est refusé)."""
+  """The claims if the token is valid, unexpired, of the right type and for THIS resource; else None
+  (a session JWT or a share link is refused)."""
   try:
     claims = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
   except Exception:
@@ -81,25 +103,47 @@ def media_url_response(url_path: str, token: str, expires_at: datetime) -> dict:
 
 
 def authorize_media_token(token: str, kind: str, resource_id: str, owner_id: str, user: Optional[dict]) -> dict:
-  """Vérifie le jeton contre la ressource et son propriétaire. `user` : le
-  compte désigné par le jeton (rechargé, pour que la révocation d'un compte
-  ou d'une session coupe aussi les URLs déjà émises). Lève 403 sinon."""
+  """Checks the token against the resource and its owner. `user`: the account named by the token,
+  reloaded so that revoking an account or session also kills issued URLs. Raises 403 otherwise."""
   claims = verify_media_token(token, kind, resource_id)
   denied = HTTPException(status_code=403, detail="Lien de lecture invalide ou expiré.")
   if claims is None or user is None or str(user["id"]) != claims["sub"]:
     raise denied
   if claims.get("tv") is not None and user.get("token_version") != claims["tv"]:
     raise denied
-  if str(owner_id) != claims["sub"] and not user.get("is_admin"):
-    raise denied
+  if claims.get("adm"):
+    # Issued by an admin route: the holder must STILL be an administrator, for that very account.
+    if not user.get("is_admin") or claims.get("own") != str(owner_id):
+      raise denied
+  elif str(owner_id) != claims["sub"]:
+    raise denied            # without the admin mark, a token only opens its holder's resources
   return claims
 
 
-async def load_token_user(token: str) -> Optional[dict]:
-  """Le compte désigné par un jeton (sans en vérifier la validité : c'est le
-  rôle d'authorize_media_token, qui compare ensuite)."""
+def is_admin_view(token: Optional[str]) -> bool:
+  """For an ALREADY AUTHORIZED token: an administrator reading someone else's file."""
+  if not token:
+    return False
   try:
-    sub = jwt.get_unverified_claims(token).get("sub")
+    claims = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+  except Exception:
+    return False
+  return bool(claims.get("adm")) and claims.get("own") != claims.get("sub")
+
+
+async def load_token_user(token: str) -> Optional[dict]:
+  """The account named by a token, without validating it (authorize_media_token does)."""
+  try:
+    claims = jwt.get_unverified_claims(token)       # only to know whom and which session to load
+    sub, session_id = claims.get("sub"), claims.get("sid")
   except Exception:
     return None
-  return await fetch_one("SELECT * FROM orphee_users WHERE id = %s", (sub,)) if sub else None
+  if not sub:
+    return None
+  if session_id:
+    open_session = await fetch_one(
+      "SELECT 1 AS ok FROM orphee_sessions WHERE id::text = %s AND user_id::text = %s AND revoked_at IS NULL "
+      "AND expires_at > now()", (str(session_id), str(sub)))
+    if open_session is None:
+      return None                                   # that device was signed out
+  return await fetch_one("SELECT * FROM orphee_users WHERE id = %s", (sub,))

@@ -123,6 +123,9 @@ def _list_filters(user_id: str, filters: dict) -> tuple[str, dict]:
       clauses.append(f"p.{column} {op} %({key})s")
       params[key] = filters[key]
 
+  if not filters.get("include_empty", True):
+    clauses.append("EXISTS (SELECT 1 FROM orphee_project_sources es WHERE es.project_id = p.id AND es.removed_at IS NULL)")
+
   if filters.get("q"):
     clauses.append("p.title ILIKE %(q)s")
     params["q"] = pg.contains_pattern(filters["q"])
@@ -134,6 +137,10 @@ _SUMMARY_SELECT = """
   SELECT p.id, p.user_id, p.type, p.step, p.furthest_step, p.status, p.title, p.revision, p.created_at, p.updated_at, p.archived_at,
     (SELECT count(*)::int FROM orphee_project_sources s WHERE s.project_id = p.id AND s.removed_at IS NULL) AS sources_count,
     (SELECT count(*)::int FROM orphee_project_selections x WHERE x.project_id = p.id AND x.discarded_at IS NULL) AS selections_count,
+    (SELECT count(*)::int FROM orphee_clipper_moments m JOIN orphee_project_sources s ON s.analysis_source_id = m.source_id
+       WHERE s.project_id = p.id AND s.removed_at IS NULL AND m.superseded_at IS NULL
+         AND m.verify_status != 'verify_rejected') AS moments_count,
+    (SELECT count(*)::int FROM orphee_montage_renders r WHERE r.project_id = p.id AND r.status = 'done') AS clips_count,
     fs.title AS source_title, fs.platform AS source_platform, fs.thumbnail_url AS source_thumbnail_url, fs.top_moment_id
   FROM orphee_projects p
   LEFT JOIN LATERAL (
@@ -163,11 +170,6 @@ async def list_projects(user_id: str, filters: dict, order: str, limit: int, off
   )
   total = await _count(f"SELECT count(*)::int AS n FROM orphee_projects p WHERE {where}", params)
   return rows, total
-
-
-async def get_summary(project_id: str) -> Optional[dict]:
-  rows = await pg.fetch_all(f"{_SUMMARY_SELECT} WHERE p.id = %s", (project_id,))
-  return rows[0] if rows else None
 
 
 # ── Sources ──────────────────────────────────────────────────────────────────

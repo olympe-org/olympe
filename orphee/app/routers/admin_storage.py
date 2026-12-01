@@ -1,15 +1,15 @@
-"""Outils admin de stockage — réservés à l'admin (jamais de consommation
-d'un utilisateur visible par un autre) : statistiques, purges manuelles avec
-`dry_run`, limites par utilisateur. Jamais de suppression de données en base,
-jamais un fichier en cours d'utilisation (mêmes règles que le nettoyeur : voir
-storage/retention.py). Chaque purge RÉELLE est écrite dans le journal d'audit
-des réglages admin (qui, quoi, combien d'espace libéré)."""
-from typing import Optional
+"""Admin storage tools: statistics, manual purges with `dry_run`, and per user limits. No database
+row is deleted and no file in use is touched (same rules as the cleaner, storage/retention). Every
+REAL purge is written to the settings audit log."""
+import uuid
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from .. import admin_settings
+from ..api_models import ApiModel
+from ..http_errors import api_error
 from ..storage import quota, reservations, retention, stats
 from ..storage.settings import GB, load_policy
 from .admin import require_admin
@@ -20,7 +20,7 @@ AUDIT_PREFIX = "storage_purge:"
 
 
 class PurgeRequest(BaseModel):
-  # Par défaut SIMULATION : rien n'est supprimé tant que `dry_run` n'est pas explicitement false.
+  # SIMULATION by default: nothing is deleted unless `dry_run` is explicitly false.
   dry_run: bool = True
 
 
@@ -70,7 +70,7 @@ async def storage_reservations(_: dict = Depends(require_admin)):
 
 @router.get("/purges")
 async def purge_journal(limit: int = 50, _: dict = Depends(require_admin)):
-  """Les dernières purges réelles (qui, quoi, combien libéré)."""
+  """Latest real purges: who, what and how much was freed."""
   entries = [e for e in await admin_settings.get_audit_log(None, 500) if e["setting_key"].startswith(AUDIT_PREFIX)]
   return [{"kind": e["setting_key"][len(AUDIT_PREFIX):], "by": str(e["changed_by"]), "at": e["changed_at"], **e["after_value"]}
           for e in entries[:max(1, min(limit, 200))]]
@@ -78,8 +78,8 @@ async def purge_journal(limit: int = 50, _: dict = Depends(require_admin)):
 
 @router.post("/purge/proxies")
 async def purge_proxies(body: SourcePurgeRequest, admin: dict = Depends(require_admin)):
-  """Proxys 720p, audios et 360p de TOUTES les sources (ou d'une seule). Les
-  miniatures restent ; une source avec une tâche en cours n'est pas touchée."""
+  """720p proxies, audio and 360p files of ALL sources, or of one. Thumbnails stay; a source with a
+  running task is left alone."""
   rows = await retention.find_expirable_sources(0, source_id=body.source_id)
   result = await retention.purge_source_files(rows, retention.REASON_ADMIN, body.dry_run)
   out = await _finish("proxies", {"source_id": body.source_id}, result, admin)
@@ -90,22 +90,22 @@ async def purge_proxies(body: SourcePurgeRequest, admin: dict = Depends(require_
 
 @router.post("/purge/intermediates")
 async def purge_intermediates(body: PurgeRequest, admin: dict = Depends(require_admin)):
-  """Tous les fichiers intermédiaires et dossiers temporaires qui ne servent
-  à aucune tâche en cours (y compris ceux gardés 48 h pour une reprise)."""
+  """All intermediate files and temporary folders no running task uses, including those kept for a resume."""
   candidates = await retention.find_tmp_candidates(0, 0, force_all_inactive=True)
   return await _finish("intermediates", {}, await retention.purge_tmp(candidates, body.dry_run), admin)
 
 
 @router.post("/purge/expired-renders")
 async def purge_expired_renders(body: PurgeRequest, admin: dict = Depends(require_admin)):
-  """Les rendus plus vieux que la durée de rétention (30 jours par défaut),
-  sans attendre le prochain passage du nettoyeur."""
+  """Files past their retention (renders 30 days, downloads 48 h by default), without waiting for the
+  cleaner. `scope` gives both: `older_than_days` (renders) and `download_older_than_days`."""
   policy = await load_policy()
   rows = await retention.find_expired_renders(policy.render_ttl_days)
   result = await retention.purge_render_files(rows, retention.REASON_ADMIN, "expired", body.dry_run)
-  result.merge(await retention.purge_job_files(                       # + téléchargements simples
-    await retention.find_expired_jobs(policy.render_ttl_days), retention.REASON_ADMIN, "expired", body.dry_run))
-  return await _finish("expired_renders", {"older_than_days": policy.render_ttl_days}, result, admin)
+  result.merge(await retention.purge_job_files(                       # + plain downloads
+    await retention.find_expired_jobs(policy.downloads), retention.REASON_ADMIN, "expired", body.dry_run))
+  scope = {"older_than_days": policy.render_ttl_days, "download_older_than_days": policy.downloads.ttl_days}
+  return await _finish("expired_renders", scope, result, admin)
 
 
 @router.post("/purge/user-renders")
@@ -117,22 +117,82 @@ async def purge_user_renders(body: UserPurgeRequest, admin: dict = Depends(requi
   rows = await retention.find_expired_renders(0, user_id=body.user_id, include_pinned=body.include_pinned)
   result = await retention.purge_render_files(rows, retention.REASON_ADMIN, "deleted", body.dry_run)
   result.merge(await retention.purge_job_files(
-    await retention.find_expired_jobs(0, user_id=body.user_id, include_pinned=body.include_pinned),
+    await retention.find_expired_jobs(None, user_id=body.user_id, include_pinned=body.include_pinned),
     retention.REASON_ADMIN, "deleted", body.dry_run))
   return await _finish("user_renders", {"user_id": body.user_id, "include_pinned": body.include_pinned}, result, admin)
 
 
 @router.post("/purge/orphans")
 async def purge_orphans(body: PurgeRequest, admin: dict = Depends(require_admin)):
-  """Fichiers sans ligne en base (dossiers de sources/ et renders/), sans délai de grâce."""
+  """Files without a database row (sources/ and renders/), without a grace period."""
   orphans = await retention.find_orphans(0, force=True)
   return await _finish("orphans", {}, await retention.purge_orphans(orphans, body.dry_run), admin)
 
 
+async def _account(user_id: str) -> dict:
+  """The account, or `404 USER_NOT_FOUND` (a malformed identifier included)."""
+  try:
+    uuid.UUID(user_id)
+    user = await quota.get_user(user_id)
+  except ValueError:
+    user = None
+  if user is None:
+    raise api_error(404, "USER_NOT_FOUND", "Utilisateur introuvable.")
+  return user
+
+
+class StorageQuotaOut(ApiModel):
+  applied_bytes: int                    # 0 = no quota
+  applied_gb: float
+  source: Literal["account", "default"]
+  default_bytes: int
+  default_gb: float
+
+
+class RenderDailyLimitOut(ApiModel):
+  applied: int                          # 0 = unlimited
+  source: Literal["account", "default"]
+  configured: int                       # the account's value, or the default: what applies to a non-administrator
+  default: int
+  admin_exempt: bool                    # an administrator is never limited: `applied` is then 0
+
+
+class UserLimitsOut(ApiModel):
+  user_id: str
+  username: str
+  storage_quota: StorageQuotaOut
+  render_daily_limit: RenderDailyLimitOut
+
+
+@router.get("/users/{user_id}/limits", response_model=UserLimitsOut)
+async def get_user_limits(user_id: str, _: dict = Depends(require_admin)):
+  """The storage quota and the daily render limit of one account, as APPLIED (the same functions as
+  the eviction and the launch check), where each comes from, and the default. `404 USER_NOT_FOUND`."""
+  user = await _account(user_id)
+  policy = await load_policy()
+  applied_bytes = quota.effective_quota_bytes(user, policy)
+  configured = quota.effective_daily_limit(user, policy)
+  exempt = bool(user["is_admin"])
+  return {
+    "user_id": str(user["id"]), "username": user["username"],
+    "storage_quota": {
+      "applied_bytes": applied_bytes, "applied_gb": applied_bytes / GB,
+      "source": "account" if user.get("storage_quota_bytes") is not None else "default",
+      "default_bytes": policy.user_quota_bytes, "default_gb": policy.user_quota_bytes / GB,
+    },
+    "render_daily_limit": {
+      "applied": 0 if exempt else configured,
+      "source": "account" if user.get("render_daily_limit") is not None else "default",
+      "configured": configured, "default": policy.render_daily_limit, "admin_exempt": exempt,
+    },
+  }
+
+
 @router.put("/users/{user_id}/limits")
 async def set_user_limits(user_id: str, body: UserLimitsRequest, admin: dict = Depends(require_admin)):
-  """Surcharge par utilisateur du quota d'espace et de la limite de rendus par
-  jour (les `reset_*` remettent la valeur globale)."""
+  """Per user override of the storage quota and daily render limit (`reset_*` restores the global
+  value). `404 USER_NOT_FOUND`."""
+  await _account(user_id)
   row = await quota.set_user_limits(
     user_id, body.storage_quota_gb, body.render_daily_limit, body.reset_storage_quota, body.reset_render_daily_limit,
   )

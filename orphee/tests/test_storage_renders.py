@@ -13,6 +13,7 @@ from app.services import budget
 
 import montage_store_fake
 from montage_fixtures import clip, scene
+from patching import patch_package
 
 USER = {"id": "u1", "is_admin": False, "username": "u"}
 OTHER = {"id": "u2", "is_admin": False, "username": "o"}
@@ -30,7 +31,7 @@ def _token(render_id, kind=media_tokens.KIND_RENDER_FILE, user_id="u1"):
 
 
 @pytest.fixture
-def env(monkeypatch):
+def env(monkeypatch, no_regeneration_guard):
   store = montage_store_fake.install(monkeypatch)
   state = {"user": USER, "enqueued": []}
 
@@ -44,8 +45,8 @@ def env(monkeypatch):
 
   monkeypatch.setattr(admin_settings, "get_effective", lambda key, fallback, as_of=None: _async(fallback)())
   monkeypatch.setattr("app.routers.montage_renders.load_limits", _async(SceneLimits()))
-  monkeypatch.setattr(task_queue, "enqueue_task", enqueue)
-  monkeypatch.setattr(clipper_store, "db_get_moment_for_montage", moment)
+  patch_package(monkeypatch, task_queue, "enqueue_task", enqueue)
+  patch_package(monkeypatch, clipper_store, "db_get_moment_for_montage", moment)
   monkeypatch.setattr(budget, "assert_ai_spend_allowed", _async(None))
   monkeypatch.setattr(media_tokens, "load_token_user", _async({"id": "u1", "token_version": 0, "is_admin": False}))
   app.dependency_overrides[require_auth] = lambda: state["user"]
@@ -199,7 +200,7 @@ async def test_delete_video_file_keeps_the_history_and_frees_the_space(env, stor
   store, _, client = env
   rid = await _done_render(store, storage_base)
   marked = []
-  monkeypatch.setattr(retention, "mark_render_file_deleted", lambda r, state, reason: marked.append((r, state, reason)) or _async(None)())
+  patch_package(monkeypatch, retention, "mark_render_file_deleted", lambda r, state, reason: marked.append((r, state, reason)) or _async(None)())
   response = client.delete(f"/montage/videos/{rid}/file")
   assert response.status_code == 200 and response.json()["freed_bytes"] == 10
   assert not (storage_base / "renders" / rid / "final.mp4").exists() and (storage_base / "renders" / rid / "thumbnail.jpg").exists()

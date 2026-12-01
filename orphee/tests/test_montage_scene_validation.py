@@ -1,6 +1,3 @@
-"""Schéma de scène v1 + validation sémantique (montage/validation.py) —
-cas valides et invalides, chaque limite, chaque format de canevas, format
-des chemins d'erreur et messages en français."""
 import pytest
 
 from app.montage.errors import SceneValidationError
@@ -20,8 +17,6 @@ def _issues(payload: dict, limits: SceneLimits = LIMITS) -> dict[str, str]:
     parse_scene(payload, limits)
   return {issue.path: issue.message for issue in exc.value.issues}
 
-
-# ── Cas valides ─────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("canvas", [PORTRAIT, LANDSCAPE])
 def test_minimal_scene_is_valid_for_every_allowed_canvas(canvas):
@@ -114,8 +109,6 @@ def test_more_than_one_subtitle_track_is_rejected():
   assert "subtitles" in _issues(scene(subtitles=[subtitle_track(), subtitle_track("en")]))
 
 
-# ── Sémantique ──────────────────────────────────────────────────────────────
-
 def test_canvas_format_not_allowed():
   issues = _issues(scene(canvas={"width": 720, "height": 1280, "fps": 30}))
   assert "non autorisé" in issues["canvas"]
@@ -131,7 +124,7 @@ def test_custom_canvas_format_from_limits():
 
 
 def test_zone_outside_canvas_is_rejected():
-  overflowing = {**slot("16:9"), "dest": {"x": 0.5, "y": 0, "w": 0.6, "h": 0.189844}}  # au bon ratio, mais déborde
+  overflowing = {**slot("16:9"), "dest": {"x": 0.5, "y": 0, "w": 0.6, "h": 0.189844}}
   issues = _issues(scene(clips=[clip(slots=[overflowing])]))
   assert issues == {"timeline[0].slots[0].dest": "La zone dépasse à droite (x + w > 1)."}
 
@@ -260,21 +253,16 @@ def test_max_typewriter_chars_limit():
   assert "Typewriter" in issues["texts[0].animation"]
 
 
-# ── Ratio de la zone (dest) et du recadrage (crop) = ratio de la forme ──────
-# Le moteur remplit `dest` sans déformer (object-fit: cover) : une zone d'un
-# autre ratio rognerait silencieusement le recadrage choisi. Refusé en amont.
-
 def _with_dest(shape: str, dest: dict, canvas=PORTRAIT) -> dict:
   return scene(canvas=canvas, clips=[clip(slots=[{**slot(shape, canvas), "dest": dest}])])
 
 
 def test_full_canvas_dest_for_a_16_9_layer_is_rejected():
-  """Le bug d'origine : forme 16:9 mais zone = tout le canevas 9:16."""
   issues = _issues(_with_dest("16:9", {"x": 0, "y": 0, "w": 1, "h": 1}))
   message = issues["timeline[0].slots[0].dest"]
   assert "ratio de la forme 16:9" in message
   assert "1080×1920 px" in message and "0.562" in message and "1.778" in message
-  assert "h = 0.316406 avec w = 1" in message  # la correction proposée est la bonne
+  assert "h = 0.316406 avec w = 1" in message
 
 
 @pytest.mark.parametrize("shape,height", [("16:9", 0.316406), ("4:5", 0.703125), ("1:1", 0.5625), ("9:16", 1.0)])
@@ -290,16 +278,15 @@ def test_dest_with_another_ratio_is_rejected_for_every_shape(shape, height):
 
 
 def test_dest_ratio_is_measured_in_canvas_pixels_not_in_normalised_units():
-  # 1920x1080 : w=1,h=1 est un 16:9 parfait ; le même rectangle sur un canevas portrait ne l'est pas.
   parse_scene(_with_dest("16:9", {"x": 0, "y": 0, "w": 1, "h": 1}, LANDSCAPE), LIMITS)
   assert "timeline[0].slots[0].dest" in _issues(_with_dest("16:9", {"x": 0, "y": 0, "w": 1, "h": 1}))
 
 
 def test_dest_tolerance_is_about_one_percent():
   exact = 1080 / (16 / 9) / 1920  # 0.316406...
-  parse_scene(_with_dest("16:9", {"x": 0, "y": 0, "w": 1, "h": exact * 1.009}), LIMITS)   # 0,9 % : toléré
+  parse_scene(_with_dest("16:9", {"x": 0, "y": 0, "w": 1, "h": exact * 1.009}), LIMITS)
   parse_scene(_with_dest("16:9", {"x": 0, "y": 0, "w": 1, "h": exact * 0.991}), LIMITS)
-  assert "timeline[0].slots[0].dest" in _issues(_with_dest("16:9", {"x": 0, "y": 0, "w": 1, "h": exact * 1.02}))   # 2 % : refusé
+  assert "timeline[0].slots[0].dest" in _issues(_with_dest("16:9", {"x": 0, "y": 0, "w": 1, "h": exact * 1.02}))
   assert "timeline[0].slots[0].dest" in _issues(_with_dest("16:9", {"x": 0, "y": 0, "w": 1, "h": exact * 0.98}))
 
 
@@ -310,13 +297,12 @@ def test_every_bad_layer_is_reported_with_its_own_path():
 
 
 def test_dest_without_fix_that_fits_has_no_impossible_suggestion():
-  # w=0.2, h=1 pour un 16:9 : « h = ... avec w = 0.2 » tient, mais « w = ... avec h = 1 » (>1) ne doit pas être proposé.
   message = _issues(_with_dest("16:9", {"x": 0, "y": 0, "w": 0.2, "h": 1}))["timeline[0].slots[0].dest"]
   assert "avec w = 0.2" in message and "avec h = 1" not in message
 
 
 def test_crop_ratio_is_measured_in_source_pixels_with_a_one_percent_tolerance():
-  exact_w = (9 / 16) / (16 / 9)  # crop 9:16 pleine hauteur d'une source 16:9
+  exact_w = (9 / 16) / (16 / 9)
   vertical = lambda crop_w: scene(clips=[clip(slots=[{**slot("9:16"), "crop": {"x": 0, "y": 0, "w": crop_w, "h": 1}}])])
   parse_scene(vertical(exact_w * 1.009), LIMITS)
   message = _issues(vertical(exact_w * 1.03))["timeline[0].slots[0].crop"]
@@ -326,6 +312,6 @@ def test_crop_ratio_is_measured_in_source_pixels_with_a_one_percent_tolerance():
 def test_crop_message_names_the_real_source_ratio_when_known():
   full_crop = scene(clips=[clip(slots=[{**slot("16:9"), "crop": {"x": 0, "y": 0, "w": 1, "h": 1}}])])
   with pytest.raises(SceneValidationError) as error:
-    parse_scene(full_crop, LIMITS, source_aspects={0: 9 / 16})  # vraie source verticale
+    parse_scene(full_crop, LIMITS, source_aspects={0: 9 / 16})  # a really vertical source
   assert "source de ratio 0.562" in error.value.issues[0].message
   assert error.value.issues[0].path == "timeline[0].slots[0].crop"

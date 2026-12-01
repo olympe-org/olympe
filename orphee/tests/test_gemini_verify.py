@@ -29,8 +29,6 @@ def test_minimal_valid_response_is_accepted():
   assert data["what_happens"] == "rien de spécial"
 
 
-# ── Correction : les 6 champs à la fois (brief qualité, suite) ─────────────
-
 def test_all_six_corrected_fields_are_parsed_together():
   data = _parse_verify_response(_raw(
     match=False, worth_a_clip=True,
@@ -46,7 +44,6 @@ def test_all_six_corrected_fields_are_parsed_together():
   assert data["corrected_publish_title"] == "Corrected title"
   assert data["corrected_publish_hook"] == "Corrected hook"
   assert data["corrected_publish_description"] == "Corrected description"
-  # Format homogène : "#" ajouté s'il manque, même règle que clipper_contents.
   assert data["corrected_publish_hashtags"] == ["#clutch", "#win"]
 
 
@@ -60,19 +57,11 @@ def test_falsy_corrected_fields_become_none_not_empty_string():
   assert data["corrected_display_title"] is None
 
 
-# ── worth_a_clip prime sur match (brief qualité, suite) ────────────────────
-
 def test_worth_a_clip_false_is_preserved_even_with_match_false():
-  # Une scène banale qui ne correspond pas non plus au texte proposé :
-  # worth_a_clip doit rester lisible indépendamment de match, pour que
-  # l'appelant (clipper_pipeline._verify_one_content) puisse rejeter plutôt
-  # que renommer.
   data = _parse_verify_response(_raw(match=False, worth_a_clip=False))
   assert data["match"] is False
   assert data["worth_a_clip"] is False
 
-
-# ── entités HTML cassées (brief qualité, suite, 2026-11-17) ────────────────
 
 def test_what_happens_html_entities_are_cleaned():
   data = _parse_verify_response(_raw(what_happens="une fuite effr&e9n&e9e dans la for&ecirc;t"))

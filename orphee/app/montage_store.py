@@ -1,6 +1,5 @@
-"""Persistance du montage (migration 77) : scènes versionnées, lots,
-rendus, presets personnels, recadrages mémorisés. Aucune suppression :
-on ajoute des versions/lignes, on ne met à jour que l'état d'un rendu."""
+"""Montage persistence (migration 77): versioned scenes, batches, renders, personal presets and
+remembered crops. Nothing is deleted: versions and rows are added, only a render's state changes."""
 import uuid
 from typing import Optional
 
@@ -9,7 +8,7 @@ from psycopg.types.json import Jsonb
 
 from .pg import fetch_all, fetch_one
 
-# Statuts d'un rendu.
+# Statuses of a render.
 QUEUED, PREPARING, RENDERING, DONE, FAILED, CANCELLED = "queued", "preparing", "rendering", "done", "failed", "cancelled"
 TERMINAL_STATUSES = (DONE, FAILED, CANCELLED)
 
@@ -21,10 +20,10 @@ _UPDATABLE_COLUMNS = {
 }
 
 
-# ── Scènes ───────────────────────────────────────────────────────────────────
+# ── Scenes ───────────────────────────────────────────────────────────────────
 
 async def create_scene(user_id: str, scene: dict, lineage_id: Optional[str] = None) -> dict:
-  """Nouvelle version (1 pour une nouvelle lignée, max+1 sinon)."""
+  """New version: 1 for a new lineage, else max + 1."""
   lineage = lineage_id or str(uuid.uuid4())
   return await fetch_one(
     """
@@ -46,7 +45,7 @@ async def list_scene_versions(lineage_id: str) -> list[dict]:
   )
 
 
-# ── Lots ─────────────────────────────────────────────────────────────────────
+# ── Batches ───────────────────────────────────────────────────────────────
 
 async def create_batch(user_id: str, source_id: Optional[str], title: Optional[str], project_id: Optional[str] = None) -> dict:
   return await fetch_one(
@@ -60,7 +59,7 @@ async def get_batch(batch_id: str) -> Optional[dict]:
 
 
 async def claim_batch_email(batch_id: str) -> bool:
-  """True une seule fois par lot (le premier appelant gagne)."""
+  """True only once per batch (the first caller wins)."""
   row = await fetch_one(
     "UPDATE orphee_montage_batches SET email_sent_at = now() WHERE id = %s AND email_sent_at IS NULL RETURNING id",
     (batch_id,),
@@ -68,7 +67,7 @@ async def claim_batch_email(batch_id: str) -> bool:
   return row is not None
 
 
-# ── Rendus ───────────────────────────────────────────────────────────────────
+# ── Renders ───────────────────────────────────────────────────────────────
 
 async def create_render(
   user_id: str, batch_id: str, scene_id: str, moment_id: Optional[str], language: Optional[str],
@@ -105,7 +104,7 @@ async def update_render(render_id: str, **fields) -> None:
   )
 
 
-# ── Presets personnels ──────────────────────────────────────────────────────
+# ── Personal presets ──────────────────────────────────────────────────────
 
 async def create_user_preset(user_id: str, name: str, description: Optional[str], template: dict) -> dict:
   return await fetch_one(
@@ -124,10 +123,10 @@ async def get_user_preset(preset_id: str) -> Optional[dict]:
   return await fetch_one("SELECT * FROM orphee_montage_user_presets WHERE id = %s", (preset_id,))
 
 
-# ── Recadrages mémorisés par chaîne ─────────────────────────────────────────
+# ── Crops remembered per channel ────────────────────────────────────────────
 
 async def add_channel_crops(user_id: str, platform: str, channel_id: str, slots: list[dict]) -> None:
-  """slots : [{"slot_index", "shape", "crop"}] — ajout seul (historique)."""
+  """slots: [{"slot_index", "shape", "crop"}], append only."""
   for slot in slots:
     await fetch_one(
       "INSERT INTO orphee_montage_channel_crops (user_id, platform, channel_id, slot_index, shape, crop) "

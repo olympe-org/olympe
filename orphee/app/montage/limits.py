@@ -1,6 +1,4 @@
-"""Limites appliquées aux scènes — variables d'environnement (config.py),
-surchargées par les réglages admin versionnés (orphee_admin_settings) quand
-un admin les a réglées."""
+"""Limits applied to scenes: environment variables (config.py), overridden by admin settings."""
 from dataclasses import dataclass
 
 from .. import admin_settings
@@ -24,7 +22,7 @@ class SceneLimits:
   ranked_list_visible_items: int = MONTAGE_RANKED_LIST_VISIBLE_ITEMS
 
 
-# Réglage admin -> champ de SceneLimits (même nom préfixé "montage_").
+# admin setting -> SceneLimits field (same name prefixed with "montage_")
 ADMIN_SETTING_FIELDS: tuple[str, ...] = (
   "max_clips", "max_total_seconds", "max_global_texts", "max_clip_texts",
   "max_text_length", "max_typewriter_chars", "ranked_list_visible_items",
@@ -36,11 +34,11 @@ def admin_setting_key(field: str) -> str:
 
 
 async def load_limits() -> SceneLimits:
-  """Limites effectives maintenant (réglage admin si réglé, sinon env)."""
+  """Limits in force now (admin setting if set, else environment)."""
   defaults = SceneLimits()
   overrides = {}
   for field in ADMIN_SETTING_FIELDS:
     default = getattr(defaults, field)
     value = await admin_settings.get_effective(admin_setting_key(field), default)
-    overrides[field] = type(default)(value)  # JSON ne distingue pas 5 de 5.0
+    overrides[field] = type(default)(value)  # JSON does not tell 5 from 5.0
   return SceneLimits(**overrides)

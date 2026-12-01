@@ -1,7 +1,4 @@
-"""db_record_success ne doit jamais consommer deux fois le crédit d'une même
-source (brief phase A, point 8) : la file d'attente peut ré-exécuter la même
-analyse (échec transitoire relancé, reprise après mort du worker) — le
-guard credit_consumed_at doit bloquer toute exécution après la première."""
+import psycopg
 import pytest
 
 from app import clipper_store
@@ -50,14 +47,11 @@ def _patch_connect(monkeypatch, fetchone_results: list) -> _FakeConn:
   async def fake_connect(*a, **kw):
     return conn
 
-  monkeypatch.setattr(clipper_store.psycopg.AsyncConnection, "connect", fake_connect)
+  monkeypatch.setattr(psycopg.AsyncConnection, "connect", fake_connect)
   return conn
 
 
 async def test_already_consumed_source_short_circuits_before_any_quota_write(monkeypatch):
-  """Le guard UPDATE ... RETURNING id ne renvoie rien (déjà consommé) : la
-  fonction doit s'arrêter là, sans toucher au quota/bonus — un seul appel
-  SQL exécuté, c'est lui."""
   conn = _patch_connect(monkeypatch, fetchone_results=[None])
 
   await clipper_store.db_record_success(
@@ -70,12 +64,10 @@ async def test_already_consumed_source_short_circuits_before_any_quota_write(mon
 
 
 async def test_first_execution_proceeds_past_the_guard(monkeypatch):
-  """Guard renvoie une ligne (première fois) : la suite (quota/usage) doit
-  bien s'exécuter — ici jusqu'à l'insert/update orphee_clipper_usage."""
   conn = _patch_connect(monkeypatch, fetchone_results=[
-    {"id": "source-1"},            # guard : première consommation
+    {"id": "source-1"},
     {"clipper_monthly_quota": 5},  # SELECT quota FOR UPDATE
-    {"analyses_succeeded": 0},     # SELECT usage FOR UPDATE (l'INSERT juste avant n'a pas de RETURNING)
+    {"analyses_succeeded": 0},
   ])
 
   await clipper_store.db_record_success(

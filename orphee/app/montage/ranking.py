@@ -24,10 +24,6 @@ def items_from_clips(scene: Scene) -> list[RankedItem]:
   return items
 
 
-def resolved_items(scene: Scene, component: RankedList) -> list[RankedItem]:
-  return items_from_clips(scene) if component.from_clips else list(component.items)
-
-
 def resolved_component(scene: Scene, component: RankedList) -> RankedList:
   """The component with its items derived from the extracts (unchanged otherwise)."""
   if not component.from_clips:

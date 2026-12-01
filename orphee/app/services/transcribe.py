@@ -3,25 +3,26 @@ import os
 
 import openai
 
+from .. import llm_mode
 from ..config import OPENAI_API_KEY, TRANSCRIBE_MODEL, WHISPER_CALL_TIMEOUT_SECONDS
+from . import llm_fake
 from .clipper_errors import ClipperError, map_ai_error
 
-# Limite API OpenAI pour l'upload d'un fichier audio.
+# OpenAI's upload limit for an audio file.
 _MAX_UPLOAD_BYTES = 25 * 1024 * 1024
-_SAFETY_MARGIN = 0.85  # marge sous la limite, l'estimation du débit n'est qu'approximative
+_SAFETY_MARGIN = 0.85  # margin under the limit, as the bitrate estimate is approximate
 
 
 async def transcribe_words(audio_path: str, language: str | None = None) -> list[dict]:
-  """Transcrit un fichier audio en liste de mots avec leurs timestamps.
+  """Transcribes an audio file into timed words.
 
-  Isolé derrière cette fonction (entrée = chemin audio, sortie = liste de
-  mots) pour pouvoir changer de modèle/fournisseur sans toucher au reste du
-  pipeline — whisper-1 est le seul modèle OpenAI à donner des timestamps par
-  mot aujourd'hui, mais il est annoncé en dépréciation (26/02/2027).
+  Isolated here (audio path in, words out) so that the model or provider can change without touching
+  the pipeline.
 
-  language : indice ISO-639-1 (ex. "fr") pour accélérer/fiabiliser la
-  reconnaissance — optionnel, Whisper détecte la langue sans lui.
-  """
+  language: optional ISO-639-1 hint; Whisper detects it otherwise."""
+  if llm_mode.is_fake():
+    # ffprobe is local and free: the canned words cover the real duration of the audio.
+    return llm_fake.words(await _probe_duration(audio_path))
   if not OPENAI_API_KEY:
     raise ClipperError("AI_UNAVAILABLE", "Transcription indisponible : OPENAI_API_KEY non configurée.")
 
@@ -83,9 +84,7 @@ async def _transcribe_chunk(audio_path: str, offset_seconds: float, language: st
   except openai.APIStatusError as e:
     raise map_ai_error(str(e), "OpenAI")
   except asyncio.TimeoutError:
-    # Filet de sécurité (brief phase A, résistance, suite, 2026-11-18) —
-    # asyncio.to_thread() ne peut pas être interrompu de force ; ce filet
-    # débloque l'appelant plutôt que d'attendre indéfiniment.
+    # asyncio.to_thread cannot be interrupted: this timeout at least releases the caller.
     raise ClipperError("AI_UNAVAILABLE", f"Whisper n'a pas répondu dans le délai ({WHISPER_CALL_TIMEOUT_SECONDS}s).")
 
   raw_words = getattr(response, "words", None) or []
@@ -96,6 +95,7 @@ async def _transcribe_chunk(audio_path: str, offset_seconds: float, language: st
 
 
 def _call_openai(audio_path: str, language: str | None = None):
+  llm_mode.ensure_real_call("OpenAI, transcription")
   client = openai.OpenAI(api_key=OPENAI_API_KEY)
   kwargs = {}
   if language:

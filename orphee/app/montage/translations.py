@@ -1,13 +1,13 @@
-"""Traduction pour le montage : sous-titres d'un extrait transcrit et
-textes d'un contenu (titre, description...) dans la langue des sous-titres.
+"""Translation for the montage: subtitles of a transcribed extract, and a content's texts in the
+subtitle language.
 
-- cache par (extrait, langue, modèle) — jamais retraduit à la reprise ;
-- ligne persistée en 'pending' avant l'appel, 'done' dès la réponse ;
-- coût enregistré (admin seulement) et compté dans les plafonds de budget ;
-  un 402 arme le disjoncteur de facturation existant."""
+- cached per (extract, language, model), never translated again on resume;
+- the row is saved 'pending' before the call and 'done' on answer;
+- the cost is logged (admin only) and counts towards the budget caps; exhausted credit arms the
+  billing breaker."""
 from typing import Optional
 
-from .. import admin_settings, clipper_store, publication_store, translation_store
+from .. import admin_settings, llm_mode, publication_store, translation_store
 from ..config import GEMINI_TRANSLATE_MODEL
 from ..services import budget
 from ..services.clipper_contents import normalize_hashtags
@@ -22,7 +22,7 @@ COST_LOG_SOURCE = "translate"
 
 
 def needs_translation(audio_language: Optional[str], subtitle_language: str) -> bool:
-  """Langue d'origine inconnue : on traduit (le modèle identifie la source)."""
+  """Unknown source language: translate anyway, the model identifies it."""
   if not audio_language:
     return True
   return to_whisper_language(audio_language) != to_whisper_language(subtitle_language)
@@ -34,18 +34,18 @@ async def _translate_and_log(texts: list[str], source: Optional[str], target: st
     result = await translate_texts(texts, source, target)
   except ClipperError as e:
     if e.is_payment_exhausted:
-      await budget.handle_billing_exhausted(e.message)
+      await budget.handle_billing_exhausted(e)
     raise
   cost = await estimate_translate_cost(result.input_tokens, result.output_tokens, result.thinking_tokens)
-  await clipper_store.db_log_global_cost(COST_LOG_SOURCE, cost)
+  await budget.record_cost(COST_LOG_SOURCE, cost)
   return result, cost
 
 
 async def translated_phrases(
   extract_transcript_id: str, words: list[TimedWord], source: Optional[str], target: str,
 ) -> list[Phrase]:
-  """Phrases traduites (temps de la phrase d'origine conservés)."""
-  model = await admin_settings.get_effective("gemini_translate_model", GEMINI_TRANSLATE_MODEL)
+  """Translated sentences, keeping the original sentence times."""
+  model = llm_mode.model_name(await admin_settings.get_effective("gemini_translate_model", GEMINI_TRANSLATE_MODEL))
   cached = await translation_store.db_get_extract_translation(extract_transcript_id, target, model)
   if cached is not None and cached["status"] == "done":
     return [Phrase(p["text"], float(p["start"]), float(p["end"])) for p in cached["phrases"] or []]
@@ -71,10 +71,9 @@ _TEXT_FIELDS = ("title", "hook", "description")
 
 
 async def moment_texts_in(moment: dict, language: Optional[str], edited: bool = True) -> dict:
-  """Titre/accroche/description/hashtags du contenu dans `language` (langue
-  de publication d'origine si None ou identique). `edited` : applique les
-  modifications de l'utilisateur (titre, description, hashtags de publication)
-  par-dessus la proposition ; `False` = la proposition seule (traduite si besoin)."""
+  """A content's title, hook, description and hashtags in `language` (the original publication language
+  if None or equal). `edited` applies the user's edits over the proposal; False returns the proposal
+  alone, translated if needed."""
   proposal = await proposed_texts_in(moment, language)
   if not edited:
     return proposal
@@ -86,8 +85,8 @@ async def moment_texts_in(moment: dict, language: Optional[str], edited: bool = 
 
 
 async def proposed_texts_in(moment: dict, language: Optional[str]) -> dict:
-  """La proposition IA (corrections de vérification comprises), traduite si la
-  langue demandée diffère de la langue d'origine — jamais les modifications de l'utilisateur."""
+  """The AI proposal, verify corrections included, translated if the language differs. Never the user's
+  edits."""
   texts = effective_texts(moment)
   original = {
     "title": texts["publish_title"] or "", "hook": texts["publish_hook"] or "",
@@ -103,6 +102,8 @@ async def proposed_texts_in(moment: dict, language: Optional[str]) -> dict:
   result, cost = await _translate_and_log(sources, moment.get("audio_language_used"), language)
   translated = {field: result.texts[i] for i, field in enumerate(_TEXT_FIELDS)}
   translated["hashtags"] = normalize_hashtags(result.texts[len(_TEXT_FIELDS):])
+  if llm_mode.is_fake():
+    return translated   # this cache is not keyed by model: a fake translation is never stored in it
   await translation_store.db_insert_content_translation(
     str(moment["id"]), language, translated, result.model,
     result.input_tokens, result.output_tokens, result.thinking_tokens, cost,

@@ -1,6 +1,5 @@
-"""Téléchargement du SEUL segment audio nécessaire à la transcription d'un
-extrait, quand ni l'audio ni le proxy de la source ne sont plus sur disque
-(fichiers expirés, voir orphee/docs/storage.md). Quelques Mo, jamais la vidéo."""
+"""Downloads ONLY the audio segment needed to transcribe an extract, when neither the source's audio
+nor its proxy is on disk anymore (docs/storage.md). A few MB, never the video."""
 import os
 
 from .. import task_queue
@@ -9,8 +8,8 @@ from . import ffmpeg, yt_dlp
 from .clipper_errors import ClipperError, map_download_error
 from .pi_circuit_breaker import record_pi_download_outcome
 
-# Marge après la fin demandée (yt-dlp ajoute déjà 2 s) : un mot coupé en fin
-# de plage serait transcrit de travers.
+# Margin after the requested end (yt-dlp already adds 2 s): a word cut at the end would be
+# transcribed wrong.
 SEGMENT_END_MARGIN_SECONDS = 1.0
 
 
@@ -18,8 +17,8 @@ async def download_audio_segment(
   process_key: str, url: str, platform: str, start: float, end: float, out_dir: str,
   audio_language: str | None = None, lease: "task_queue.TaskLease | None" = None,
 ) -> str:
-  """Chemin d'un mp3 mono couvrant [start, end] (secondes de la VIDÉO source).
-  Les timestamps de la transcription sont relatifs à `start`."""
+  """Path of a mono mp3 covering [start, end] (seconds of the SOURCE video). Transcript timestamps are
+  relative to `start`."""
   apply_proxy = platform in YTDLP_PROXY_PLATFORMS
   if apply_proxy and lease is not None and not await task_queue.circuit_breaker_may_proceed(task_queue.RESOURCE_PI_DOWNLOAD, lease):
     raise task_queue.TaskRequeueWithoutAttempt(

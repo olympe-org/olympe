@@ -1,7 +1,6 @@
-"""Registre des polices du montage — seule source de vérité pour la
-validation des scènes, le rendu PNG des textes (services/text_render.py), les
-sous-titres ASS (fontsdir) et les fichiers servis au front pour que son
-aperçu utilise exactement les mêmes polices que le rendu réel."""
+"""Montage font registry, the single source of truth for scene validation, text PNGs
+(services/text_render.py), ASS subtitles (fontsdir) and the files served to the front so that its
+preview uses the very same fonts."""
 import os
 from dataclasses import dataclass
 from functools import lru_cache
@@ -27,6 +26,7 @@ _ENTRIES = (
   FontEntry("montserrat", "Montserrat-Bold.ttf"),
   FontEntry("montserrat-light", "Montserrat-Light.ttf"),
   FontEntry("montserrat-medium", "Montserrat-Medium.ttf"),
+  FontEntry("montserrat-extrabold", "Montserrat-ExtraBold.ttf"),
   FontEntry("bebas", "BebasNeue-Regular.ttf"),
   FontEntry("inter", "Inter-Regular.ttf"),
   FontEntry("inter-medium", "Inter-Medium.ttf"),
@@ -40,19 +40,13 @@ _ENTRIES = (
 FONTS: dict[str, FontEntry] = {entry.key: entry for entry in _ENTRIES}
 
 
-def font_keys() -> list[str]:
-  return list(FONTS)
-
-
 def font_path(key: str) -> str:
-  """Chemin du fichier — KeyError si la clé n'est pas au registre (la
-  validation de scène garantit qu'on n'arrive jamais ici avec une clé inconnue)."""
+  """Path of the file. KeyError for an unknown key, which scene validation prevents."""
   return FONTS[key].path
 
 
 @lru_cache(maxsize=None)
 def font_family(key: str) -> tuple[str, bool]:
-  """(nom de famille, gras) lus dans le fichier lui-même — c'est ce que
-  libass attend dans un style ASS, jamais le nom du fichier."""
+  """(family name, bold) read from the file: what libass expects in a style, never the file name."""
   family, style = ImageFont.truetype(font_path(key), size=12).getname()
   return family, style.lower() in ("bold", "black")

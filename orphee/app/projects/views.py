@@ -109,6 +109,9 @@ def project_summary(row: dict, signer: MediaSigner) -> dict:
     **_identity(row),
     "sources_count": row["sources_count"],
     "selections_count": row["selections_count"],
+    # The moments of the sources' current analyses, and the finished renders launched from the project.
+    "moments_count": row.get("moments_count"),
+    "clips_count": row.get("clips_count"),
     "source_title": row.get("source_title"),
     "source_platform": row.get("source_platform"),
     "thumbnail_url": thumbnail,

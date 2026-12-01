@@ -1,7 +1,3 @@
-"""Historique par tentative (brief phase A, résistance, suite, 2026-11-18,
-point 2) : step_start puis step_done/failed pour LA MÊME tentative doivent
-mettre à jour la MÊME ligne (jamais deux), une tentative différente crée
-une nouvelle ligne — visible admin, jamais écrasé contrairement à `steps`."""
 import uuid
 
 import psycopg
@@ -73,8 +69,6 @@ async def test_different_attempts_create_separate_history_rows(source_id):
   await clipper_store.step_start(source_id, "download")
   await clipper_store.step_failed(source_id, "download", "SOURCE_FILE_CORRUPT", "boom")
 
-  # Nouvelle tentative : current_attempt posé à 2 (comme run_analysis le
-  # ferait en tête de fonction), même étape rejouée.
   async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
     await conn.execute("UPDATE orphee_clipper_sources SET current_attempt = 2 WHERE id = %s", (source_id,))
     await conn.commit()

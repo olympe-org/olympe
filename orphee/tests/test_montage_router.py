@@ -157,8 +157,5 @@ def test_preview_of_someone_elses_moment_is_refused(client, monkeypatch):
     return {"user_id": "someone-else"}
   monkeypatch.setattr("app.montage.moments.clipper_store.db_get_moment_for_montage", foreign_moment)
   response = client.post("/montage/preview", json={"scene": scene(clips=[clip(source_type="moment")]), "at": 0})
-  if client.app.dependency_overrides[require_auth]()["is_admin"]:
-    assert response.status_code != 422 or response.json()["detail"]["code"] != "SOURCE_UNAVAILABLE"
-  else:
-    assert response.status_code == 422
-    assert response.json()["detail"]["code"] == "SOURCE_UNAVAILABLE"
+  assert response.status_code == 422                    # administrators included
+  assert response.json()["detail"]["code"] == "SOURCE_UNAVAILABLE"

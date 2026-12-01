@@ -1,6 +1,5 @@
-"""Vues JSON du montage (rendus, vidéos, lots, scènes, presets).
-Jamais de coût ni de token, quel que soit l'appelant ; l'admin voit en plus
-le propriétaire et l'état technique de la tâche de file."""
+"""JSON views of the montage (renders, videos, batches, scenes, presets). Never costs or tokens;
+admins also see the owner and the queue task state."""
 from datetime import timedelta
 from typing import Optional
 
@@ -21,7 +20,7 @@ def _error(render: dict) -> Optional[dict]:
 
 
 FILE_AVAILABLE = "available"
-# Libellés affichés par le front (« expirée », « retirée du serveur »…).
+# labels shown by the front
 FILE_STATE_LABELS = {
   "available": None,
   "expired": "expirée",
@@ -31,9 +30,8 @@ FILE_STATE_LABELS = {
 
 
 def file_summary(render: dict, ttl_days: Optional[float] = None) -> dict:
-  """État du fichier d'un rendu terminé (champs partagés par « Mes vidéos » et
-  « Mon espace »). `ttl_days` : durée de rétention courante — la date
-  d'expiration est finished_at + ttl, jamais stockée (l'admin peut la changer)."""
+  """State of a finished render's file. `ttl_days`: current retention; the expiry date is
+  finished_at + ttl and never stored, since an admin can change it."""
   file_state = render.get("file_state") or FILE_AVAILABLE
   available = file_state == FILE_AVAILABLE
   finished = render.get("finished_at")
@@ -66,7 +64,7 @@ def video_view(render: dict, ttl_days: Optional[float] = None, signer: Optional[
     **summary,
     "file_deleted_at": render.get("file_deleted_at"),
     "regenerated_render_id": str(render["regenerated_render_id"]) if render.get("regenerated_render_id") else None,
-    # La miniature (≈ 100 Ko) survit à l'expiration du fichier vidéo : l'historique reste illustré.
+    # The small thumbnail outlives the video file, so the history stays illustrated.
     "thumbnail_url": thumbnail if render.get("thumbnail_path") else None,
     "duration_seconds": float(render["duration_seconds"]) if render.get("duration_seconds") is not None else None,
     "width": render.get("width"),
@@ -113,8 +111,7 @@ def render_view(render: dict, is_admin: bool, task: Optional[dict] = None, ttl_d
 
 
 def batch_status(renders: list[dict]) -> str:
-  """`running` tant qu'un rendu n'est pas fini ; sinon `done` (tout réussi),
-  `failed` (rien de réussi) ou `partial`."""
+  """`running` while a render is unfinished, then `done` (all succeeded), `failed` (none) or `partial`."""
   if any(r["status"] not in TERMINAL for r in renders):
     return "running"
   done = sum(1 for r in renders if r["status"] == montage_store.DONE)

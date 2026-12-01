@@ -1,6 +1,3 @@
-"""Arborescence centralisée (app/storage) : un seul module construit les
-chemins, rien ne peut en sortir, et les opérations de fichiers sont
-journalisées."""
 import os
 
 import pytest
@@ -12,9 +9,9 @@ def test_every_path_lives_under_the_storage_base(storage_base):
   base = str(storage_base)
   built = [
     paths.source_dir("s1"), paths.proxy_path("s1"), paths.lowres_path("s1"), paths.audio_path("s1"),
-    paths.thumbnails_dir("s1"), paths.source_work_dir("s1", "_dl_low"), paths.render_dir("r1"),
+    paths.thumbnails_dir("s1"), paths.render_dir("r1"),
     paths.render_final_path("r1"), paths.render_thumbnail_path("r1"), paths.tmp_dir("t1"),
-    paths.job_dir("u1", "j1"), paths.job_final_path("u1", "j1"), paths.job_metadata_path("u1", "j1"),
+    paths.job_dir("u1", "j1"), paths.job_final_path("u1", "j1"),
   ]
   assert all(p.startswith(base + os.sep) for p in built)
 
@@ -76,14 +73,12 @@ def test_delete_path_on_a_missing_path_frees_nothing_and_logs_nothing(tmp_path, 
 
 
 def test_delete_path_raises_when_the_element_is_still_there(tmp_path, monkeypatch):
-  """Même garde que l'ancien purge_source_dir : l'appelant ne doit jamais
-  marquer la ligne en base comme supprimée si le fichier est toujours là."""
   target = tmp_path / "f"
   target.write_bytes(b"x")
   monkeypatch.setattr(os, "remove", lambda p: (_ for _ in ()).throw(PermissionError("read-only")))
   with pytest.raises(OSError):
     fsops.delete_path(str(target), "x")
-  assert fsops.delete_quietly(str(target), "x") == 0  # la variante best-effort ne lève pas
+  assert fsops.delete_quietly(str(target), "x") == 0
 
 
 def test_disk_usage_exposes_a_percentage(tmp_path):

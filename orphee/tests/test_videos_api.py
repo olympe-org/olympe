@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app import admin_settings, media_tokens
 from app.auth import require_auth
 from app.main import app
+from app.storage.settings import DownloadRetention
 from app.storage import paths, retention
 from app.videos import shares, store
 
@@ -171,13 +172,14 @@ async def test_a_pinned_video_has_no_expiry_date(api, db_user):
   assert item["pinned"] is True and item["expires_at"] is None and item["status"] == "ready"
 
 
-async def test_the_admin_sees_every_account_a_user_cannot_ask_for_another(api, db_user):
-  mine = await _render(db_user)
-  assert api.get("/videos?user_id=" + str(uuid.uuid4())).status_code == 403
-  admin = {**db_user, "is_admin": True}
+async def test_the_list_only_holds_the_callers_videos_even_for_an_admin(api, db_user):
+  await _render(db_user)
+  assert api.get("/videos?user_id=" + str(uuid.uuid4())).json()["detail"]["code"] == "USER_ID_NOT_ALLOWED"
+  admin = {**db_user, "id": uuid.uuid4(), "is_admin": True}            # another account, administrator
   app.dependency_overrides[require_auth] = lambda: admin
-  listing = api.get(f"/videos?user_id={db_user['id']}").json()["items"]
-  assert [(v["id"], v["user_id"]) for v in listing] == [(mine, str(db_user["id"]))]
+  listing = api.get("/videos").json()
+  assert (listing["total"], listing["items"]) == (0, [])
+  assert api.get(f"/videos?user_id={db_user['id']}").status_code == 400
 
 
 async def test_the_video_detail_carries_the_render_and_is_private(api, db_user):
@@ -198,8 +200,6 @@ async def test_no_cost_or_token_in_the_lists(api, db_user):
   assert "cost" not in dumped and "price" not in dumped and "tokens" not in dumped
 
 
-# ── Épingle ──────────────────────────────────────────────────────────────────
-
 @pytest.fixture
 def pin_limit(monkeypatch):
   def set_limit(limit):
@@ -213,7 +213,7 @@ async def test_pinning_is_idempotent_counts_toward_the_maximum_and_unpinning_fre
   pin_limit(2)
   a, b, c = await _render(db_user), await _job(db_user), await _render(db_user)
   assert api.put(f"/videos/{a}/pin").json() == {"id": a, "pinned": True, "pinned_count": 1, "pinned_max": 2}
-  assert api.put(f"/videos/{a}/pin").json()["pinned_count"] == 1                            # rejouer ne compte pas deux fois
+  assert api.put(f"/videos/{a}/pin").json()["pinned_count"] == 1
   assert api.put(f"/videos/{b}/pin").json()["pinned_count"] == 2                             # renders AND downloads
   refused = api.put(f"/videos/{c}/pin")
   detail = refused.json()["detail"]
@@ -263,22 +263,19 @@ async def test_a_pinned_video_never_expires_is_never_evicted_and_is_never_announ
   def mine_only(rows):
     return {str(r["id"]) for r in rows if str(r["user_id"]) == mine}
   assert mine_only(await retention.find_expired_renders(30, user_id=mine)) == {old_plain}
-  assert mine_only(await retention.find_expired_jobs(30, user_id=mine)) == {job_plain}
+  downloads = DownloadRetention(2, datetime(2000, 1, 1, tzinfo=timezone.utc), 30)
+  assert mine_only(await retention.find_expired_jobs(downloads, user_id=mine)) == {job_plain}
   assert mine_only(await retention.find_expired_renders(0, user_id=mine, only_before_age_hours=24)) == {old_plain}   # quota eviction
   assert mine_only(await retention.find_renders_to_notify(30, 3)) == {old_plain}                                      # never an expiry email
-  assert mine_only(await retention.find_jobs_to_notify(30, 3)) == {job_plain}
   assert mine_only(await retention.find_expired_renders(30, user_id=mine, include_pinned=True)) == {old_plain, old_pinned}
-  assert mine_only(await retention.find_expired_jobs(30, user_id=mine, include_pinned=True)) == {job_plain, job_pinned}
+  assert mine_only(await retention.find_expired_jobs(downloads, user_id=mine, include_pinned=True)) == {job_plain, job_pinned}
 
 
-async def test_the_max_jobs_limit_counts_pinned_downloads_but_never_removes_them(db_user):
-  from app.job_store import db_cleanup_max_jobs
-  oldest_pinned = await _job(db_user, pinned=True, finished=_ago(9))
-  middle = await _job(db_user, finished=_ago(8))
-  newest = await _job(db_user, finished=_ago(1))
-  await db_cleanup_max_jobs(str(db_user["id"]), 2)                      # 3 videos for 2 slots: the oldest UNPINNED one goes
-  states = {r["id"]: r["file_state"] for r in await db_execute("SELECT id::text AS id, file_state FROM orphee_jobs WHERE user_id = %s", (db_user["id"],))}
-  assert states == {oldest_pinned: "available", middle: "evicted", newest: "available"}
+async def test_no_number_of_downloads_ever_removes_a_file(db_user):
+  """The former `max_jobs` limit is gone: see tests/test_download_keep.py."""
+  from app import job_store
+  from app.storage import retention
+  assert not hasattr(job_store, "db_cleanup_max_jobs") and not hasattr(retention, "list_available_jobs")
 
 
 async def test_the_quota_eviction_skips_pinned_videos_and_tolerates_the_overshoot(db_user):
@@ -356,7 +353,7 @@ async def test_a_share_link_has_the_front_url_a_default_of_48_hours_and_one_acti
 
 @pytest.mark.parametrize("duration,hours", [("24h", 24), ("48h", 48), ("7d", 168), ("until_file_expires", None)])
 async def test_the_share_duration_is_chosen_by_the_owner(api, db_user, duration, hours):
-  video = await _job(db_user)
+  video = await _job(db_user, pinned=True)        # no file deadline: the link's own date shows (capping: test_download_ttl.py)
   link = api.post(f"/videos/{video}/share", json={"duration": duration}).json()
   if hours is None:
     assert link["expires_at"] is None

@@ -1,14 +1,7 @@
-"""Logs persistants (brief phase A, résistance, suite, 2026-11-18) : `docker
-logs` lit le pilote de log du conteneur, perdu à chaque rebuild/recreate
-(incident réel — logs d'un test de 30 min disparus après un rebuild). Ce
-module fait écrire stdout/stderr EN PLUS dans un fichier sur
-orphee-storage (volume partagé orphee/orphee-worker, survit à un
-rebuild/restart), avec rotation à taille fixe pour ne jamais remplir le
-disque — zéro changement requis sur les print() existants, partout dans
-l'app.
+"""Persistent logs: `docker logs` is lost when a container is recreated, so stdout and stderr are also
+written to a rotating file on the shared storage volume, without changing any print().
 
-install() doit être appelée UNE fois, au tout début du process (avant tout
-print()) — voir worker.py et main.py."""
+Call install() once, before any print() (see worker.py and main.py)."""
 import os
 import sys
 import threading
@@ -17,9 +10,7 @@ from .config import APP_LOG_BACKUP_COUNT, APP_LOG_DIR, APP_LOG_MAX_BYTES
 
 
 class _RotatingFileSink:
-  """Partagé entre le tee stdout ET le tee stderr (un seul fichier, un seul
-  verrou) — plusieurs threads écrivent en pratique (ex. le thread de
-  heartbeat de task_queue.py), jamais sûr sans verrou explicite."""
+  """Shared by the stdout and stderr tees (one file, one lock): several threads write."""
   def __init__(self, path: str, max_bytes: int, backup_count: int):
     self._path = path
     self._max_bytes = max_bytes
@@ -55,8 +46,7 @@ class _RotatingFileSink:
 
 
 class _Tee:
-  """Écrit vers le flux d'origine (toujours — `docker logs` continue de
-  fonctionner pour un suivi en direct) ET vers le fichier persistant."""
+  """Writes to the original stream (so `docker logs` still works) and to the file."""
   def __init__(self, original, sink: _RotatingFileSink):
     self._original = original
     self._sink = sink
@@ -71,15 +61,13 @@ class _Tee:
     self._sink.flush()
 
   def __getattr__(self, name):
-    # isatty()/fileno()/etc. — délégués au flux d'origine, jamais interceptés.
+    # isatty(), fileno() and the rest go to the original stream
     return getattr(self._original, name)
 
 
 def install(role: str) -> None:
-  """role : 'api' ou 'worker' — un fichier distinct par rôle, même volume.
-  N'échoue jamais bruyamment : si le volume n'est pas accessible pour une
-  raison quelconque, on log un avertissement et on continue sans logs
-  persistants plutôt que de bloquer le démarrage du service pour ça."""
+  """role: 'api' or 'worker', one file each. Never blocks startup: if the volume is unavailable it only
+  warns and continues without persistent logs."""
   try:
     os.makedirs(APP_LOG_DIR, exist_ok=True)
     sink = _RotatingFileSink(os.path.join(APP_LOG_DIR, f"{role}.log"), APP_LOG_MAX_BYTES, APP_LOG_BACKUP_COUNT)

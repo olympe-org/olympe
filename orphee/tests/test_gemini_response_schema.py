@@ -32,8 +32,6 @@ def test_content_schema_required_fields():
 
 
 def test_segment_schema_requires_start_end_and_visuals():
-  # v3 (brief qualité) : start_visual/end_visual obligatoires, pour que
-  # l'étape verify ait quelque chose à comparer au clip réel.
   assert _SEGMENT_SCHEMA.type == types.Type.OBJECT
   assert set(_SEGMENT_SCHEMA.required) == {"start", "end", "start_visual", "end_visual"}
   assert _SEGMENT_SCHEMA.properties["start"].type == types.Type.NUMBER

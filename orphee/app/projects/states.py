@@ -72,14 +72,6 @@ def _size(value: Any) -> int:
   return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
-def upgrade_state(step: str, state: dict) -> dict:
-  """Bring a state written with an older schema up to the current version.
-
-  Only schema v1 exists, so there is nothing to migrate yet; each future version
-  adds its own transformation here (v1 -> v2, ...)."""
-  return state
-
-
 def validate_state(step: str, raw: Any) -> dict:
   """The normalized state to store, or a ProjectValidationError."""
   path = f"states.{step}"

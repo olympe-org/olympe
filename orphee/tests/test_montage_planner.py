@@ -1,4 +1,3 @@
-"""Planificateur, ranked_list, géométrie, aperçu et parsing (purs)."""
 import pytest
 
 from app.montage.geometry import PixelRect, cover_scale, crop_aspect, fit_crop_to_shape, rect_px
@@ -26,8 +25,6 @@ def _plan(payload, media=None, limits=SceneLimits()):
   return build_plan(parsed, media or [MEDIA] * count, [ClipVariables(title=f"T{i}") for i in range(count)], limits)
 
 
-# ── Géométrie ───────────────────────────────────────────────────────────────
-
 def test_rect_px_rounds_and_can_force_even_sizes():
   canvas = Canvas(width=1080, height=1920, fps=30)
   assert rect_px(Rect(x=0, y=0.5, w=1, h=0.364583), canvas) == PixelRect(0, 960, 1080, 700)
@@ -43,8 +40,6 @@ def test_fit_crop_keeps_center_and_shape_ratio():
 def test_cover_scale():
   assert cover_scale(Rect(x=0, y=0, w=0.25, h=0.25), 1920, 1080, PixelRect(0, 0, 1080, 640)) == pytest.approx(2.37, abs=0.01)
 
-
-# ── Avertissements du plan ──────────────────────────────────────────────────
 
 def test_upscale_beyond_2x_is_a_warning_not_an_error():
   plan = _plan(scene(clips=[clip(slots=[CAM_SLOT])]))
@@ -95,7 +90,7 @@ def test_display_windows_split_fades_in_the_middle():
 # ── Ranked list ─────────────────────────────────────────────────────────────
 
 def _timings(count: int) -> list[ItemTiming]:
-  """Countdown : l'item 0 (rang 1, en haut) joue en dernier."""
+  """countdown: item 0 (rank 1, on top) plays last"""
   return [ItemTiming(float(count - 1 - i), float(count - i)) for i in range(count)]
 
 
@@ -104,8 +99,6 @@ def test_no_sliding_window_when_items_fit():
 
 
 def test_sliding_window_keeps_the_active_item_centered_like_the_legacy_top():
-  # 7 items, 5 visibles : départ sur les 5 derniers, glisse quand l'item actif
-  # atteint la 2e position (moteur historique : slides aux items n-4 et n-5).
   assert window_states(_timings(7), 5) == [(0.0, 2), (3.0, 1), (4.0, 0)]
 
 
@@ -134,8 +127,6 @@ def test_more_than_five_items_have_dynamic_positions():
   overlays = _plan(scene(clips=[clip(0, 1)] * 7, components=[ranked_list(items)])).groups[0].overlays
   assert all("if(lt(t," in o.y for o in overlays)
 
-
-# ── Aperçu et utilitaires ───────────────────────────────────────────────────
 
 def test_preview_only_decodes_visible_clips():
   parsed = parse_scene(scene(clips=[clip(0, 3), clip(0, 3, transition_in={"type": "fade", "duration": 1}), clip(0, 3)]), SceneLimits())

@@ -1,7 +1,3 @@
-"""Nombres dans les sous-titres : les jetons Whisper d'un même nombre (« 1 »,
-« 500 ») deviennent UN mot, dans tous les modes et aussi pour les temps
-approximatifs des pistes traduites. Cas réels du moment 4 (« 1 500 » était
-coupé en deux dans le premier rendu) et cas voisins."""
 import re
 import subprocess
 
@@ -24,9 +20,9 @@ def _tokens(sentence: str) -> list[str]:
 
 
 @pytest.mark.parametrize("sentence,expected", [
-  ("we are sending 1 500 drones", ["we", "are", "sending", "1 500", "drones"]),         # le cas du moment 4
+  ("we are sending 1 500 drones", ["we", "are", "sending", "1 500", "drones"]),
   ("2 000 000 dollars", ["2 000 000", "dollars"]),
-  ("a prize of 250,000 dollars", ["a", "prize", "of", "250,000", "dollars"]),            # déjà un seul jeton
+  ("a prize of 250,000 dollars", ["a", "prize", "of", "250,000", "dollars"]),
   ("a prize of 250 , 000 dollars", ["a", "prize", "of", "250,000", "dollars"]),
   ("a prize of 250, 000 dollars", ["a", "prize", "of", "250,000", "dollars"]),
   ("it is 3 .5 times", ["it", "is", "3.5", "times"]),
@@ -38,7 +34,7 @@ def _tokens(sentence: str) -> list[str]:
   ("10 K views", ["10K", "views"]),
   ("2 M subscribers", ["2M", "subscribers"]),
   ("a 1 v 1 fight", ["a", "1v1", "fight"]),
-  ("a 1v1 fight", ["a", "1v1", "fight"]),                                                 # déjà collé
+  ("a 1v1 fight", ["a", "1v1", "fight"]),
   ("10K views", ["10K", "views"]),
 ])
 def test_tokens_of_one_number_become_one_word(sentence, expected):
@@ -46,13 +42,13 @@ def test_tokens_of_one_number_become_one_word(sentence, expected):
 
 
 @pytest.mark.parametrize("sentence", [
-  "in 2020 500 people came",           # 2020 n'est pas un début de groupe de milliers
-  "10 20 30",                          # pas des groupes de 3 chiffres
+  "in 2020 500 people came",
+  "10 20 30",
   "1 5",                               # idem
-  "call 911 now",                      # un seul nombre
+  "call 911 now",
   "I have 100 apples and 3 pears",
   "level 5 boss",
-  "we won. 500 people cheered",        # fin de phrase : pas de fusion
+  "we won. 500 people cheered",
 ])
 def test_other_numbers_and_words_are_left_alone(sentence):
   assert _tokens(sentence) == sentence.split()
@@ -86,8 +82,6 @@ def test_merging_is_idempotent():
   assert merge_number_words(once) == once
 
 
-# ── Un seul mot dans tous les traitements ───────────────────────────────────
-
 WORDS = (TimedWord("sending", 1.0, 1.3), TimedWord("1", 1.4, 1.7), TimedWord("500", 1.7, 2.1), TimedWord("drones", 2.2, 2.6))
 
 
@@ -104,7 +98,7 @@ def _plain(text):
 
 def test_line_splitting_counts_a_number_as_one_word():
   lines = split_lines(merge_number_words(list(WORDS)), max_words=2)
-  assert [[w.text for w in line] for line in lines] == [["sending", "1 500"], ["drones"]]   # pas ["sending", "1"], ["500", "drones"]
+  assert [[w.text for w in line] for line in lines] == [["sending", "1 500"], ["drones"]]
 
 
 def test_karaoke_fill_colours_the_number_as_one_word():
@@ -128,7 +122,7 @@ def test_active_word_overlay_and_pill_cover_the_whole_number():
   assert _plain(overlay[9]) == "1 500"
   _, boxes = metrics.line_layout("montserrat", 77, ["sending", "1 500", "drones"])
   assert int(re.search(r"pos\((\d+),", overlay[9]).group(1)) == round(540 + boxes[1].left + boxes[1].width / 2)
-  assert boxes[1].width > metrics.text_width("montserrat", 77, "500")          # la mesure porte sur « 1 500 » entier
+  assert boxes[1].width > metrics.text_width("montserrat", 77, "500")
 
 
 def test_translated_track_merges_numbers_before_approximating_word_times():
@@ -136,13 +130,12 @@ def test_translated_track_merges_numbers_before_approximating_word_times():
   assert [w.text for w in words] == ["Il", "envoie", "1 500", "drones."]
   assert words[0].start == 10.0 and words[-1].end == pytest.approx(13.0)
   total = sum(len(w.text) for w in words)
-  for word in words:                                                              # durée au prorata de la longueur (« 1 500 » = 5 caractères)
+  for word in words:
     assert word.end - word.start == pytest.approx(3.0 * len(word.text) / total)
 
 
 @pytest.mark.asyncio
 async def test_the_full_pipeline_merges_before_translation_and_ass(tmp_path, monkeypatch):
-  """Transcription → fusion → traduction → ASS, avec les jetons réels du moment 4."""
   seen = {}
 
   async def transcript(moment_id, start, end, lease=None):
@@ -157,12 +150,10 @@ async def test_the_full_pipeline_merges_before_translation_and_ass(tmp_path, mon
   track = {**subtitle_track("fr"), "mode": "word_reveal"}
   parsed = parse_scene(scene(subtitles=[track], clips=[clip(851.0, 856.0, source_type="moment", subtitles_enabled=True)]), SceneLimits())
   path = await subtitles_module.build_subtitles_file(parsed, {0: "en"}, str(tmp_path))
-  assert seen["source_words"] == ["sending", "1 500", "drones"]                  # le texte envoyé à la traduction
+  assert seen["source_words"] == ["sending", "1 500", "drones"]
   shown = [_plain(l.split(",", 9)[9]) for l in open(path, encoding="utf-8").read().splitlines() if l.startswith("Dialogue")]
-  assert shown == ["Nous", "envoyons", "1 500", "drones."]                        # un seul mot « 1 500 » à l'écran
+  assert shown == ["Nous", "envoyons", "1 500", "drones."]
 
-
-# ── Rendu réel : le nombre est mis en avant d'un seul bloc ───────────────────
 
 @pytest.mark.parametrize("canvas", [PORTRAIT, LANDSCAPE], ids=["portrait", "landscape"])
 def test_real_render_highlights_and_encloses_the_whole_number(tmp_path, canvas):
@@ -189,6 +180,6 @@ def test_real_render_highlights_and_encloses_the_whole_number(tmp_path, canvas):
   pill = bbox(frame("pill", {"highlight_style": {"type": "box", "box_color": "0xFF0000"}}), (lambda v: v > 200, lambda v: v < 60, lambda v: v < 60))
   fontsize = round(0.05 * canvas["height"])
   expected = metrics.text_width("montserrat", fontsize, "1 500")
-  assert ink[2] - ink[0] == pytest.approx(expected, rel=0.08)                      # « 1 » ET « 500 » colorés ensemble
+  assert ink[2] - ink[0] == pytest.approx(expected, rel=0.08)
   assert metrics.text_width("montserrat", fontsize, "500") < (ink[2] - ink[0]) * 0.8
-  assert pill[0] <= ink[0] and pill[2] >= ink[2]                                    # la pastille entoure tout le nombre
+  assert pill[0] <= ink[0] and pill[2] >= ink[2]

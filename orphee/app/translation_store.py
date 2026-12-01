@@ -1,8 +1,6 @@
-"""Persistance des traductions (migration 76) : sous-titres par extrait
-transcrit (orphee_clipper_extract_translations) et textes d'un contenu
-(orphee_clipper_translations). Jamais d'écrasement : une traduction faite
-n'est jamais refaite (clé de cache), seule une ligne 'pending'/'failed'
-peut être reprise."""
+"""Translation persistence (migration 76): subtitles per transcribed extract and contents' texts.
+Never overwritten: a finished translation is never redone, only 'pending' or 'failed' rows are
+resumed."""
 from typing import Optional
 
 from psycopg.types.json import Jsonb
@@ -18,7 +16,7 @@ async def db_get_extract_translation(extract_transcript_id: str, language: str, 
 
 
 async def db_create_extract_translation_pending(extract_transcript_id: str, language: str, model: str) -> str:
-  """Posée AVANT l'appel au modèle ; idempotente sur la clé de cache."""
+  """Written BEFORE calling the model; idempotent on the cache key."""
   row = await _fetch_one(
     """
     INSERT INTO orphee_clipper_extract_translations (extract_transcript_id, language, model, status)
@@ -62,8 +60,7 @@ async def db_insert_content_translation(
   content_id: str, language: str, texts: dict, model: str, input_tokens: int, output_tokens: int,
   thinking_tokens: int, cost: float,
 ) -> None:
-  """Première traduction gagnante : jamais d'écrasement d'une traduction
-  existante (éventuellement corrigée à la main, colonne `edited`)."""
+  """The first translation wins: an existing one, possibly edited by hand (`edited`), is never replaced."""
   await _fetch_one(
     """
     INSERT INTO orphee_clipper_translations

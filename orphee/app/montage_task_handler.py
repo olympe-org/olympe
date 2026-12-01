@@ -1,16 +1,12 @@
-"""Pont entre la file (task_queue.py) et le rendu de montage
-(montage/render_job.py) — task_type `montage_render`, sur la file `video`
-(déjà consommée par le worker quelle que soit la config WORKER_QUEUES en
-place ; une file dédiée pourra être introduite en scindant le worker).
+"""Bridge between the queue and montage rendering (montage/render_job.py): task type
+`montage_render`, on the `video` queue.
 
-- kill switch admin `kill_switch_renders` : un rendu pris pendant qu'il est
-  actif repart en file sans consommer de tentative ;
-- échec : transitoire -> nouvelle tentative (statut `queued` affiché), sinon
-  `failed` définitif ; le lot est clôturé (un seul mail) quand tous ses
-  rendus sont terminés ;
-- annulation : statut `cancelled`, fichiers intermédiaires conservés pour
-  une relance éventuelle.
-Le rendu ne consomme aucun crédit."""
+- admin switch `kill_switch_renders`: a render claimed while it is on goes back to the queue
+  without consuming an attempt;
+- failure: retried if transient (shown `queued`), else `failed`; the batch is closed, with one
+  e-mail, once all its renders are finished;
+- cancellation: status `cancelled`, intermediate files kept for a relaunch.
+Rendering consumes no credit."""
 import traceback
 from datetime import datetime, timezone
 
@@ -31,7 +27,7 @@ DEFAULT_BATCH_TITLE = "Montage"
 
 
 async def finalize_batch_if_complete(batch_id: str) -> None:
-  """Envoie le mail du lot une seule fois, quand tous ses rendus sont finis."""
+  """Sends the batch e-mail once, when all its renders are finished."""
   renders = await montage_store.list_batch_renders(batch_id)
   if not renders or any(r["status"] not in montage_store.TERMINAL_STATUSES for r in renders):
     return
@@ -40,11 +36,10 @@ async def finalize_batch_if_complete(batch_id: str) -> None:
   batch = await montage_store.get_batch(batch_id)
   await send_montage_batch_report(str(batch["user_id"]), batch.get("title") or DEFAULT_BATCH_TITLE, renders,
                                  str(batch["project_id"]) if batch.get("project_id") else None)
-  # Lot terminé : le quota de l'utilisateur est vérifié UNE fois (un seul
-  # passage d'éviction, un seul mail), jamais pendant que les rendus tournent.
+  # Batch finished: the quota is checked ONCE (one eviction pass, one e-mail), never while renders run.
   try:
     await quota.evict_after_batch(str(batch["user_id"]), [str(r["id"]) for r in renders])
-  except Exception as e:  # jamais bloquant pour un rendu réussi
+  except Exception as e:  # never blocks a successful render
     print(f"[storage] éviction après lot {batch_id} échouée : {e!r}")
 
 
@@ -53,8 +48,8 @@ def _is_final(task: dict, error_kind: str) -> bool:
 
 
 async def estimate_render_bytes(render_id: str) -> int:
-  """Espace d'un rendu : la vidéo finale (durée de la scène) + les segments 1080p
-  téléchargés (somme des extraits) + les clips préparés."""
+  """Space of a render: the final video (scene duration), the downloaded 1080p segments (sum of the
+  extracts) and the prepared clips."""
   render = await montage_store.get_render(render_id)
   scene = Scene.model_validate((await montage_store.get_scene(str(render["scene_id"])))["scene"])
   source_minutes = sum(clip_duration(clip) for clip in scene.timeline) / 60
@@ -94,9 +89,11 @@ async def handle_montage_render(task: dict, lease: task_queue.TaskLease) -> None
 
 async def handle_montage_render_cancelled(task: dict) -> None:
   render_id = task["payload"]["render_id"]
-  await montage_store.update_render(
-    render_id, status=montage_store.CANCELLED, message="Rendu annulé.", finished_at=datetime.now(timezone.utc),
-  )
+  render = await montage_store.get_render(render_id)
+  if not render or render["status"] != montage_store.DONE:      # too late otherwise: the video stays
+    await montage_store.update_render(
+      render_id, status=montage_store.CANCELLED, message="Rendu annulé.", finished_at=datetime.now(timezone.utc),
+    )
   render = await montage_store.get_render(render_id)
   await finalize_batch_if_complete(str(render["batch_id"]))
 

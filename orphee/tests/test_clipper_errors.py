@@ -1,6 +1,3 @@
-"""Catalogue d'erreurs clipper (brief phase A, résistance, 2026-11-18) :
-code dédié SOURCE_FILE_CORRUPT (jamais INTERNAL pour un fichier tronqué),
-et classification transitoire/permanent pour la file (orphee_tasks.error_kind)."""
 from app.services.clipper_errors import error_kind_for_code, map_ai_error, map_download_error
 
 
@@ -39,8 +36,6 @@ def test_internal_defaults_to_transient():
   assert error_kind_for_code("INTERNAL") == "transient"
 
 
-# ── Argent et erreurs (brief phase B, tâche 3, 2026-11-18) ──────────────────
-
 def test_402_maps_to_provider_billing_exhausted_not_ai_unavailable():
   err = map_ai_error("Error code: 402 - insufficient quota", "Gemini")
   assert err.code == "PROVIDER_BILLING_EXHAUSTED"
@@ -61,8 +56,6 @@ def test_budget_cap_reached_is_permanent():
 
 
 def test_429_is_still_ai_unavailable_not_billing_exhausted():
-  """Un simple rate-limit (429) reste transitoire — ne doit jamais
-  déclencher le disjoncteur de facturation, réservé au solde épuisé (402)."""
   err = map_ai_error("Error 429: rate limit exceeded", "Gemini")
   assert err.code == "AI_UNAVAILABLE"
   assert err.is_payment_exhausted is False

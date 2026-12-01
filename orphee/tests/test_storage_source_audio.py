@@ -3,6 +3,7 @@ import pytest
 from app import task_queue
 from app.services import ffmpeg, source_audio, yt_dlp
 from app.services.clipper_errors import ClipperError
+from patching import patch_package
 
 pytestmark = pytest.mark.asyncio
 
@@ -26,13 +27,13 @@ async def test_only_the_needed_audio_range_is_downloaded(monkeypatch, tmp_path):
   path = await source_audio.download_audio_segment("m1", "https://x", "twitch", 120.0, 135.0, str(tmp_path), "fr")
 
   assert path.endswith("seg.mp3") and seen["audio_only"] is True
-  assert (seen["start_time"], seen["duration"]) == ("120.000", 16)      # 15 s + 1 s de marge
-  assert seen["allow_full_fallback"] is False                           # jamais la vidéo entière en silence
+  assert (seen["start_time"], seen["duration"]) == ("120.000", 16)      # 15 s + 1 s of margin
+  assert seen["allow_full_fallback"] is False
 
 
 async def test_open_pi_circuit_requeues_without_consuming_an_attempt(monkeypatch, tmp_path):
   monkeypatch.setattr(source_audio, "YTDLP_PROXY_PLATFORMS", {"youtube"})
-  monkeypatch.setattr(task_queue, "circuit_breaker_may_proceed", _async(False))
+  patch_package(monkeypatch, task_queue, "circuit_breaker_may_proceed", _async(False))
   with pytest.raises(task_queue.TaskRequeueWithoutAttempt):
     await source_audio.download_audio_segment("m1", "https://x", "youtube", 0, 5, str(tmp_path), lease=task_queue.TaskLease("t", "w", 1))
 

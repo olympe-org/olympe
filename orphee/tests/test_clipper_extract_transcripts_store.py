@@ -1,5 +1,3 @@
-"""Tests d'intégration PostgreSQL RÉELLE pour les fonctions clipper_store.py
-du cache de transcription par extrait (brief phase C, tâche 5, 2026-11-18)."""
 import uuid
 
 import psycopg
@@ -29,8 +27,6 @@ async def real_db():
 
 @pytest.fixture
 async def moment(real_db):
-  """Un utilisateur + une source (avec fichiers locaux factices) + un moment
-  — nettoyés en cascade (ON DELETE CASCADE depuis orphee_users)."""
   user_id = str(uuid.uuid4())
   username = f"extract-transcript-test-{uuid.uuid4().hex[:10]}"
   source_id = str(uuid.uuid4())
@@ -81,8 +77,6 @@ async def test_get_moment_for_transcription_returns_none_when_absent():
   assert await clipper_store.db_get_moment_for_transcription(str(uuid.uuid4())) is None
 
 
-# ── Cache exact (moment, plage, langue, modèle) ─────────────────────────────
-
 async def test_get_extract_transcript_returns_none_before_any_write(moment):
   row = await clipper_store.db_get_extract_transcript(moment["moment_id"], 120.0, 135.0, None, "whisper-1")
   assert row is None
@@ -107,9 +101,6 @@ async def test_create_pending_then_finish_round_trip(moment):
 
 
 async def test_create_pending_is_idempotent_on_the_same_cache_key(moment):
-  """Une reprise (échec transitoire relancé) qui retombe sur EXACTEMENT la
-  même config (moment, plage, langue, modèle) doit réutiliser la MÊME
-  ligne — jamais en créer une deuxième (brief phase C, tâche 5)."""
   id1 = await clipper_store.db_create_extract_transcript_pending(moment["moment_id"], 120.0, 135.0, None, "whisper-1")
   id2 = await clipper_store.db_create_extract_transcript_pending(moment["moment_id"], 120.0, 135.0, None, "whisper-1")
 
@@ -119,10 +110,6 @@ async def test_create_pending_is_idempotent_on_the_same_cache_key(moment):
 
 
 async def test_null_subtitle_language_is_treated_as_a_single_cache_value(moment):
-  """Bug potentiel corrigé par la migration (COALESCE) : deux lignes
-  subtitle_language=NULL pour la même (moment, plage, modèle) NE DOIVENT
-  PAS pouvoir coexister — PostgreSQL traiterait sinon deux NULL comme
-  jamais en conflit sur un index unique classique."""
   await clipper_store.db_create_extract_transcript_pending(moment["moment_id"], 120.0, 135.0, None, "whisper-1")
   await clipper_store.db_create_extract_transcript_pending(moment["moment_id"], 120.0, 135.0, None, "whisper-1")
 
@@ -146,8 +133,6 @@ async def test_different_range_on_the_same_moment_is_a_different_cache_entry(mom
   assert len(rows) == 2
 
 
-# ── Échec ────────────────────────────────────────────────────────────────────
-
 async def test_fail_extract_transcript_persists_error_and_code(moment):
   record_id = await clipper_store.db_create_extract_transcript_pending(
     moment["moment_id"], 120.0, 135.0, None, "whisper-1",
@@ -160,8 +145,6 @@ async def test_fail_extract_transcript_persists_error_and_code(moment):
   assert row["error"] == "Erreur IA."
   assert row["error_code"] == "AI_UNAVAILABLE"
 
-
-# ── Vue admin (coûts inclus) ─────────────────────────────────────────────────
 
 async def test_list_extract_transcripts_for_source_includes_cost(moment):
   record_id = await clipper_store.db_create_extract_transcript_pending(

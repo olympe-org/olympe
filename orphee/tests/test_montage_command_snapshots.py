@@ -1,8 +1,4 @@
-"""Snapshots des commandes ffmpeg générées (montage/filtergraph.py) — une
-par fonctionnalité. La génération est pure : même scène = même commande.
-
-Régénérer après un changement VOULU du moteur :
-  UPDATE_SNAPSHOTS=1 python -m pytest tests/test_montage_command_snapshots.py"""
+"""Snapshots of the generated ffmpeg commands, one per feature."""
 import os
 
 import pytest

@@ -1,15 +1,3 @@
-"""Résistance des fichiers vidéo/audio produits par le pipeline clipper
-(brief phase A, incident réel 2026-11-18 puis suite) : un worker tué en
-plein téléchargement/encodage peut laisser un fichier au nom de sortie
-final mais tronqué (pas de moov atom). Rien en amont ne vérifiait son
-intégrité, seulement sa présence — la corruption se propageait en silence
-jusqu'à un échec confus, bien plus tard dans le pipeline.
-
-Invariant visé : CHAQUE fonction qui produit un fichier vidéo/audio
-(yt_dlp.download, ffmpeg.cut_copy/make_proxy_720p/make_lowres_360p/
-extract_chunk/extract_audio_mono/extract_verify_clip) le valide elle-même
-via ffmpeg.ensure_valid_media avant de le retourner, avec un code dédié
-(SOURCE_FILE_CORRUPT, jamais INTERNAL)."""
 import asyncio
 import os
 
@@ -31,8 +19,6 @@ async def _make_real_video(path: str, duration: int = 1) -> None:
   assert proc.returncode == 0, "génération de la vidéo de test (ffmpeg) a échoué"
 
 
-# ── ffmpeg.ensure_valid_media (réel, ffprobe) ───────────────────────────────
-
 async def test_ensure_valid_media_rejects_truncated_file(tmp_path):
   path = str(tmp_path / "truncated.mp4")
   with open(path, "wb") as f:
@@ -53,16 +39,11 @@ async def test_ensure_valid_media_accepts_a_real_video(tmp_path):
   path = str(tmp_path / "real.mp4")
   await _make_real_video(path)
 
-  await ffmpeg.ensure_valid_media(path)  # ne doit pas lever
+  await ffmpeg.ensure_valid_media(path)
 
-
-# ── Chaque producteur appelle bien la validation (mocké, logique de câblage) ─
 
 @pytest.fixture
 def fake_run(monkeypatch):
-  """Remplace le vrai sous-process ffmpeg par un simple `touch` du fichier de
-  sortie — isole le câblage (appelle-t-on ensure_valid_media ?) de ffmpeg
-  lui-même, déjà couvert par les tests ci-dessus."""
   async def fake(job_id, *args, label="ffmpeg"):
     output_path = args[-1]
     with open(output_path, "wb") as f:
@@ -130,8 +111,6 @@ def _value(v):
   return f()
 
 
-# ── yt_dlp.download valide aussi son fichier de sortie ──────────────────────
-
 async def test_yt_dlp_download_validates_its_output(tmp_path, monkeypatch):
   async def fake_run_ytdlp(cmd, job_id, label=None):
     output_path = os.path.join(str(tmp_path), "video.mp4")
@@ -141,11 +120,9 @@ async def test_yt_dlp_download_validates_its_output(tmp_path, monkeypatch):
   monkeypatch.setattr(yt_dlp, "_run_ytdlp", fake_run_ytdlp)
 
   with pytest.raises(ClipperError) as exc_info:
-    await yt_dlp.download("s1", "https://x", str(tmp_path))
+    await yt_dlp.download("s1", "https://youtu.be/abcdefghijk", str(tmp_path))
   assert exc_info.value.code == "SOURCE_FILE_CORRUPT"
 
-
-# ── _download_one_variant : dossier de travail vidé avant chaque tentative ──
 
 async def test_download_one_variant_clears_stale_files_before_downloading(tmp_path, monkeypatch):
   work_dir = str(tmp_path / "_dl_low")
@@ -166,7 +143,7 @@ async def test_download_one_variant_clears_stale_files_before_downloading(tmp_pa
   monkeypatch.setattr(yt_dlp, "download", fake_download)
 
   result = await clipper_pipeline._download_one_variant(
-    "s1", "https://x", work_dir, requested_start=0.0, requested_end=5.0, audio_language=None,
+    "s1", "https://youtu.be/abcdefghijk", work_dir, requested_start=0.0, requested_end=5.0, audio_language=None,
     apply_proxy=False, use_whole=False, source_duration=None, max_height=360,
   )
 
@@ -185,6 +162,6 @@ async def test_download_one_variant_propagates_corruption_from_yt_dlp(tmp_path, 
 
   with pytest.raises(ClipperError, match="invalide ou incomplet"):
     await clipper_pipeline._download_one_variant(
-      "s1", "https://x", work_dir, requested_start=0.0, requested_end=5.0, audio_language=None,
+      "s1", "https://youtu.be/abcdefghijk", work_dir, requested_start=0.0, requested_end=5.0, audio_language=None,
       apply_proxy=False, use_whole=False, source_duration=None, max_height=360,
     )

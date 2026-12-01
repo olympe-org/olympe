@@ -11,6 +11,7 @@ from app.auth import require_auth
 from app.routers import admin_storage
 from app.storage import fsops, paths, quota, reservations, retention, stats
 from app.storage.settings import GB
+from patching import patch_package
 
 ADMIN = {"id": "a1", "is_admin": True, "username": "admin"}
 USER = {"id": "u1", "is_admin": False, "username": "user"}
@@ -35,8 +36,8 @@ def api(monkeypatch):
   app.dependency_overrides[require_auth] = lambda: state["user"]
   monkeypatch.setattr(admin_settings, "get_effective", lambda key, fallback, as_of=None: _async(fallback)())
   monkeypatch.setattr(admin_settings, "write_audit", lambda key, value, admin_id: state["audit"].append((key, value, admin_id)) or _async(None)())
-  monkeypatch.setattr(retention, "mark_source_files_deleted", lambda sid, reason: state["marked"].append(("source", sid, reason)) or _async(None)())
-  monkeypatch.setattr(retention, "mark_render_file_deleted", lambda rid, st, reason: state["marked"].append(("render", rid, st, reason)) or _async(None)())
+  patch_package(monkeypatch, retention, "mark_source_files_deleted", lambda sid, reason: state["marked"].append(("source", sid, reason)) or _async(None)())
+  patch_package(monkeypatch, retention, "mark_render_file_deleted", lambda rid, st, reason: state["marked"].append(("render", rid, st, reason)) or _async(None)())
   monkeypatch.setattr(fsops, "_log", lambda m: None)
   return state, TestClient(app)
 
@@ -67,7 +68,7 @@ def sources(api, monkeypatch):
   async def find(ttl, source_id=None, limit=None):
     assert ttl == 0                                          # no age condition
     return [{"id": s} for s in ("s1", "s2") if source_id in (None, s)]
-  monkeypatch.setattr(retention, "find_expirable_sources", find)
+  patch_package(monkeypatch, retention, "find_expirable_sources", find)
 
 
 def test_purge_defaults_to_a_simulation_that_deletes_and_logs_nothing(api, sources):
@@ -95,7 +96,7 @@ def test_purge_one_source_only(api, sources):
 
 def test_purging_a_source_in_use_is_reported_not_done(api, monkeypatch):
   state, client = api
-  monkeypatch.setattr(retention, "find_expirable_sources", lambda ttl, source_id=None, limit=None: _async([])())
+  patch_package(monkeypatch, retention, "find_expirable_sources", lambda ttl, source_id=None, limit=None: _async([])())
   body = client.post("/admin/storage/purge/proxies", json={"source_id": "busy", "dry_run": False}).json()
   assert body["count"] == 0 and "tâche en cours" in body["note"]
 
@@ -106,7 +107,7 @@ def test_purge_intermediates_never_touches_running_tasks(api, monkeypatch):
   _write(os.path.join(paths.tmp_dir("running-task"), "clips", "c.mp4"), 300)
   async def fetch_all(query, params=()):
     return [{"id": "running-task", "status": "running", "ended": None}]
-  monkeypatch.setattr(retention, "fetch_all", fetch_all)
+  patch_package(monkeypatch, retention, "fetch_all", fetch_all)
   body = client.post("/admin/storage/purge/intermediates", json={"dry_run": False}).json()
   assert os.path.exists(paths.tmp_dir("running-task")) and not os.path.exists(paths.tmp_dir("done-task"))
   assert body["freed_bytes"] == 300 and state["audit"][0][0] == "storage_purge:intermediates"
@@ -120,8 +121,8 @@ def test_purge_expired_renders_uses_the_retention_ttl(api, monkeypatch):
   async def find(ttl_days, **kw):
     seen["ttl"] = ttl_days
     return [{"id": "r1"}]
-  monkeypatch.setattr(retention, "find_expired_renders", find)
-  monkeypatch.setattr(retention, "find_expired_jobs", _async([]))
+  patch_package(monkeypatch, retention, "find_expired_renders", find)
+  patch_package(monkeypatch, retention, "find_expired_jobs", _async([]))
   body = client.post("/admin/storage/purge/expired-renders", json={"dry_run": False}).json()
   assert seen["ttl"] == 30 and body["freed_bytes"] == 700 and os.path.isfile(paths.render_thumbnail_path("r1"))
   assert state["marked"] == [("render", "r1", "expired", "admin_purge")]
@@ -135,8 +136,8 @@ def test_purge_user_renders_targets_one_user_and_rejects_unknown_ones(api, monke
   async def find(ttl_days, user_id=None, include_pinned=False, **kw):
     seen.update(ttl=ttl_days, user=user_id, include_pinned=include_pinned)
     return [{"id": "r9"}]
-  monkeypatch.setattr(retention, "find_expired_renders", find)
-  monkeypatch.setattr(retention, "find_expired_jobs", _async([]))
+  patch_package(monkeypatch, retention, "find_expired_renders", find)
+  patch_package(monkeypatch, retention, "find_expired_jobs", _async([]))
   assert client.post("/admin/storage/purge/user-renders", json={"user_id": "ghost"}).status_code == 404
   body = client.post("/admin/storage/purge/user-renders", json={"user_id": "u1", "dry_run": False}).json()
   assert seen == {"ttl": 0, "user": "u1", "include_pinned": False} and body["freed_bytes"] == 400
@@ -151,7 +152,7 @@ def test_purge_orphans_ignores_the_grace_period(api, monkeypatch):
   _write(paths.proxy_path("ghost"), 250)
   async def fetch_all(query, params=()):
     return []
-  monkeypatch.setattr(retention, "fetch_all", fetch_all)
+  patch_package(monkeypatch, retention, "fetch_all", fetch_all)
   assert client.post("/admin/storage/purge/orphans", json={}).json()["freed_bytes"] == 250     # simulation: a brand-new ghost included
   assert os.path.exists(paths.proxy_path("ghost"))
   client.post("/admin/storage/purge/orphans", json={"dry_run": False})
@@ -235,10 +236,12 @@ def test_set_user_limits_is_audited(api, monkeypatch):
     seen.update(user=user_id, quota=quota_gb, daily=daily, reset_quota=reset_quota, reset_daily=reset_daily)
     return {"id": user_id, "username": "bob", "storage_quota_bytes": 5 * GB, "render_daily_limit": 7}
   monkeypatch.setattr(quota, "set_user_limits", set_limits)
-  body = client.put("/admin/storage/users/u9/limits", json={"storage_quota_gb": 5, "render_daily_limit": 7}).json()
-  assert seen == {"user": "u9", "quota": 5, "daily": 7, "reset_quota": False, "reset_daily": False}
+  account = "00000000-0000-4000-8000-000000000009"
+  monkeypatch.setattr(quota, "get_user", _async({"id": account}))
+  body = client.put(f"/admin/storage/users/{account}/limits", json={"storage_quota_gb": 5, "render_daily_limit": 7}).json()
+  assert seen == {"user": account, "quota": 5, "daily": 7, "reset_quota": False, "reset_daily": False}
   assert body["storage_quota_gb"] == 5 and body["render_daily_limit"] == 7
-  assert state["audit"][0][0] == "storage_user_limits:u9"
+  assert state["audit"][0][0] == f"storage_user_limits:{account}"
 
 
 def test_set_user_limits_unknown_user_and_invalid_values(api, monkeypatch):
@@ -247,17 +250,3 @@ def test_set_user_limits_unknown_user_and_invalid_values(api, monkeypatch):
   assert client.put("/admin/storage/users/ghost/limits", json={"storage_quota_gb": 1}).status_code == 404
   assert client.put("/admin/storage/users/u9/limits", json={"storage_quota_gb": -1}).status_code == 422
   assert client.put("/admin/storage/users/u9/limits", json={"render_daily_limit": -3}).status_code == 422
-
-
-@pytest.mark.asyncio
-async def test_deleting_a_user_deletes_their_files_first(monkeypatch):
-  _write(paths.proxy_path("s1"), 100)
-  _write(paths.render_final_path("r1"), 200)
-  _write(paths.proxy_path("other"), 50)
-  async def fetch_all(query, params=()):
-    return [{"id": "s1"}] if "clipper_sources" in query else [{"id": "r1"}]
-  monkeypatch.setattr(stats, "fetch_all", fetch_all)
-  monkeypatch.setattr(fsops, "_log", lambda m: None)
-  assert await stats.delete_user_files("u1") == 300
-  assert not os.path.exists(paths.source_dir("s1")) and not os.path.exists(paths.render_dir("r1"))
-  assert os.path.exists(paths.proxy_path("other"))                  # never another user's files

@@ -7,7 +7,7 @@ from jose import jwt
 
 from app import media_tokens
 from app.config import JWT_SECRET
-from app.routers import clipper as clipper_router
+from app import clipper_views
 from app.montage.views import render_view, video_view
 
 USER = {"id": "u1", "token_version": 3, "is_admin": False}
@@ -32,8 +32,8 @@ def test_a_thumbnail_token_is_bound_to_its_user_and_resource_and_only_reads():
   signer = media_tokens.MediaSigner.create(USER, 1)
   token = signer.moment_thumbnail("m1").split("token=")[1]
   assert media_tokens.verify_media_token(token, media_tokens.KIND_MOMENT_THUMBNAIL, "m1") is not None
-  assert media_tokens.verify_media_token(token, media_tokens.KIND_MOMENT_THUMBNAIL, "m2") is None          # autre moment
-  assert media_tokens.verify_media_token(token, media_tokens.KIND_RENDER_THUMBNAIL, "m1") is None          # autre usage
+  assert media_tokens.verify_media_token(token, media_tokens.KIND_MOMENT_THUMBNAIL, "m2") is None          # another moment
+  assert media_tokens.verify_media_token(token, media_tokens.KIND_RENDER_THUMBNAIL, "m1") is None          # another use
   assert media_tokens.verify_media_token(token, media_tokens.KIND_RENDER_FILE, "m1") is None               # does not read a video
   with pytest.raises(Exception):
     media_tokens.authorize_media_token(token, media_tokens.KIND_MOMENT_THUMBNAIL, "m1", "someone-else", USER)   # another owner
@@ -43,12 +43,12 @@ def test_moments_and_history_carry_signed_thumbnails_and_the_bare_path_without_a
   signer = media_tokens.MediaSigner.create(USER, 1)
   moment = {"id": "m1", "format": "short", "category": "funny", "display_title": "T", "publish_title": "T", "thumbnail_path": "/x.jpg",
             "segments": [{"start": 1, "end": 2}], "verify_status": "unverified", "publish_hashtags": []}
-  assert clipper_router._moment_view(moment, False, signer)["thumbnail_url"].startswith("/clipper/moments/m1/thumbnail?token=")
-  assert clipper_router._moment_view(moment, False)["thumbnail_url"] == "/clipper/moments/m1/thumbnail"
-  assert clipper_router._moment_view({**moment, "thumbnail_path": None}, False, signer)["thumbnail_url"] is None
+  assert clipper_views.moment_view(moment, False, signer)["thumbnail_url"].startswith("/clipper/moments/m1/thumbnail?token=")
+  assert clipper_views.moment_view(moment, False)["thumbnail_url"] == "/clipper/moments/m1/thumbnail"
+  assert clipper_views.moment_view({**moment, "thumbnail_path": None}, False, signer)["thumbnail_url"] is None
   row = {"id": "s1", "top_moment_id": "m9", "top_thumbnail_path": "/y.jpg", "status": "analyzed"}
-  assert clipper_router._history_list_item_view(row, False, signer)["thumbnail_url"].startswith("/clipper/moments/m9/thumbnail?token=")
-  assert clipper_router._history_list_item_view({**row, "top_thumbnail_path": None}, False, signer)["thumbnail_url"] is None
+  assert clipper_views.history_list_item_view(row, False, signer)["thumbnail_url"].startswith("/clipper/moments/m9/thumbnail?token=")
+  assert clipper_views.history_list_item_view({**row, "top_thumbnail_path": None}, False, signer)["thumbnail_url"] is None
 
 
 def test_the_video_of_a_render_view_has_a_signed_thumbnail_when_a_signer_is_given():

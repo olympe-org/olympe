@@ -1,12 +1,7 @@
-"""Rétention — sémantique SQL RÉELLE (PostgreSQL du conteneur, comme
-test_task_queue.py ; `skip` proprement si indisponible).
-
-Chaque test crée SES propres lignes (utilisateur supprimé en fin de test, les
-suppressions cascadent) et ne regarde/ne purge JAMAIS que ses identifiants :
-la base de dev contient de vraies analyses que ces tests ne doivent pas
-toucher."""
+"""Retention queries on a real PostgreSQL database; skipped if unavailable."""
 import os
 import uuid
+from datetime import datetime, timezone
 
 import psycopg
 import pytest
@@ -16,8 +11,9 @@ from psycopg.types.json import Jsonb
 from app import montage_store
 from app.config import DATABASE_URL
 from app.storage import paths, retention
+from app.storage.settings import DownloadRetention
 
-_real_touch_source = retention.touch_source  # l'autouse `touched` (conftest) remplace l'attribut du module
+_real_touch_source = retention.touch_source  # the autouse `touched` fixture (conftest) replaces the module attribute
 
 pytestmark = pytest.mark.asyncio
 
@@ -43,7 +39,7 @@ async def user():
     (user_id, f"retention-test-{uuid.uuid4().hex[:10]}", "retention-test@example.invalid"),
   )
   yield user_id
-  await _execute("DELETE FROM orphee_users WHERE id = %s", (user_id,))  # cascade : sources, rendus, tâches
+  await _execute("DELETE FROM orphee_users WHERE id = %s", (user_id,))
 
 
 async def _source(user_id, status="analyzed", accessed_hours_ago=100, purged=False):
@@ -161,7 +157,7 @@ async def test_marking_deleted_then_restored(user):
 async def test_only_one_request_wins_the_restore(user):
   source = await _source(user, accessed_hours_ago=1, purged=True)
   assert await retention.request_restore(source) is True
-  assert await retention.request_restore(source) is False        # déjà demandée : pas de seconde tâche
+  assert await retention.request_restore(source) is False
   await retention.clear_restore_request(source)
   assert await retention.request_restore(source) is True
 
@@ -200,7 +196,7 @@ async def test_expiry_notice_three_days_before_and_only_once(user):
   rows = await retention.find_renders_to_notify(30, 3)
   assert _mine(rows, soon, later, expired_notice) == {soon, expired_notice}
   assert await retention.claim_expiry_notice(expired_notice) is True
-  assert await retention.claim_expiry_notice(expired_notice) is False       # un seul mail par vidéo
+  assert await retention.claim_expiry_notice(expired_notice) is False
   assert _mine(await retention.find_renders_to_notify(30, 3), soon, expired_notice) == {soon}
 
 
@@ -216,10 +212,8 @@ async def test_marking_a_render_deleted_keeps_the_row_and_the_thumbnail(user):
   await retention.mark_render_file_deleted(render, "expired", "expired")
   row = (await _execute("SELECT * FROM orphee_montage_renders WHERE id = %s", (render,)))[0]
   assert (row["file_state"], row["file_deleted_reason"], row["output_path"], row["thumbnail_path"]) == ("expired", "expired", None, "/t.jpg")
-  assert row["file_deleted_at"] is not None and row["status"] == "done"      # l'historique est intact
+  assert row["file_deleted_at"] is not None and row["status"] == "done"
 
-
-# ── Téléchargements simples (orphee_jobs) : mêmes règles que les rendus ──────
 
 async def _job(user_id, age_days, **cols):
   job_id = str(uuid.uuid4())
@@ -233,9 +227,14 @@ async def _job(user_id, age_days, **cols):
   return job_id
 
 
-async def test_download_expires_after_30_days_like_a_render(user):
-  fresh, old = await _job(user, 29), await _job(user, 31)
-  ids = {str(r["id"]) for r in await retention.find_expired_jobs(30, user_id=user)}
+def _rule(days):
+  """A download retention long in place (no transition: see test_download_ttl.py)."""
+  return DownloadRetention(days, datetime(2000, 1, 1, tzinfo=timezone.utc), 30)
+
+
+async def test_download_expires_after_its_duration(user):
+  fresh, old = await _job(user, 1), await _job(user, 3)
+  ids = {str(r["id"]) for r in await retention.find_expired_jobs(_rule(2), user_id=user)}
   assert ids == {old} and fresh not in ids
 
 
@@ -243,17 +242,8 @@ async def test_a_download_being_read_is_protected_and_an_expired_one_is_not_list
   reading = await _job(user, 40)
   await retention.touch_job_download(reading)
   gone = await _job(user, 40, file_state="expired")
-  assert await retention.find_expired_jobs(30, user_id=user) == []
-  assert gone not in {str(r["id"]) for r in await retention.find_expired_jobs(0, user_id=user)}
-
-
-async def test_download_notice_three_days_before_and_only_once(user):
-  soon, later = await _job(user, 28), await _job(user, 10)
-  rows = [r for r in await retention.find_jobs_to_notify(30, 3) if str(r["user_id"]) == user]
-  assert [str(r["id"]) for r in rows] == [soon] and later not in {str(r["id"]) for r in rows}
-  assert await retention.claim_job_expiry_notice(soon) is True
-  assert await retention.claim_job_expiry_notice(soon) is False
-  assert [r for r in await retention.find_jobs_to_notify(30, 3) if str(r["user_id"]) == user] == []
+  assert await retention.find_expired_jobs(_rule(30), user_id=user) == []
+  assert gone not in {str(r["id"]) for r in await retention.find_expired_jobs(None, user_id=user)}
 
 
 async def test_purging_a_download_keeps_the_row_and_what_is_needed_to_regenerate_it(user, storage_base):
@@ -261,20 +251,17 @@ async def test_purging_a_download_keeps_the_row_and_what_is_needed_to_regenerate
   final = paths.job_final_path(user, job_id)
   os.makedirs(os.path.dirname(final))
   open(final, "wb").write(b"x" * 1000)
-  result = await retention.purge_job_files(await retention.find_expired_jobs(30, user_id=user), "expired", "expired")
+  result = await retention.purge_job_files(await retention.find_expired_jobs(_rule(30), user_id=user), "expired", "expired")
   assert result.freed_bytes == 1000 and not os.path.exists(final)
   row = (await _execute("SELECT * FROM orphee_jobs WHERE id = %s", (job_id,)))[0]
   assert row["file_state"] == "expired" and row["file_deleted_at"] and row["status"] == "done"
   assert (row["source_url"], row["dl_start_time"], row["dl_duration"]) == ("https://youtu.be/x", "00:01:00", 60)
 
 
-async def test_the_jobs_limit_retires_the_oldest_files_but_never_deletes_a_row(user, storage_base):
-  from app import job_store
-  oldest, middle, newest = [await _job(user, age) for age in (30, 20, 10)]
-  for job_id in (oldest, middle, newest):
+async def test_old_downloads_keep_their_file_until_the_retention_duration(user, storage_base):
+  ids = [await _job(user, age) for age in (29, 20, 10)]
+  for job_id in ids:
     os.makedirs(os.path.dirname(paths.job_final_path(user, job_id)))
     open(paths.job_final_path(user, job_id), "wb").write(b"x")
-  await job_store.db_cleanup_max_jobs(user, 2)
-  rows = {str(r["id"]): r for r in await _execute("SELECT id, file_state FROM orphee_jobs WHERE user_id = %s", (user,))}
-  assert len(rows) == 3 and rows[oldest]["file_state"] == "evicted" and rows[newest]["file_state"] == "available"
-  assert not os.path.exists(paths.job_final_path(user, oldest)) and os.path.exists(paths.job_final_path(user, newest))
+  assert not await retention.find_expired_jobs(_rule(30), user_id=user)
+  assert all(os.path.exists(paths.job_final_path(user, j)) for j in ids)

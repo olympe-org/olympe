@@ -1,18 +1,9 @@
-"""Pont entre la file générique (task_queue.py) et le pipeline clipper
-existant (services/clipper_pipeline.py) — brief phase A.
+"""Bridge between the generic queue and the clipper pipeline. No business logic: it unpacks the
+payload, reads the CURRENT state of the source (never a snapshot taken at enqueue time, so a resume
+starts from what the database really holds) and calls run_analysis.
 
-Ne contient aucune logique métier : déballe le payload, relit l'état
-CORRECT de la source en direct (jamais le cliché figé au moment de
-l'enqueue — une reprise de cette tâche après mort du worker doit repartir de
-ce qui est réellement en base maintenant, brief phase A, points 2 et 8), et
-appelle run_analysis tel qu'il existe déjà.
-
-run_analysis absorbe elle-même ses échecs (status=failed posé sur la
-source, email envoyé) et ne lève jamais pour un échec métier normal — donc
-APRÈS l'appel, on relit l'état réel de la source : un échec métier doit
-remonter comme un échec de TÂCHE aussi (brief phase A, résistance,
-2026-11-18 — "sinon la supervision ment"), jamais comme un 'done' masquant
-un FAILED en dessous."""
+run_analysis handles its own failures and does not raise on a business failure, so the source is
+read back afterwards: a failed analysis must also show as a failed task."""
 from . import clipper_store, task_queue
 from .config import RESOURCE_CONTENTION_RETRY_SECONDS
 from .services.clipper_errors import ClipperError, error_kind_for_code
@@ -25,16 +16,12 @@ from .storage.settings import load_policy
 QUEUE_NAME = "clipper"
 TASK_TYPE = "clipper_analysis"
 
-# Brief phase C, tâche 5, 2026-11-18 : transcription Whisper d'UN extrait
-# sélectionné — même file que l'analyse principale (pas de nouvelle
-# configuration WORKER_QUEUES nécessaire), mais sa propre borne de
-# concurrence globale (task_queue.RESOURCE_TRANSCRIPTION, brief phase B,
-# tâche 2) pour ne jamais saturer l'API Whisper avec les deux usages combinés.
+# Transcription of ONE selected extract: same queue as the analysis, with its own server-wide limit
+# (RESOURCE_TRANSCRIPTION) so that the transcription API is not saturated.
 EXTRACT_TRANSCRIBE_TASK_TYPE = "clipper_transcribe_extract"
 
-# Fichiers d'une source expirés (rétention 48 h) : retéléchargés quand
-# l'utilisateur revient — jamais de nouvel appel payant (voir
-# services/source_restore.py).
+# A source whose files expired is downloaded again when the user comes back, without any paid call
+# (services/source_restore.py).
 RESTORE_TASK_TYPE = "clipper_source_restore"
 RESTORE_ENTITY_TYPE = "clipper_source_restore"
 
@@ -67,14 +54,13 @@ async def handle_clipper_restore(task: dict, lease: task_queue.TaskLease) -> Non
     code = e.code if isinstance(e, ClipperError) else "INTERNAL"
     kind = error_kind_for_code(code)
     if kind == task_queue.PERMANENT or task["attempt"] >= task["max_attempts"]:
-      await retention.clear_restore_request(source_id)  # la préparation n'est plus « en cours » : on peut la redemander
+      await retention.clear_restore_request(source_id)  # the preparation is over, so it can be asked again
     raise task_queue.TaskBusinessFailure(f"{code}: {e}", error_kind=kind)
 
 
 async def handle_clipper_analysis(task: dict, lease: task_queue.TaskLease) -> None:
   payload = task["payload"]
-  # Espace disque d'abord : une analyse qui risquerait de remplir le disque
-  # attend (remise en file sans tentative consommée) au lieu de démarrer.
+  # Disk space first: an analysis that could fill the disk waits, without consuming an attempt.
   minutes = (float(payload["requested_end"]) - float(payload["requested_start"])) / 60
   needed = reservations.estimate_analysis(await load_policy(), minutes, payload["platform"] == "youtube")
   async with reservations.reservation(lease, reservations.KIND_ANALYSIS, needed):
@@ -85,11 +71,8 @@ async def _run_clipper_analysis(task: dict, lease: task_queue.TaskLease) -> None
   payload = task["payload"]
   source_id = payload["source_id"]
 
-  # Limite GLOBALE de concurrence sur les analyses (brief, suite tâche 2,
-  # 2026-11-18) — un créneau tenu pour TOUTE la durée de cette tâche, tous
-  # workers confondus. Aucun créneau libre -> remise en file SANS consommer
-  # de tentative (pas un échec : cette tâche n'a même pas commencé à
-  # travailler, bloquée par de la contention, brief phase B, tâche 2).
+  # Server-wide limit on analyses: one slot held for the whole task. Without one the task is requeued
+  # without consuming an attempt, since it never started working.
   if not await task_queue.acquire_resource_slot(task_queue.RESOURCE_ANALYSIS, lease):
     raise task_queue.TaskRequeueWithoutAttempt(
       "Aucun créneau d'analyse libre pour le moment.", retry_delay_seconds=RESOURCE_CONTENTION_RETRY_SECONDS,
@@ -97,13 +80,14 @@ async def _run_clipper_analysis(task: dict, lease: task_queue.TaskLease) -> None
 
   try:
     only_steps = set(payload["only_steps"]) if payload.get("only_steps") else None
-    # Une étape déjà forcée par une PRÉCÉDENTE tentative de cette même tâche
-    # ne doit plus l'être (brief phase A, point 2) — son résultat frais est
-    # déjà persisté, la reprise ci-dessous le verra via `resume` comme
-    # n'importe quelle étape normalement faite.
+    # A step forced by an earlier attempt of this task is not forced again: its fresh result is saved
+    # and `resume` below treats it as done.
     forced_already = set(task.get("forced_steps_done") or [])
     effective_only_steps = (only_steps - forced_already) if only_steps else None
 
+    # What this worker remembers from an earlier attempt may be older than the database (a retry
+    # asked through the API changes it): read it again.
+    clipper_store.drop_source_memory(source_id)
     resume = await clipper_store.ensure_source_in_memory(source_id)
 
     await run_analysis(
@@ -122,20 +106,22 @@ async def _run_clipper_analysis(task: dict, lease: task_queue.TaskLease) -> None
         error_kind=error_kind_for_code(source.get("error_code") or "INTERNAL"),
       )
   finally:
-    # Toujours relâché, succès ou échec (brief tâche 2, même esprit que le
-    # bail lui-même) — jamais laissé tenu par une tâche terminée.
+    # always released, whatever the outcome
     await task_queue.release_resource_slot(task_queue.RESOURCE_ANALYSIS, lease)
 
 
 async def handle_clipper_analysis_cancelled(task: dict) -> None:
-  """Appelé par worker.py APRÈS avoir tué les sous-processus (brief, suite
-  tâche 6, 2026-11-18) — JAMAIS de nettoyage de fichiers ici (contrairement
-  au téléchargement simple) : une analyse annulée garde tout ce qui a déjà
-  été produit (raw/lowres/audio, tranches Gemini déjà persistées) pour
-  qu'un futur /retry reprenne exactement où elle s'est arrêtée, même
-  principe qu'un échec transitoire. Aucun crédit n'est consommé : ce point
-  n'est jamais atteint (db_record_success n'a jamais été appelé)."""
+  """Called by worker.py after the subprocesses are killed. No file is removed, unlike for a download:
+  a cancelled analysis keeps what it produced so that a retry resumes where it stopped.
+
+  If the analysis is already done (debited or `analyzed`) the cancellation came too late: it stays
+  analysed with its moments. Otherwise no credit was consumed."""
   source_id = task["payload"]["source_id"]
+  source = await clipper_store.db_get_source(source_id)
+  if source and (source.get("credit_consumed_at") is not None or source.get("status") == clipper_store.ANALYZED):
+    if source.get("status") != clipper_store.ANALYZED:
+      await clipper_store.update_source(source_id, status=clipper_store.ANALYZED, message="Moments prêts.")
+    return
   await clipper_store.update_source(source_id, status=clipper_store.CANCELLED, message="Analyse annulée.")
 
 

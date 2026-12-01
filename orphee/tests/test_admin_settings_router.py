@@ -1,11 +1,3 @@
-"""routers/admin_settings.py — câblage "active" (brief, suite tâche 4,
-2026-11-18) : un réglage non câblé dans le pipeline (prompt, kill switches
-téléchargement/rendu) ne doit jamais pouvoir être modifié tant qu'il n'a
-aucun effet — refus explicite du PUT/rollback, et `active: false` visible
-dans les listes. Appelle les fonctions de route directement (comme le
-reste du projet ne teste pas les routeurs via TestClient) — `Depends(...)`
-n'est qu'une valeur par défaut, jamais exécutée quand l'argument est
-fourni explicitement."""
 import pytest
 from fastapi import HTTPException
 
@@ -63,7 +55,7 @@ async def test_kill_switch_renders_is_wired_by_the_montage_engine():
 
 async def test_montage_limits_are_adjustable_settings():
   row = await router_mod.get_setting("montage_max_clips", ADMIN)
-  assert row["active"] is True and row["env_fallback"] == 20
+  assert row["active"] is True and row["env_fallback"] == 10
 
 
 async def test_put_on_an_inactive_key_is_refused_with_a_clear_message():
@@ -113,8 +105,6 @@ async def test_rollback_on_an_active_key_still_works():
 
 
 async def test_put_on_a_price_key_validates_and_works():
-  """Les prix sont désormais câblés (suite tâche 4) — un PUT dessus doit
-  réussir comme n'importe quel autre réglage actif."""
   body = router_mod.SetValueRequest(value=2.5)
 
   result = await router_mod.set_setting("gemini_input_price_per_m", body, ADMIN)
@@ -147,5 +137,5 @@ async def test_percent_thresholds_reject_out_of_range_values():
     with pytest.raises(ValueError):
       validator(bad)
   with pytest.raises(ValueError):
-    router_mod._REGISTRY["storage_render_ttl_days"][0](0)       # une durée de 0 jour supprimerait tout
-  router_mod._REGISTRY["render_daily_limit"][0](0)               # 0 = illimité, valide
+    router_mod._REGISTRY["storage_render_ttl_days"][0](0)
+  router_mod._REGISTRY["render_daily_limit"][0](0)

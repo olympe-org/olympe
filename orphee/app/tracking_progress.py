@@ -1,21 +1,20 @@
-"""What the front shows on top of a task's state: a readable step label ("Repérage des meilleurs
-moments"), the queue position ("En attente, 2e dans la file") and an estimate of the time left.
+"""What the front shows on top of a task's state: a readable step label, the queue position and an
+estimate of the time left.
 
 Added to the tracking envelope (`GET /tracking/...`):
   step         short French label, ready to display (always present);
-  queue        {position, label} while the task waits in the queue, otherwise null;
-  eta_seconds  estimated seconds left (rounded to 5 s, then 10 s, then 30 s), or null.
+  queue        {position, label} while the task waits, else null;
+  eta_seconds  estimated seconds left (rounded to 5, then 10, then 30 s), or null.
 
-The estimate comes from the median duration of the latest successful tasks of the same type, never
-from a hard-coded value except for the very first run. Labels and calculations are pure functions
-(tested without a database)."""
+The estimate uses the median duration of recent successful tasks of the same type; a fixed value
+only for the very first run. Labels and computations are pure functions."""
 import logging
 import math
 import time
 from datetime import datetime, timezone
 from typing import Optional
 
-from . import config, pg, task_queue
+from . import config, job_store, pg, task_queue, tracking_history
 
 # Tracking kind -> (entity type linked to its queue task, queue task type).
 _TASKS = {
@@ -175,6 +174,11 @@ async def describe(kind: str, item_id: str, status: str, phase: str, progress: O
 
 async def _describe_active(kind: str, item_id: str, status: str, phase: str, progress: Optional[float], data: dict) -> dict:
   task = await task_queue.get_latest_task_for_entity(_TASKS[kind][0], item_id)
+  retry = job_store.retry_waiting(task) if kind == "download" else None
+  if retry:     # between two attempts: said where the front shows a wait (step and queue label)
+    message = job_store.retry_message(retry)
+    return {"step": message, "queue": {"position": await task_queue.queue_position(str(task["id"])), "label": message},
+            "eta_seconds": None}
   # Without a known queue task, trust the business task's own state.
   waiting = task["status"] == "queued" if task is not None else status == "queued"
   position = await task_queue.queue_position(str(task["id"])) if waiting and task is not None else None
@@ -182,8 +186,16 @@ async def _describe_active(kind: str, item_id: str, status: str, phase: str, pro
   remaining = estimate_remaining(
     "queued" if waiting else "running", progress, task.get("started_at") if task else None,
     datetime.now(timezone.utc), await typical_duration(kind), position, config.WORKER_CONCURRENCY)
+  before = None
+  if waiting and task is not None:
+    try:
+      before = await tracking_history.previous_title(str(task["id"]))
+    except Exception as e:  # noqa: BLE001 - the position is still served
+      logging.getLogger(__name__).warning("Tracking %s %s: previous task unreadable: %s", kind, item_id, e)
   return {
     "step": step_label(kind, "queued" if waiting else "running", phase, data, position),
-    "queue": {"position": position, "label": queue_label(position)} if waiting else None,
+    # `previous_title` is only there when a task of the SAME account goes before this one.
+    "queue": {"position": position, "label": queue_label(position),
+              **({"previous_title": before} if before else {})} if waiting else None,
     "eta_seconds": round_eta(remaining) if remaining is not None else None,
   }

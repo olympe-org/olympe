@@ -11,6 +11,7 @@ from app.auth import require_auth
 from app.main import app
 from app.services import yt_dlp
 from app.services.clipper_errors import ClipperError
+from patching import patch_package
 
 USER = {"id": "11111111-1111-1111-1111-111111111111", "username": "alice", "is_admin": False}
 
@@ -23,7 +24,7 @@ def _entry(i: int, **extra) -> dict:
 
 def test_the_cache_key_ignores_case_width_and_spaces():
   assert youtube_search.normalize_query("  Valorant   CLUTCH ") == "valorant clutch"
-  assert youtube_search.normalize_query("ＶＡＬＯ  rant") == "valo rant"          # plein chasse -> normal
+  assert youtube_search.normalize_query("ＶＡＬＯ  rant") == "valo rant"          # a full width link -> normal
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -110,7 +111,7 @@ def world(monkeypatch):
   monkeypatch.setattr(youtube_search, "_cache_store", cache_store)
   monkeypatch.setattr(admin_settings, "get_effective", get_effective)
   monkeypatch.setattr(youtube_search.pg, "fetch_one", fetch_one)
-  monkeypatch.setattr(task_queue, "get_circuit_breaker_state", breaker_state)
+  patch_package(monkeypatch, task_queue, "get_circuit_breaker_state", breaker_state)
   monkeypatch.setattr(youtube_search, "record_pi_download_outcome", record)
   return state
 
@@ -155,7 +156,7 @@ async def test_results_stop_at_the_configured_maximum(world, monkeypatch):
 
 async def test_the_cache_lifetime_comes_from_the_admin_setting(world):
   await youtube_search.search(USER, "durée")
-  world["cache"]["durée"]["fetched_at"] -= timedelta(hours=25)                    # plus vieux que 24 h
+  world["cache"]["durée"]["fetched_at"] -= timedelta(hours=25)
   await youtube_search.search(USER, "durée")
   assert len(world["calls"]) == 2
   world["ttl_hours"] = 72.0                                                       # the admin lengthens it: an age of 25 h is valid again
@@ -169,7 +170,7 @@ async def test_the_cache_lifetime_comes_from_the_admin_setting(world):
 async def test_the_hourly_limit_counts_real_searches_not_cache_hits(world):
   world["limit"] = 2
   await youtube_search.search(USER, "a")
-  await youtube_search.search(USER, "a")                                           # cache : ne compte pas
+  await youtube_search.search(USER, "a")
   await youtube_search.search(USER, "b")
   with pytest.raises(youtube_search.SearchError) as exc:
     await youtube_search.search(USER, "c")
@@ -187,8 +188,6 @@ async def test_admins_and_a_zero_limit_are_not_limited(world):
     await youtube_search.search(USER, q)
   assert len(world["calls"]) == 5
 
-
-# ── Pi hors ligne ───────────────────────────────────────────────────────────
 
 async def test_a_connection_failure_returns_the_catalogue_error_then_stops_hammering_the_pi(world):
   world["fail"] = "yt-dlp search a échoué : Unable to connect to proxy: connection refused"
@@ -254,7 +253,7 @@ async def test_a_pasted_link_returns_the_video_metadata_without_searching(world,
   assert item["duration_seconds"] == 4000 and item["published_at"] == "2026-01-01" and item["view_count"] == 12
   assert item["requires_range"] is True                                            # longer than the analysable duration
   assert link_info == [("https://www.youtube.com/watch?v=abc", True)]              # a cleaned link, through the proxy
-  assert world["calls"] == [] and world["log"] == []                               # ni recherche ni limite
+  assert world["calls"] == [] and world["log"] == []                               # neither a search nor a limit
 
 
 async def test_twitch_links_skip_the_proxy(world, link_info):

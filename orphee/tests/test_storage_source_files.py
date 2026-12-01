@@ -1,6 +1,3 @@
-"""Fichiers d'une source (proxy 720p, audio) : lecteur avec accès enregistré,
-« préparation de la vidéo » après expiration, restauration via la file sans
-aucun appel payant, suivi dédié. Base, file et réseau simulés."""
 import os
 
 import pytest
@@ -48,19 +45,19 @@ def api(monkeypatch):
 
   monkeypatch.setattr(admin_settings, "get_effective", lambda key, fallback, as_of=None: _async(fallback)())
   monkeypatch.setattr(media_tokens, "fetch_one", _async({"id": ME, "token_version": 0, "is_admin": False}))
-  monkeypatch.setattr(clipper_store, "get_source", lambda sid: None)
-  monkeypatch.setattr(clipper_store, "db_get_source", lambda sid: _async(dict(state["source"]))())
-  monkeypatch.setattr(clipper_store, "db_get_source_json_safe", lambda sid: _async(dict(state["source"]))())
-  monkeypatch.setattr(clipper_store, "db_get_moments", _async([]))
-  monkeypatch.setattr(clipper_store, "db_get_rejected_moments", _async([]))
-  monkeypatch.setattr(retention, "request_restore", lambda sid: _async(state["request_restore_wins"])())
-  monkeypatch.setattr(retention, "clear_restore_request", lambda sid: state["cleared"].append(sid) or _async(None)())
+  patch_package(monkeypatch, clipper_store, "get_source", lambda sid: None)
+  patch_package(monkeypatch, clipper_store, "db_get_source", lambda sid: _async(dict(state["source"]))())
+  patch_package(monkeypatch, clipper_store, "db_get_source_json_safe", lambda sid: _async(dict(state["source"]))())
+  patch_package(monkeypatch, clipper_store, "db_get_moments", _async([]))
+  patch_package(monkeypatch, clipper_store, "db_get_rejected_moments", _async([]))
+  patch_package(monkeypatch, retention, "request_restore", lambda sid: _async(state["request_restore_wins"])())
+  patch_package(monkeypatch, retention, "clear_restore_request", lambda sid: state["cleared"].append(sid) or _async(None)())
 
   async def enqueue(**kw):
     state["enqueued"].append(kw)
     return "task-1"
-  monkeypatch.setattr(task_queue, "enqueue_task", enqueue)
-  monkeypatch.setattr(task_queue, "get_latest_task_for_entity", lambda *a: _async(state["task"])())
+  patch_package(monkeypatch, task_queue, "enqueue_task", enqueue)
+  patch_package(monkeypatch, task_queue, "get_latest_task_for_entity", lambda *a: _async(state["task"])())
   return state, TestClient(app)
 
 
@@ -85,7 +82,7 @@ def test_proxy_is_streamed_with_range_support_and_counts_as_an_access(api, stora
 
   assert full.status_code == 200 and len(full.content) == 10240
   assert part.status_code == 206 and len(part.content) == 100 and part.headers["content-range"] == "bytes 0-99/10240"
-  assert touched["sources"] == ["s1", "s1"]  # chaque lecture repousse l'expiration
+  assert touched["sources"] == ["s1", "s1"]
 
 
 def test_signed_url_needs_no_authorization_header_and_has_a_configurable_lifetime(api, monkeypatch):
@@ -94,7 +91,7 @@ def test_signed_url_needs_no_authorization_header_and_has_a_configurable_lifetim
   signed = _signed(client)
   expires = datetime.fromisoformat(signed["expires_at"])
   assert signed["url"].startswith("/clipper/sources/s1/proxy?token=")
-  assert timedelta(hours=5.9) < expires - datetime.now(timezone.utc) < timedelta(hours=6.1)   # défaut : 6 h
+  assert timedelta(hours=5.9) < expires - datetime.now(timezone.utc) < timedelta(hours=6.1)
 
   async def two_hours(key, fallback, as_of=None):
     return 2 if key == "storage_media_url_ttl_hours" else fallback
@@ -113,7 +110,7 @@ def test_a_token_of_another_user_is_refused(api, monkeypatch):
   state, client = api
   monkeypatch.setattr(media_tokens, "fetch_one", _async({"id": OTHER, "token_version": 0, "is_admin": False}))
   stranger, _ = media_tokens.create_media_token(OTHER, media_tokens.KIND_SOURCE_PROXY, "s1", 1)
-  assert client.get(f"/clipper/sources/s1/proxy?token={stranger}").status_code == 403   # la source est à ME
+  assert client.get(f"/clipper/sources/s1/proxy?token={stranger}").status_code == 403
 
 
 def test_a_token_of_another_resource_or_usage_is_refused(api):
@@ -123,7 +120,7 @@ def test_a_token_of_another_resource_or_usage_is_refused(api):
   session_jwt = jwt.encode({"sub": ME, "tv": 0, "exp": 9999999999}, JWT_SECRET, algorithm="HS256")
   for bad in (other_source, render_token, session_jwt, "garbage"):
     assert client.get(f"/clipper/sources/s1/proxy?token={bad}").status_code == 403
-  assert client.get("/clipper/sources/s1/proxy").status_code == 422   # sans jeton
+  assert client.get("/clipper/sources/s1/proxy").status_code == 422
 
 
 def test_a_token_is_dead_after_the_session_is_revoked(api, monkeypatch):
@@ -147,8 +144,6 @@ def test_signed_url_of_another_account_s_source_is_a_404(api):
   state["source"] = _source(user_id=OTHER)
   assert client.post("/clipper/sources/s1/proxy-url").status_code == 404
 
-
-# ── Préparation : POST /clipper/sources/{id}/prepare ────────────────────────
 
 def test_prepare_when_the_files_are_there_does_nothing(api):
   state, client = api
@@ -177,14 +172,12 @@ def test_a_second_prepare_while_preparing_does_not_enqueue_again(api):
 def test_concurrent_prepares_enqueue_a_single_task(api):
   state, client = api
   state["source"] = _source(purged_at="x")
-  state["request_restore_wins"] = False  # une autre requête a déjà posé la demande
+  state["request_restore_wins"] = False
   assert client.post("/clipper/sources/s1/prepare").json()["files_state"] == "preparing"
   assert state["enqueued"] == []
 
 
 def test_a_stale_request_without_a_live_task_is_redone(api):
-  """Demande restée sans tâche vivante (tâche échouée/annulée) : l'utilisateur
-  ne reste jamais bloqué sur « préparation » éternelle."""
   state, client = api
   state["source"] = _source(purged_at="x", restore_requested_at="y")
   state["task"] = {"id": "task-0", "status": "failed"}
@@ -203,8 +196,6 @@ def test_prepare_of_another_account_is_a_404(api):
   state["source"] = _source(user_id=OTHER, purged_at="x")
   assert client.post("/clipper/sources/s1/prepare").status_code == 404 and state["enqueued"] == []
 
-
-# ── Ce que le front affiche ─────────────────────────────────────────────────
 
 @pytest.mark.parametrize("fields,expected", [
   ({}, ("ready", True, None)),
@@ -255,21 +246,21 @@ def test_tracking_hides_other_accounts(api):
 @pytest.fixture
 def restore(monkeypatch):
   calls = {"download": [], "audio": [], "marked": [], "cleared": []}
-  monkeypatch.setattr(clipper_store, "db_get_source", lambda sid: _async(_source(purged_at="x"))())
+  patch_package(monkeypatch, clipper_store, "db_get_source", lambda sid: _async(_source(purged_at="x"))())
 
   async def download(source_id, url, platform, start, end, audio_language, work_dir, proxy_output):
     calls["download"].append((url, platform, start, end, audio_language, os.path.basename(work_dir)))
     os.makedirs(os.path.dirname(proxy_output), exist_ok=True)
     open(proxy_output, "wb").write(b"video")
-  monkeypatch.setattr(clipper_pipeline, "download_proxy_720p", download)
+  patch_package(monkeypatch, clipper_pipeline, "download_proxy_720p", download)
   monkeypatch.setattr(ffmpeg, "ensure_valid_media", _async(None))
 
   async def audio(source_id, source, output):
     calls["audio"].append((source, output))
     open(output, "wb").write(b"audio")
   monkeypatch.setattr(ffmpeg, "extract_audio_mono", audio)
-  monkeypatch.setattr(retention, "mark_source_files_restored", lambda *a: calls["marked"].append(a) or _async(None)())
-  monkeypatch.setattr(retention, "clear_restore_request", lambda sid: calls["cleared"].append(sid) or _async(None)())
+  patch_package(monkeypatch, retention, "mark_source_files_restored", lambda *a: calls["marked"].append(a) or _async(None)())
+  patch_package(monkeypatch, retention, "clear_restore_request", lambda sid: calls["cleared"].append(sid) or _async(None)())
   monkeypatch.setattr(fsops, "_log", lambda m: None)
   return calls
 
@@ -278,9 +269,9 @@ async def test_restore_redownloads_the_proxy_and_the_audio_and_marks_the_row(res
   lease = task_queue.TaskLease("t1", "w", 1)
   await source_restore.restore_source_files("s1", lease)
   assert restore["download"] == [("https://www.youtube.com/watch?v=abc", "youtube", 10.0, 70.0, "fr", "t1")]
-  assert restore["audio"] == [(paths.proxy_path("s1"), paths.audio_path("s1"))]   # l'audio vient du proxy : aucun 2e téléchargement
+  assert restore["audio"] == [(paths.proxy_path("s1"), paths.audio_path("s1"))]
   assert restore["marked"] == [("s1", paths.proxy_path("s1"), paths.audio_path("s1"))]
-  assert not os.path.exists(paths.tmp_dir("t1"))                                  # dossier temporaire nettoyé
+  assert not os.path.exists(paths.tmp_dir("t1"))
 
 
 async def test_restore_makes_no_paid_call_and_touches_neither_gemini_nor_whisper(restore, monkeypatch):
@@ -291,7 +282,7 @@ async def test_restore_makes_no_paid_call_and_touches_neither_gemini_nor_whisper
 
 
 async def test_restore_never_changes_the_analysis_status(restore, monkeypatch):
-  monkeypatch.setattr(clipper_store, "update_source", lambda *a, **kw: pytest.fail("statut de la source modifié"))
+  patch_package(monkeypatch, clipper_store, "update_source", lambda *a, **kw: pytest.fail("statut de la source modifié"))
   await source_restore.restore_source_files("s1", task_queue.TaskLease("t1", "w", 1))
 
 
@@ -299,14 +290,14 @@ async def test_restore_is_a_no_op_when_the_files_are_already_back(restore, monke
   proxy = paths.proxy_path("s1")
   os.makedirs(os.path.dirname(proxy))
   open(proxy, "wb").write(b"video")
-  monkeypatch.setattr(clipper_store, "db_get_source", lambda sid: _async(_source(purged_at=None))())
+  patch_package(monkeypatch, clipper_store, "db_get_source", lambda sid: _async(_source(purged_at=None))())
   await source_restore.restore_source_files("s1", task_queue.TaskLease("t1", "w", 1))
   assert restore["download"] == []
 
 
 async def test_restore_waits_when_the_pi_circuit_is_open(restore, monkeypatch):
   monkeypatch.setattr(source_restore, "YTDLP_PROXY_PLATFORMS", {"youtube"})
-  monkeypatch.setattr(task_queue, "circuit_breaker_may_proceed", _async(False))
+  patch_package(monkeypatch, task_queue, "circuit_breaker_may_proceed", _async(False))
   with pytest.raises(task_queue.TaskRequeueWithoutAttempt):
     await source_restore.restore_source_files("s1", task_queue.TaskLease("t1", "w", 1))
   assert restore["download"] == []
@@ -316,7 +307,7 @@ async def test_restore_failure_cleans_its_temporary_folder(restore, monkeypatch)
   async def boom(*a, **kw):
     os.makedirs(paths.tmp_dir("t1"), exist_ok=True)
     raise ClipperError("PLATFORM_BLOCKED", "bloquée")
-  monkeypatch.setattr(clipper_pipeline, "download_proxy_720p", boom)
+  patch_package(monkeypatch, clipper_pipeline, "download_proxy_720p", boom)
   with pytest.raises(ClipperError):
     await source_restore.restore_source_files("s1", task_queue.TaskLease("t1", "w", 1))
   assert not os.path.exists(paths.tmp_dir("t1")) and restore["marked"] == []
@@ -326,18 +317,18 @@ async def test_handler_clears_the_request_when_the_restore_fails_for_good(restor
   async def boom(*a, **kw):
     raise ClipperError("SOURCE_PRIVATE", "privée")
   monkeypatch.setattr(handler, "restore_source_files", boom)
-  monkeypatch.setattr(task_queue, "resource_slot", _noop_slot)
+  patch_package(monkeypatch, task_queue, "resource_slot", _noop_slot)
   with pytest.raises(task_queue.TaskBusinessFailure):
     await handler.handle_clipper_restore(
       {"payload": {"source_id": "s1"}, "attempt": 1, "max_attempts": 3}, task_queue.TaskLease("t1", "w", 1))
-  assert restore["cleared"] == ["s1"]                       # erreur permanente : « préparation » ne reste pas bloquée
+  assert restore["cleared"] == ["s1"]
 
 
 async def test_handler_keeps_the_request_on_a_transient_failure_with_attempts_left(restore, monkeypatch):
   async def boom(*a, **kw):
     raise ClipperError("PLATFORM_BLOCKED", "bloquée")
   monkeypatch.setattr(handler, "restore_source_files", boom)
-  monkeypatch.setattr(task_queue, "resource_slot", _noop_slot)
+  patch_package(monkeypatch, task_queue, "resource_slot", _noop_slot)
   with pytest.raises(task_queue.TaskBusinessFailure):
     await handler.handle_clipper_restore(
       {"payload": {"source_id": "s1"}, "attempt": 1, "max_attempts": 3}, task_queue.TaskLease("t1", "w", 1))
@@ -349,6 +340,8 @@ def test_the_restore_handler_is_registered_with_the_worker():
 
 
 from contextlib import asynccontextmanager  # noqa: E402
+from patching import patch_package
+from patching import patch_package
 
 
 @asynccontextmanager

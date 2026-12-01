@@ -1,20 +1,23 @@
 
+import uuid
+
 import psutil
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException
-from psycopg.errors import UniqueViolation
+from psycopg.errors import NotNullViolation, UniqueViolation
 from pydantic import BaseModel
 
-from .. import admin_settings
+from .. import admin_settings, clipper_store
+from ..account import deletion
 from ..auth import hash_password, require_auth
-from ..storage import fsops, paths, stats as storage_stats
+from ..http_errors import api_error
 from ..db import get_db
-from ..job_store import get_active_jobs_for_user
+from ..job_store import db_get_active_jobs_for_user
 
 router = APIRouter()
 
 
-# ── Dépendance admin ──────────────────────────────────────────────────────────
+# ── Admin dependency ──────────────────────────────────────────────────────────
 
 async def require_admin(user: dict = Depends(require_auth)) -> dict:
   if not user["is_admin"]:
@@ -22,7 +25,7 @@ async def require_admin(user: dict = Depends(require_auth)) -> dict:
   return user
 
 
-# ── Schémas ───────────────────────────────────────────────────────────────────
+# ── Schemas ───────────────────────────────────────────────────────────────────
 
 class CreateUserRequest(BaseModel):
   username: str
@@ -30,11 +33,11 @@ class CreateUserRequest(BaseModel):
   email: str | None = None
   is_admin: bool = False
   features: list[str] = []
+  # DEPRECATED, no effect: kept so that existing callers are not broken. No file is ever removed
+  # because of a number of downloads (retention, storage quota and disk protections remain).
   max_jobs: int = 1
-  # None = pas précisé par l'appelant -> repli sur le quota par défaut
-  # réglable en admin (brief phase B, tâche 4, 2026-11-18, clé
-  # "clipper_default_monthly_quota") ; 0 reste un choix explicite valide
-  # (compte sans aucun crédit clipper), distinct de "non précisé".
+  # None: not given, so the admin setting "clipper_default_monthly_quota" applies. 0 is a valid
+  # explicit choice (no clipper credit).
   clipper_monthly_quota: int | None = None
 
 
@@ -44,7 +47,7 @@ class UpdateUserRequest(BaseModel):
   email:     str | None = None
   is_admin:  bool | None = None
   features:  list[str] | None = None
-  max_jobs:  int | None = None
+  max_jobs:  int | None = None      # deprecated, no effect (stored only)
   clipper_monthly_quota: int | None = None
 
 
@@ -59,7 +62,7 @@ async def list_users(
   _: dict = Depends(require_admin),
   conn: psycopg.AsyncConnection = Depends(get_db),
 ):
-  """Retourne tous les users avec leur dernier job."""
+  """All users with their latest job."""
   async with conn.cursor() as cur:
     await cur.execute("""
       SELECT
@@ -67,10 +70,11 @@ async def list_users(
         u.total_videos_created, u.total_duration_seconds, u.total_clips_used,
         u.clipper_monthly_quota,
         u.created_at,
-        COALESCE(cu.analyses_count, 0)   AS clipper_analyses_this_month,
-        COALESCE(cu.minutes_analyzed, 0) AS clipper_minutes_this_month,
-        COALESCE(cu.gemini_tokens, 0)    AS clipper_gemini_tokens_this_month,
-        COALESCE(cu.cost_estimate, 0)    AS clipper_cost_this_month,
+        COALESCE(cu.analyses_succeeded, 0) AS clipper_analyses_this_month,
+        COALESCE(cu.minutes_analyzed, 0)   AS clipper_minutes_this_month,
+        COALESCE(cu.gemini_input_tokens + cu.gemini_output_tokens + cu.gemini_thinking_tokens, 0)
+                                           AS clipper_gemini_tokens_this_month,
+        COALESCE(cu.cost_estimate, 0)      AS clipper_cost_this_month,
         COALESCE(
           json_agg(
             json_build_object(
@@ -86,13 +90,13 @@ async def list_users(
         ) AS jobs
       FROM orphee_users u
       LEFT JOIN orphee_jobs j ON j.user_id = u.id AND j.status = 'done'
-      LEFT JOIN orphee_clipper_usage cu ON cu.user_id = u.id AND cu.year_month = to_char(now(), 'YYYY-MM')
-      GROUP BY u.id, cu.analyses_count, cu.minutes_analyzed, cu.gemini_tokens, cu.cost_estimate
+      LEFT JOIN orphee_clipper_usage cu ON cu.user_id = u.id AND cu.period_start = %s
+      GROUP BY u.id, cu.user_id, cu.period_start      -- the primary keys: one usage row per account at most
       ORDER BY u.created_at
-    """)
+    """, (clipper_store.current_period()[0],))
     rows = await cur.fetchall()
 
-  return [_format_user_row(r) for r in rows]
+  return [_format_user_row(r, await db_get_active_jobs_for_user(str(r["id"]))) for r in rows]
 
 
 @router.post("/users", status_code=201)
@@ -155,29 +159,6 @@ async def update_user(
       raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
   await conn.commit()
 
-  # Cleanup si max_jobs a diminué
-  if body.max_jobs is not None:
-    async with conn.cursor() as cur:
-      await cur.execute(
-        "SELECT id FROM orphee_jobs WHERE user_id = %s AND status = 'done' ORDER BY created_at ASC",
-        (user_id,),
-      )
-      done_jobs = await cur.fetchall()
-
-    excess = len(done_jobs) - body.max_jobs
-    if excess > 0:
-      to_delete = done_jobs[:excess]
-      for job in to_delete:
-        job_id = str(job["id"])
-        fsops.delete_quietly(paths.job_dir(user_id, job_id), "quota de jobs réduit par l'admin")
-      ids_to_delete = [str(j["id"]) for j in to_delete]
-      async with conn.cursor() as cur:
-        await cur.execute(
-          "DELETE FROM orphee_jobs WHERE id = ANY(%s)",
-          (ids_to_delete,),
-        )
-      await conn.commit()
-
   return {"detail": "Utilisateur mis à jour."}
 
 
@@ -187,7 +168,7 @@ async def revoke_user(
   _: dict = Depends(require_admin),
   conn: psycopg.AsyncConnection = Depends(get_db),
 ):
-  """Invalide tous les tokens actifs du user en incrémentant token_version."""
+  """Revokes all of a user's tokens by incrementing token_version."""
   async with conn.cursor() as cur:
     await cur.execute(
       "UPDATE orphee_users SET token_version = token_version + 1 WHERE id = %s RETURNING id",
@@ -200,34 +181,29 @@ async def revoke_user(
 
 
 @router.delete("/users/{user_id}")
-async def delete_user(
-  user_id: str,
-  _: dict = Depends(require_admin),
-  conn: psycopg.AsyncConnection = Depends(get_db),
-):
-  """Supprime le user, ses jobs en DB et son dossier de stockage."""
-  # Fichiers d'abord (sources et rendus de l'utilisateur) : la suppression de
-  # l'utilisateur cascade en base, mais jamais sur le disque.
-  await storage_stats.delete_user_files(user_id)
-  async with conn.cursor() as cur:
-    await cur.execute(
-      "DELETE FROM orphee_users WHERE id = %s RETURNING id",
-      (user_id,),
-    )
-    if not await cur.fetchone():
-      raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
-  await conn.commit()
+async def delete_user(user_id: str, admin: dict = Depends(require_admin)):
+  """Erases an account, by the same path as the owner's own deletion (account/deletion.py): the
+  general statistics are kept anonymously, the action is written to the journal.
 
-  fsops.delete_quietly(paths.user_jobs_dir(user_id), "utilisateur supprimé")
-
+  `409 ACCOUNT_BUSY` while tasks are queued or running on the account."""
+  try:
+    uuid.UUID(user_id)
+    await deletion.delete_account(user_id, deletion.BY_ADMIN, str(admin["id"]))
+  except (ValueError, deletion.AccountNotFound):
+    raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
+  except deletion.AccountBusy:
+    raise api_error(409, "ACCOUNT_BUSY", "Des tâches sont en cours ou en attente sur ce compte.",
+                    action="Attends leur fin ou annule-les, puis recommence.")
+  except NotNullViolation:
+    # An administrator who granted credits is still named by those adjustments.
+    raise api_error(409, "ACCOUNT_DELETION_REFUSED",
+                    "Ce compte a attribué des crédits à d'autres comptes : il ne peut pas être supprimé.")
   return {"detail": "Utilisateur supprimé."}
-
-
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-def _format_user_row(r: dict) -> dict:
+def _format_user_row(r: dict, active_jobs: list[dict]) -> dict:
   jobs = r.get("jobs") or []
   user_id = str(r["id"])
   return {
@@ -251,7 +227,7 @@ def _format_user_row(r: dict) -> dict:
     "active_jobs": [
       {"job_id": j["job_id"], "title": j["title"], "status": j["status"],
        "message": j.get("message"), "created_at": j["created_at"]}
-      for j in get_active_jobs_for_user(user_id)
+      for j in active_jobs
     ],
     "jobs": [
       {"id": str(j["id"]), "title": j["title"], "status": j["status"],
@@ -260,6 +236,21 @@ def _format_user_row(r: dict) -> dict:
       for j in jobs
     ],
   }
+
+
+@router.get("/metrics")
+async def admin_metrics(
+  _: dict = Depends(require_admin),
+  conn: psycopg.AsyncConnection = Depends(get_db),
+):
+  """The totals of GET /metrics, and the revenue (`money_earned`): administrators only."""
+  async with conn.cursor() as cur:
+    await cur.execute(
+      "SELECT total_videos_created, total_duration_seconds, total_clips_used, money_earned FROM orphee_metrics LIMIT 1")
+    row = await cur.fetchone()
+  if not row:
+    return {"total_videos_created": 0, "total_duration_seconds": 0, "total_clips_used": 0, "money_earned": 0}
+  return dict(row)
 
 
 @router.patch("/metrics")
