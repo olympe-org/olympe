@@ -1,4 +1,4 @@
--- Server-wide resource slots (docs/task_queue_architecture.md): limit the real concurrency on a shared
+-- Server-wide resource slots (orphee/app/task_queue/slots.py): limit the real concurrency on a shared
 -- resource across all workers. Taken with FOR UPDATE SKIP LOCKED and fenced by (task_id, worker_id,
 -- lease_token), so an expired lease never touches another's slot.
 

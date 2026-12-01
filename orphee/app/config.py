@@ -112,7 +112,7 @@ SILENCE_SEARCH_WINDOW_SECONDS = float(os.getenv("SILENCE_SEARCH_WINDOW_SECONDS",
 SILENCE_NOISE_DB              = os.getenv("SILENCE_NOISE_DB", "-30dB")
 SILENCE_MIN_DURATION_SECONDS  = float(os.getenv("SILENCE_MIN_DURATION_SECONDS", "0.1"))
 
-# ── Task queue (docs/task_queue_architecture.md) ────────────────────────────
+# ── Task queue (app/task_queue/) ────────────────────────────────────────────
 # Queues served by a worker. A list, so that they can be split over several services by
 # configuration only.
 WORKER_QUEUES = [q.strip() for q in os.getenv("WORKER_QUEUES", "clipper,video").split(",") if q.strip()]

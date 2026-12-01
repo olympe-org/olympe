@@ -1,4 +1,4 @@
--- Multi user task queue (docs/task_queue_architecture.md). One row is one job. Detailed step progress
+-- Multi user task queue (orphee/app/task_queue/). One row is one job. Detailed step progress
 -- stays in the business tables; this table only schedules.
 
 CREATE TABLE IF NOT EXISTS orphee_tasks (
