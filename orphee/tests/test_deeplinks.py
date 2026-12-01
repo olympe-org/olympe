@@ -11,8 +11,10 @@ from patching import patch_package
 def test_every_front_route_is_built_from_the_configured_base_url(monkeypatch):
   assert deeplinks.studio_url("p1") == "https://vexia.studio/studio/p1"
   assert deeplinks.studio_url("p1", "selection") == "https://vexia.studio/studio/p1?step=selection"
-  assert deeplinks.video_url("v1") == "https://vexia.studio/videos/v1"
-  assert deeplinks.my_videos_url() == "https://vexia.studio/videos"
+  assert deeplinks.video_url("v1") == "https://vexia.studio/library/v1"
+  assert deeplinks.my_videos_url() == "https://vexia.studio/library"
+  assert deeplinks.preferences_url() == "https://vexia.studio/me?tab=preferences"
+  assert deeplinks.admin_url("costs") == "https://vexia.studio/admin/costs"
   assert deeplinks.share_url("tok") == "https://vexia.studio/v/tok"
   monkeypatch.setattr(config, "APP_URL", "https://front.example/")           # the base is a variable; a trailing slash is not doubled
   assert deeplinks.share_url("tok") == "https://front.example/v/tok" and deeplinks.home_url() == "https://front.example"
@@ -60,24 +62,24 @@ def test_the_batch_mail_links_each_video_in_my_videos_and_the_project_and_carrie
     {"id": "r1", "status": "done", "title": "Clip 1", "duration_seconds": 30},
     {"id": "r2", "status": "failed", "title": "Clip 2", "error": "boom", "error_action": "Relance."},
   ]
-  html = email.montage_batch_email_html("Lot", renders, "p1")
-  assert 'href="https://vexia.studio/videos/r1"' in html and "https://vexia.studio/studio/p1?step=done" in html
-  assert "token=" not in html and "/file" not in html and "48" not in html                 # no more 48-hour signed link, which could not be revoked
-  assert "/studio/" not in email.montage_batch_email_html("Lot", renders)                # without a project: no project link
+  html = email.montage_batch_mail("Lot", renders, "p1").html
+  assert 'href="https://vexia.studio/library/r1"' in html and "https://vexia.studio/studio/p1?step=done" in html
+  assert "token=" not in html and "/file" not in html and "48 h" not in html                 # no more 48-hour signed link, which could not be revoked
+  assert "/studio/" not in email.montage_batch_mail("Lot", renders).html                     # without a project: no project link
 
 
 def test_the_expiry_and_eviction_mails_point_to_my_videos_and_suggest_pinning():
   from datetime import datetime, timezone
-  expiry = email.render_expiry_notice_email_html([{"id": "r1", "title": "Clip", "expires_at": datetime(2026, 12, 1, tzinfo=timezone.utc)}])
-  assert "https://vexia.studio/videos/r1" in expiry and "épingle" in expiry.lower()
-  assert 'href="https://vexia.studio/videos"' in email.render_eviction_email_html(2)
+  expiry = email.expiry_notice_mail([{"id": "r1", "title": "Clip", "expires_at": datetime(2026, 12, 1, tzinfo=timezone.utc)}], 2).html
+  assert "https://vexia.studio/library/r1" in expiry and "épingle" in expiry.lower()
+  assert 'href="https://vexia.studio/library"' in email.eviction_mail(2).html
 
 
 @pytest.mark.asyncio
 async def test_the_video_ready_mail_links_to_the_video_in_my_videos(outbox):
-  await email.send_video_ready("u1", "job-1", "Ma vidéo", 90, file_size=1024, clip_count=1, template="download")
+  await email.send_video_ready("u1", "job-1", "Ma vidéo", 90, file_size=1024)
   html = outbox[0]["html"]
-  assert 'href="https://vexia.studio/videos/job-1"' in html and "{{" not in html and "token=" not in html
+  assert 'href="https://vexia.studio/library/job-1"' in html and "{{" not in html and "token=" not in html
 
 
 def test_the_old_stateless_share_helpers_are_gone():

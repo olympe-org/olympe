@@ -90,7 +90,7 @@ async def test_budget_cap_reached_sends_a_deduplicated_admin_alert(monkeypatch):
   patch_package(monkeypatch, budget.clipper_store, "db_get_global_cost_since", _async_value(10.0))
   patch_package(monkeypatch, budget.task_queue, "claim_alert", _async_value(True))
   sent = []
-  monkeypatch.setattr(budget, "send_budget_cap_alert", lambda resource: sent.append(resource) or _async_value(None)())
+  monkeypatch.setattr(budget, "send_budget_cap_alert", lambda resource, spent, cap: sent.append(resource) or _async_value(None)())
 
   await budget.check_budget_caps()
 
@@ -102,7 +102,7 @@ async def test_budget_cap_reached_skips_alert_when_already_sent_recently(monkeyp
   patch_package(monkeypatch, budget.clipper_store, "db_get_global_cost_since", _async_value(10.0))
   patch_package(monkeypatch, budget.task_queue, "claim_alert", _async_value(False))
   sent = []
-  monkeypatch.setattr(budget, "send_budget_cap_alert", lambda resource: sent.append(resource) or _async_value(None)())
+  monkeypatch.setattr(budget, "send_budget_cap_alert", lambda resource, spent, cap: sent.append(resource) or _async_value(None)())
 
   await budget.check_budget_caps()
 

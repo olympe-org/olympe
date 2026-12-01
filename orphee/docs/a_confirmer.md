@@ -49,7 +49,18 @@ Ce qui attend une décision ou une vérification. Retirer une ligne quand elle e
 - **`max_jobs`** n'a plus d'effet : retirer le champ de l'API quand le front ne l'utilise plus, puis éventuellement la
   colonne (cela efface ses valeurs).
 
+## Mails
+
+- **Bloque la mise en ligne des mails** : le front doit ouvrir l'onglet Préférences avec `/me?tab=preferences` (prévu
+  côté front). À lui demander aussi : remplir le lien dans l'outil
+  Télécharger (les mails 2 et 3 mènent à la Bibliothèque en attendant).
+- **Version texte** des mails : générée par Resend à partir du HTML ; la relire sur un envoi d'essai.
+- **Mails admin** : pas de lien vers l'élément exact.
+
 ## À vérifier (jamais fait)
+
+- Le rendu des mails dans de **vraies messageries** (Gmail, Outlook, Apple Mail), dont les messageries qui réécrivent
+  les couleurs d'elles-mêmes : seul un navigateur a été utilisé.
 
 - Le code réorganisé n'a **jamais tourné dans les conteneurs**.
 - Aucun appel réel aux fournisseurs d'IA ni mail réellement envoyé pour les fonctions récentes ; la réponse de Gemini

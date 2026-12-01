@@ -3,12 +3,15 @@
 The base is `APP_URL` (configuration, https://vexia.studio by default).
 
     {APP_URL}/studio/{project_id}?step=selection   resume a project at a step
-    {APP_URL}/videos/{video_id}                    a video in "My videos"
-    {APP_URL}/videos                               "My videos"
+    {APP_URL}/library/{video_id}                   a video in the Library
+    {APP_URL}/library                              the Library
+    {APP_URL}/me?tab=preferences                   the account's e-mail preferences (the front does not
+                                                   read `tab` yet: the account page opens on its first tab)
+    {APP_URL}/admin/{page}                         a page of the administration
     {APP_URL}/v/{token}                            public page of a share link
     {APP_URL}                                      home (nothing to point at)
 
-Used by the emails (analysis done, batch done, expiry, eviction), by `/tracking/active` and by share links."""
+Used by the e-mails, by `/tracking/active`, by the video views and by share links."""
 from typing import Optional
 
 from . import config
@@ -30,11 +33,19 @@ def studio_url(project_id: str, step: Optional[str] = None) -> str:
 
 
 def video_url(video_id: str) -> str:
-  return f"{_base()}/videos/{video_id}"
+  return f"{_base()}/library/{video_id}"
 
 
 def my_videos_url() -> str:
-  return f"{_base()}/videos"
+  return f"{_base()}/library"
+
+
+def preferences_url() -> str:
+  return f"{_base()}/me?tab=preferences"
+
+
+def admin_url(page: str) -> str:
+  return f"{_base()}/admin/{page}"
 
 
 def share_url(token: str) -> str:

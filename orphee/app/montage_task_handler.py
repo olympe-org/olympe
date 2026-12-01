@@ -35,7 +35,7 @@ async def finalize_batch_if_complete(batch_id: str) -> None:
     return
   batch = await montage_store.get_batch(batch_id)
   await send_montage_batch_report(str(batch["user_id"]), batch.get("title") or DEFAULT_BATCH_TITLE, renders,
-                                 str(batch["project_id"]) if batch.get("project_id") else None)
+                                 str(batch["project_id"]) if batch.get("project_id") else None, batch_id=str(batch_id))
   # Batch finished: the quota is checked ONCE (one eviction pass, one e-mail), never while renders run.
   try:
     await quota.evict_after_batch(str(batch["user_id"]), [str(r["id"]) for r in renders])

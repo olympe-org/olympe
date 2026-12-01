@@ -15,7 +15,7 @@ Tous ces documents décrivent le code **actuel** : les mettre à jour avec lui.
 | [montage_scene_v1.md](montage_scene_v1.md) | format d'une scène et routes de montage |
 | [storage.md](storage.md) | fichiers, durées de conservation, quotas, espace disque |
 | [erreurs_ia_et_alertes.md](erreurs_ia_et_alertes.md) | erreurs des fournisseurs d'IA et alertes de budget |
-| [mails.md](mails.md) | tous les mails envoyés, avec leurs textes |
+| [mails.md](mails.md) | les mails : modèle commun, déclencheurs, objets et boutons |
 | [securite.md](securite.md) | protections sur les liens, règles du code, ce qui n'est pas couvert |
 
 Les anciens rapports et notes de livraison ont été retirés ; l'historique Git les conserve.

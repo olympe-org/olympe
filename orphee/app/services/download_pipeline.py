@@ -126,8 +126,7 @@ def _is_permanent(error: Exception) -> bool:
   return isinstance(error, RuntimeError) and map_download_error(str(error)).code in _NEVER_RETRIED_CODES
 
 
-async def _handle_pipeline_failure(job_id: str, user_id: str, e: Exception, clip_count: int, template: str,
-                                   will_retry: bool = False) -> None:
+async def _handle_pipeline_failure(job_id: str, user_id: str, e: Exception, will_retry: bool = False) -> None:
   """Handles a failed or cancelled background job: status, e-mail and disk cleanup."""
   job_dir = paths.job_dir(user_id, job_id)
 
@@ -140,10 +139,7 @@ async def _handle_pipeline_failure(job_id: str, user_id: str, e: Exception, clip
   update_job(job_id, status=FAILED, message=message)
   await db_update_job_status(job_id, FAILED, error=message)
   job = await db_get_job(job_id)
-  await send_video_failed(
-    user_id, job_id, job["title"] if job else job_id, message,
-    clip_count=clip_count, template=template,
-  )
+  await send_video_failed(user_id, job_id, job["title"] if job else job_id, message)
   fsops.delete_quietly(job_dir, "job échoué")
 
 
@@ -225,8 +221,7 @@ async def run_download_pipeline(
       print(f"[pipeline] job={job_id} terminé, mais la suite a échoué : {e}")
       return None
     permanent = _is_permanent(e)
-    await _handle_pipeline_failure(job_id, user_id, e, clip_count=1, template="download",
-                                   will_retry=retry_possible and not permanent)
+    await _handle_pipeline_failure(job_id, user_id, e, will_retry=retry_possible and not permanent)
     technical = TechnicalError(e)
     technical.permanent = permanent
     return technical

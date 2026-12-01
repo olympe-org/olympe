@@ -151,9 +151,9 @@ async def test_notice_can_be_disabled(monkeypatch):
 
 def test_expiry_email_is_in_french_and_lists_each_video():
   from datetime import datetime, timezone
-  html = email.render_expiry_notice_email_html([{"id": "vid-1", "title": "Super clip", "expires_at": datetime(2026, 12, 1, tzinfo=timezone.utc)}])
+  html = email.expiry_notice_mail([{"id": "vid-1", "title": "Super clip", "expires_at": datetime(2026, 12, 1, tzinfo=timezone.utc)}], 2).html
   assert "Super clip" in html and "01/12/2026" in html and "régénérer" in html.lower()
-  assert "https://vexia.studio/videos/vid-1" in html and "épingle" in html.lower()   # deep link plus an invitation to pin
+  assert "https://vexia.studio/library/vid-1" in html and "épingle" in html.lower()   # deep link plus an invitation to pin
 
 
 async def test_only_one_cleaner_runs_at_a_time(monkeypatch):

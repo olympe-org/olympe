@@ -70,7 +70,7 @@ async def check_budget_caps() -> ClipperError | None:
   for resource, period_id, cap, spent in await _periods():
     if spent < cap:
       continue
-    await _alert_once(resource, period_id, lambda: send_budget_cap_alert(resource))
+    await _alert_once(resource, period_id, lambda: send_budget_cap_alert(resource, spent, cap))
     if resource == _RESOURCE_DAILY_CAP:
       return ClipperError(
         "BUDGET_CAP_REACHED", "Le plafond budgétaire journalier de l'IA est atteint pour aujourd'hui.",
@@ -92,7 +92,7 @@ async def record_cost(source: str, usd_amount: float) -> None:
   try:
     for resource, period_id, cap, spent in await _periods():
       if spent >= cap:
-        await _alert_once(resource, period_id, lambda: send_budget_cap_alert(resource))
+        await _alert_once(resource, period_id, lambda: send_budget_cap_alert(resource, spent, cap))
       elif spent >= cap * BUDGET_WARNING_RATIO:
         await _alert_once(f"{resource}_warning", period_id,
                           lambda: send_budget_warning_alert(resource, spent, cap))

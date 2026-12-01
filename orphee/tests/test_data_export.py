@@ -81,10 +81,10 @@ async def trapped(world, monkeypatch):  # noqa: F811
   from app.auth import hash_password
   sent = []
 
-  async def capture(to, subject, lines):
-    sent.append({"to": to, "subject": subject, "text": " ".join(lines)})
+  async def capture(to, mail):
+    sent.append({"to": to, "subject": mail.subject, "html": mail.html})
 
-  monkeypatch.setattr(emails, "_notify", capture)
+  monkeypatch.setattr(emails, "_send", capture)
   a, ids = world["a"], world["A"]
   user = a["id"]
   await db_execute("UPDATE orphee_users SET password_hash = %s WHERE id = %s", (hash_password(PASSWORD), user))
@@ -188,7 +188,7 @@ async def test_the_archive_holds_the_accounts_data_and_none_of_the_traps(trapped
     assert stem in guide, f"{name} n'est pas décrit"
 
 
-async def test_the_request_needs_the_password_and_sends_mails_without_any_link(trapped):
+async def test_the_request_needs_the_password_and_sends_mails_without_a_link_to_the_archive(trapped):
   t = trapped
   await db_execute("DELETE FROM orphee_data_exports WHERE user_id = %s", (t["a"]["id"],))
   wrong = _ask(t, password="faux")
@@ -202,7 +202,8 @@ async def test_the_request_needs_the_password_and_sends_mails_without_any_link(t
   assert ready["status"] == "ready" and ready["size_bytes"] > 0 and ready["ready_at"] and ready["expires_at"]
   assert [m["to"] for m in t["mails"]] == [t["email"], t["email"]]
   for mail in t["mails"]:
-    assert "http" not in mail["text"] and "token" not in mail["text"]
+    assert re.findall(r'href="([^"]*)"', mail["html"]) == [config.APP_URL]      # the home page, never the archive
+    assert "token" not in mail["html"]
   again = _ask(t)
   assert (again.status_code, again.json()["detail"]["code"]) == (429, "DATA_EXPORT_TOO_SOON") and again.json()["detail"]["retry_at"]
   actions = [r["action"] for r in await db_execute(

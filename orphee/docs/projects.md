@@ -460,8 +460,10 @@ vidéos et les partages :
 | Lien | Page |
 |---|---|
 | `{APP_URL}/studio/{project_id}?step=selection` | reprendre un projet à une étape |
-| `{APP_URL}/videos/{video_id}` | une vidéo dans Mes vidéos |
-| `{APP_URL}/videos` | Mes vidéos |
+| `{APP_URL}/library/{video_id}` | une vidéo de la Bibliothèque |
+| `{APP_URL}/library` | la Bibliothèque |
+| `{APP_URL}/me?tab=preferences` | les réglages des mails (le front ignore encore `tab`) |
+| `{APP_URL}/admin/{status,costs,storage}` | les pages d'administration liées par les alertes |
 | `{APP_URL}/v/{token}` | page publique d'un partage (appelle `/shared/{token}`) |
 
 ## Limites

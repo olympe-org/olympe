@@ -96,8 +96,7 @@ async def close_abandoned_downloads() -> int:
     fsops.delete_quietly(paths.job_dir(job["user_id"], job["id"]), "téléchargement interrompu")
     # No mail for an old leftover: only for what has just happened.
     if job["status"] == job_store.FAILED and job["recent"]:
-      await send_video_failed(job["user_id"], job["id"], job["title"] or job["id"], job_store.INTERRUPTED_MESSAGE,
-                              clip_count=1, template="download")
+      await send_video_failed(job["user_id"], job["id"], job["title"] or job["id"], job_store.INTERRUPTED_MESSAGE)
   return len(closed)
 
 

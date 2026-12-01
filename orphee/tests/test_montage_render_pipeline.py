@@ -125,12 +125,12 @@ async def test_batch_mail_waits_for_every_render_and_is_sent_once(store, mails, 
 
 
 async def test_batch_email_content_lists_successes_with_links_and_failures_with_action():
-  html = email_service.montage_batch_email_html("Lot", [
+  mail = email_service.montage_batch_mail("Lot", [
     {"id": "r1", "status": "done", "title": "Super clip", "duration_seconds": 42},
     {"id": "r2", "status": "failed", "title": "Raté", "error": "Plateforme bloquée", "error_action": "Réessaie plus tard."},
   ])
-  assert "1 vidéo(s) prête(s) sur 2" in html and "/montage/videos/r1/file?token=" in html
-  assert "Plateforme bloquée" in html and "Réessaie plus tard." in html
+  assert mail.subject == "🎬 1 vidéo prête sur 2 — Lot" and "/library/r1" in mail.html
+  assert "Plateforme bloquée" in mail.html and "réessaie plus tard" in mail.html
 
 
 @pytest.fixture(scope="module")

@@ -7988,6 +7988,20 @@
           }
         }
       }
+    },
+    "/mail-assets/logo.png": {
+      "get": {
+        "tags": [
+          "mail-assets"
+        ],
+        "summary": "Mail Logo",
+        "operationId": "mail_logo_mail_assets_logo_png_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          }
+        }
+      }
     }
   },
   "components": {

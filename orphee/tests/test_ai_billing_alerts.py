@@ -128,10 +128,11 @@ async def test_one_warning_at_80_percent_then_one_mail_at_the_cap(money):
   assert money.sent == []
   await budget.record_cost("gemini_whisper", 0.1)                        # exactly 80 %
   await budget.record_cost("verify", 0.5)
-  assert _subjects(money) == ["⚠️ Plafond budgétaire journalier : 80 % atteints"]
-  assert "8.00 $" in money.sent[0]["html"] and "10.00 $" in money.sent[0]["html"]
+  assert _subjects(money) == ["⚠️ Budget IA du jour : 80 % atteints"]
+  assert "8,00 $ sur 10 $" in money.sent[0]["html"]
   await budget.record_cost("verify", 2)
-  assert _subjects(money)[1:] == ["🚨 Plafond budgétaire journalier atteint"]
+  assert _subjects(money)[1:] == ["🚨 Budget IA du jour atteint : analyses refusées"]
+  assert "10,50 $ sur 10 $" in money.sent[1]["html"]                      # the real spending, past the cap
   for _ in range(3):                                                     # refused launches add nothing
     assert (await budget.check_budget_caps()).code == "BUDGET_CAP_REACHED"
   assert len(money.sent) == 2
@@ -140,13 +141,13 @@ async def test_one_warning_at_80_percent_then_one_mail_at_the_cap(money):
 async def test_day_and_month_are_warned_separately_and_a_new_period_again(money):
   await money.caps(10, 20)
   await budget.record_cost("gemini_whisper", 8.5)
-  assert _subjects(money) == ["⚠️ Plafond budgétaire journalier : 85 % atteints"]
+  assert _subjects(money) == ["⚠️ Budget IA du jour : 85 % atteints"]
   await db_execute("UPDATE orphee_global_cost_log SET occurred_at = date_trunc('month', now() AT TIME ZONE 'UTC') "
                    "AT TIME ZONE 'UTC'")
   await db_execute("DELETE FROM orphee_circuit_breaker_state WHERE resource_name LIKE 'budget%%'")
   money.sent.clear()
   await budget.record_cost("gemini_whisper", 8.5)                        # 17 $ in the month
-  assert "⚠️ Plafond budgétaire mensuel : 85 % atteints" in _subjects(money)
+  assert "⚠️ Budget IA du mois : 85 % atteints" in _subjects(money)
   # yesterday's claim does not silence today
   await db_execute("INSERT INTO orphee_circuit_breaker_state (resource_name) VALUES ('budget_daily_cap_warning:2000-01-01') "
                    "ON CONFLICT DO NOTHING")
@@ -156,7 +157,7 @@ async def test_day_and_month_are_warned_separately_and_a_new_period_again(money)
 async def test_going_past_the_cap_at_once_sends_the_cap_mail_only(money):
   await money.caps(10, 0)
   await budget.record_cost("gemini_whisper", 25)
-  assert _subjects(money) == ["🚨 Plafond budgétaire journalier atteint"]
+  assert _subjects(money) == ["🚨 Budget IA du jour atteint : analyses refusées"]
 
 
 async def test_workers_recording_together_send_one_warning(money):
@@ -189,7 +190,7 @@ async def test_billing_status_shows_the_caps_set_in_the_admin(money):
 
 
 @pytest.mark.parametrize("provider,company,usage", [
-  ("OpenAI", "OpenAI", "Whisper"), ("Gemini", "Gemini", "détection"),
+  ("OpenAI", "OpenAI", "transcription"), ("Gemini", "Gemini", "détection"),
   ("Gemini (verify)", "Gemini", "vérification"), ("Gemini (traduction)", "Gemini", "traduction"),
 ])
 async def test_the_breaker_mails_once_per_opening_and_names_the_provider(money, provider, company, usage):

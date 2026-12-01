@@ -34,7 +34,7 @@ _PUBLICATION = {"title": "volé"}
 ROUTES = {
   # public
   "GET /health": PUBLIC, "GET /metrics": PUBLIC, "GET /status": PUBLIC, "GET /clipper/costs": PUBLIC,
-  "GET /montage/fonts/{key}": PUBLIC, "GET /jobs/preview": PUBLIC, "POST /access-requests": PUBLIC,
+  "GET /montage/fonts/{key}": PUBLIC, "GET /mail-assets/logo.png": PUBLIC, "GET /jobs/preview": PUBLIC, "POST /access-requests": PUBLIC,
   "POST /auth/login": PUBLIC, "POST /auth/password/forgot": PUBLIC, "POST /auth/password/reset": PUBLIC,
   "POST /auth/email/confirm": PUBLIC, "GET /shared/{token}": PUBLIC, "GET /shared/{token}/file": PUBLIC,
   "GET /shared/{token}/download": PUBLIC, "GET /shared/{token}/thumbnail": PUBLIC,

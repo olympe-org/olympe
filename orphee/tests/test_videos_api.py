@@ -96,7 +96,7 @@ async def test_one_list_mixes_renders_and_downloads_with_their_status_and_expiry
   assert (clip["width"], clip["height"], clip["duration_seconds"], clip["file_size_bytes"]) == (1080, 1920, 30.0, 1000)
   expires = datetime.fromisoformat(clip["expires_at"]) - datetime.fromisoformat(clip["finished_at"])
   assert expires.days == 30                                                    # finished_at + retention (30 days)
-  assert clip["link"] == f"https://vexia.studio/videos/{render}" and clip["project_id"] is None and clip["share"] is None
+  assert clip["link"] == f"https://vexia.studio/library/{render}" and clip["project_id"] is None and clip["share"] is None
   assert body["media_expires_at"]
 
 

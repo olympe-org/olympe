@@ -1,25 +1,62 @@
 """E-mails about videos about to leave, or removed from, the server."""
-import html
-from ... import deeplinks
-from ...config import RESEND_API_KEY
-from .common import _clipper_wrap, _fmt_date_fr, _get_user_email, _recipient, deliver
+from ... import admin_settings, deeplinks
+from ...config import RESEND_API_KEY, STORAGE_RENDER_EXPIRY_NOTICE_DAYS
+from . import design, formats
+from .common import _get_user_email, _recipient, deliver
 
 
-def render_expiry_notice_email_html(renders: list[dict]) -> str:
-  """Body of the "videos about to leave the server" e-mail (pure function)."""
-  items = "".join(
-    f"<li><a href=\"{html.escape(deeplinks.video_url(str(r['id'])))}\" style=\"color:#8ab4ff;\">"
-    f"<strong>{html.escape(r.get('title') or 'Vidéo')}</strong></a> — "
-    f"retirée du serveur le {_fmt_date_fr(r['expires_at'])}</li>"
-    for r in renders
+def expiry_notice_mail(renders: list[dict], notice_days: float) -> design.Mail:
+  """`notice_days` is the setting: how long before their removal videos are announced."""
+  count = len(renders)
+  one = count == 1
+  days = f"{formats.whole_or(notice_days, 1)} {formats.plural(notice_days, 'jour', 'jours')}"
+  first_removal = formats.day(min(r["expires_at"] for r in renders))
+  keep = ("Pour la garder : {download}, ou {pin} pour qu'elle ne soit jamais retirée." if one
+          else "Pour les garder : {download}, ou {pin} pour qu'elles ne soient jamais retirées.")
+  return design.render(
+    subject=f"⏳ {count} {formats.plural(count, 'vidéo bientôt retirée', 'vidéos bientôt retirées')} du serveur",
+    preheader=(f"Télécharge-la ou épingle-la d'ici le {first_removal}." if one
+               else f"Télécharge-les ou épingle-les d'ici le {first_removal}."),
+    color=design.AMBER, status=formats.plural(count, "Bientôt retirée", "Bientôt retirées"),
+    title="Ta vidéo va être {mark}" if one else f"{count} vidéos vont être {{mark}}",
+    highlight=formats.plural(count, "retirée", "retirées"),
+    blocks=[
+      design.paragraph(f"Cette vidéo sera retirée du serveur dans {days} :" if one
+                       else f"Ces vidéos seront retirées du serveur dans {days} :"),
+      design.rows([design.item(r.get("title") or "Vidéo", f"Retirée le {formats.day(r['expires_at'])}",
+                               deeplinks.video_url(str(r["id"]))) for r in renders]),
+      design.paragraph(design.phrase(keep, download=design.strong("télécharge-la" if one else "télécharge-les"),
+                                     pin=design.strong("épingle-la" if one else "épingle-les"))),
+      design.note("Même retirée, elle reste dans ta Bibliothèque avec ses réglages : tu pourras la régénérer à tout moment."
+                  if one else
+                  "Même retirées, elles restent dans ta Bibliothèque avec leurs réglages : tu pourras les régénérer à tout moment.",
+                  gap=14),
+      design.button("Ouvrir ma Bibliothèque", deeplinks.my_videos_url()),
+    ],
+    reason=design.EXPIRY,
   )
-  body = (
-    f"<p>{'Cette vidéo sera retirée' if len(renders) == 1 else 'Ces vidéos seront retirées'} du serveur dans quelques jours :</p>"
-    f"<ul>{items}</ul>"
-    "<p>Télécharge-les d'ici là, ou <strong>épingle-les</strong> pour qu'elles ne soient jamais retirées. Elles restent "
-    "dans « Mes vidéos » avec leur scène, et tu peux les <strong>régénérer à tout moment</strong> depuis l'app.</p>"
+
+
+def eviction_mail(count: int) -> design.Mail:
+  """Neutral wording: the files may be renders or downloads. "Régénérer" is the app's button."""
+  one = count == 1
+  removed = design.strong("ta vidéo la plus ancienne" if one else f"tes {count} vidéos les plus anciennes")
+  return design.render(
+    subject=f"📦 {count} {formats.plural(count, 'ancienne vidéo retirée', 'anciennes vidéos retirées')} du serveur",
+    preheader=("Elle reste dans ta Bibliothèque, et tu peux la régénérer." if one
+               else "Elles restent dans ta Bibliothèque, et tu peux les régénérer."),
+    color=design.GREY, status="Place libérée", title="On a fait de la {mark}", highlight="place",
+    blocks=[
+      design.paragraph(design.phrase(
+        "Ton espace était plein : on a retiré du serveur le fichier de {removed}. "
+        "Tes vidéos épinglées n'ont pas été touchées.", removed=removed)),
+      design.paragraph("Elle reste dans ta Bibliothèque, avec ses réglages. Pour la récupérer, ouvre-la et choisis « Régénérer »."
+                       if one else
+                       "Elles restent dans ta Bibliothèque, avec leurs réglages. Pour en récupérer une, ouvre-la et choisis « Régénérer »."),
+      design.button("Ouvrir ma Bibliothèque", deeplinks.my_videos_url()),
+    ],
+    reason=design.EVICTION,
   )
-  return _clipper_wrap("Tes vidéos vont être retirées du serveur", body)
 
 
 async def send_render_expiry_notice(user_id: str, renders: list[dict]) -> None:
@@ -28,17 +65,8 @@ async def send_render_expiry_notice(user_id: str, renders: list[dict]) -> None:
   email_addr = await _recipient(user_id, "expiry")
   if not email_addr:
     return
-  await deliver([email_addr], f"⏳ {len(renders)} vidéo(s) bientôt retirée(s) du serveur", render_expiry_notice_email_html(renders))
-
-
-def render_eviction_email_html(count: int) -> str:
-  body = (
-    f"<p>{count} ancienne(s) vidéo(s) {'a été retirée' if count == 1 else 'ont été retirées'} du serveur pour faire de la place, "
-    "<strong>régénérable(s) à tout moment</strong>.</p>"
-    f'<p><a href="{html.escape(deeplinks.my_videos_url())}" style="color:#8ab4ff;">Elles restent dans « Mes vidéos »</a> '
-    "avec leur scène : un clic sur « Régénérer » relance le rendu.</p>"
-  )
-  return _clipper_wrap("Anciennes vidéos retirées du serveur", body)
+  notice_days = await admin_settings.get_effective("storage_render_expiry_notice_days", STORAGE_RENDER_EXPIRY_NOTICE_DAYS)
+  await deliver([email_addr], *expiry_notice_mail(renders, float(notice_days)))
 
 
 async def send_render_eviction_notice(user_id: str, count: int) -> None:
@@ -47,4 +75,4 @@ async def send_render_eviction_notice(user_id: str, count: int) -> None:
   email_addr = await _get_user_email(user_id)
   if not email_addr:
     return
-  await deliver([email_addr], f"📦 {count} ancienne(s) vidéo(s) retirée(s) du serveur — régénérables à tout moment", render_eviction_email_html(count))
+  await deliver([email_addr], *eviction_mail(count))

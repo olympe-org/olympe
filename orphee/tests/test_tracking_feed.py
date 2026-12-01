@@ -113,8 +113,8 @@ async def test_the_result_link_points_to_my_videos_or_to_the_selection_step_of_t
   orphan_analysis = await _analysis(db_user, "analyzed", finished_hours_ago=1)
   running = await _job(db_user)
   items = _by_id(api.get("/tracking/active").json())
-  assert items[job]["result_url"] == f"https://vexia.studio/videos/{job}"
-  assert items[render]["result_url"] == f"https://vexia.studio/videos/{render}"
+  assert items[job]["result_url"] == f"https://vexia.studio/library/{job}"
+  assert items[render]["result_url"] == f"https://vexia.studio/library/{render}"
   assert items[analysis]["result_url"] == f"https://vexia.studio/studio/{project}?step=selection"
   assert items[orphan_analysis]["result_url"] is None            # no project: the front has no page for this result
   assert items[running]["result_url"] is None                    # no result until it is finished
@@ -215,7 +215,7 @@ async def test_the_stream_sends_my_active_tasks_then_each_creation_progress_and_
   events = _events(frames)
   render_events = [e for e in events if e["id"] == running]
   assert [e["progress"] for e in render_events][:2] == [0.25, 0.8]
-  assert render_events[-1]["status"] == "done" and render_events[-1]["result_url"].endswith(f"/videos/{running}")   # end + link
+  assert render_events[-1]["status"] == "done" and render_events[-1]["result_url"].endswith(f"/library/{running}")   # end + link
   assert any(e["id"] == new_job["id"] and e["kind"] == "download" and e["title"] == "Nouveau" for e in events)      # creation
   assert all(ENVELOPE_KEYS <= set(e) for e in events)
   sent = [(e["id"], e["status"], e["progress"]) for e in events]

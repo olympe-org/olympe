@@ -1,6 +1,8 @@
 """Lot 2, account: access requests, login, passwords, e-mail, devices, deletion, credits, statistics,
 preferences. Real database (migration 86); mails are captured, nothing leaves the machine."""
+import html
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 
@@ -39,8 +41,9 @@ async def clean_public_tables():
 def mails(monkeypatch):
   sent = []
 
-  async def capture(to, subject, intro, link, label, minutes):
-    sent.append({"to": to, "subject": subject, "link": link})
+  async def capture(to, mail):
+    link = html.unescape(re.search(r'href="([^"]*\?token=[^"]*)"', mail.html).group(1))
+    sent.append({"to": to, "subject": mail.subject, "link": link})
 
   monkeypatch.setattr(emails, "_send", capture)
   return sent
