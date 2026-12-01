@@ -2,12 +2,13 @@
 
 Values come from the admin settings (`credit_cost_<action>`), falling back to the defaults below.
 
-IMPORTANT: the consumption rule is NOT changed here. Today only an AI analysis debits credits
-(1 per successful analysis, period quota first then bonus: see clipper_store); renders, subtitles and
-downloads are free (they have limits, not credit costs). The final grid is not decided yet:
-`charged` says whether an action really debits credits today, and the `credit_cost_*` settings are
-declared "not wired" in the admin (read-only) until consumption reads them, so a cost different from
-the one debited is never shown."""
+Only an AI analysis debits credits: `credit_cost_analysis` credits PER MINUTE analysed, rounded up to
+the minute, period quota first then bonus (see clipper_store). Renders, subtitles and downloads are free
+(they have limits, not credit costs). `analysis_credits` is the ONE function that prices an analysis: the
+launch check, the announced cost and the debit all use its result, which is stored on the source when it is
+launched. The `credit_cost_*` settings are read-only in the admin (the grid is set in code or by
+environment), so a cost different from the one debited is never shown."""
+import math
 from typing import Optional
 
 from . import admin_settings, config
@@ -21,9 +22,32 @@ LABELS = {
   "download": "Téléchargement d'une vidéo",
 }
 # What the cost is "per": an analysis, a render, a subtitled clip, a download.
-PER = {"analysis": "analysis", "render": "render", "subtitles_per_clip": "subtitled_clip", "download": "download"}
-# Does the action debit credits today? (stays as is until the grid is decided)
+PER = {"analysis": "minute", "render": "render", "subtitles_per_clip": "subtitled_clip", "download": "download"}
+# Does the action debit credits?
 CHARGED_TODAY = {"analysis": True, "render": False, "subtitles_per_clip": False, "download": False}
+
+
+def analysis_minutes(seconds: float) -> int:
+  """Minutes counted for `seconds` of video: rounded up to the minute (a started minute is due)."""
+  return math.ceil(round(seconds, 3) / 60) if seconds > 0 else 0
+
+
+def analysis_seconds(start: Optional[float], end: Optional[float], duration: Optional[float]) -> Optional[float]:
+  """What an analysis counts: the range asked (`end - start`), else the whole video; None if unknown."""
+  if start is not None and end is not None:
+    return float(end) - float(start)
+  return float(duration) if duration else None
+
+
+def analysis_credits(seconds: float, per_minute: int) -> int:
+  """THE price of an analysis of `seconds`: `per_minute` credits per minute, rounded up to the minute."""
+  return analysis_minutes(seconds) * per_minute
+
+
+async def analysis_quote(seconds: float) -> dict:
+  per_minute = await cost_of("analysis")
+  return {"seconds": seconds, "minutes": analysis_minutes(seconds), "credits_per_minute": per_minute,
+          "credits": analysis_credits(seconds, per_minute)}
 
 
 def setting_key(action: str) -> str:
@@ -31,7 +55,7 @@ def setting_key(action: str) -> str:
 
 
 def defaults() -> dict[str, int]:
-  return {"analysis": config.CLIPPER_ANALYSIS_CREDIT_COST, "render": 0, "subtitles_per_clip": 0, "download": 0}
+  return {"analysis": config.CLIPPER_ANALYSIS_CREDITS_PER_MINUTE, "render": 0, "subtitles_per_clip": 0, "download": 0}
 
 
 async def cost_of(action: str) -> int:

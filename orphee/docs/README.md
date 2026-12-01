@@ -11,6 +11,7 @@ Tous ces documents décrivent le code **actuel** : les mettre à jour avec lui.
 | [compte.md](compte.md) | connexion, appareils, préférences, archive des données, suppression du compte |
 | [administration.md](administration.md) | séparation des accès, routes admin, annulations, état du service |
 | [telechargements.md](telechargements.md) | qualité, essais, passages, plateformes |
+| [offres.md](offres.md) | offres, crédits à la minute, ce qui reste à décider avant le paiement |
 | [projects.md](projects.md) | projets, Bibliothèque, régénération, partage, suivi, recherche YouTube |
 | [montage_scene_v1.md](montage_scene_v1.md) | format d'une scène et routes de montage |
 | [storage.md](storage.md) | fichiers, durées de conservation, quotas, espace disque |

@@ -66,8 +66,8 @@ async def test_already_consumed_source_short_circuits_before_any_quota_write(mon
 async def test_first_execution_proceeds_past_the_guard(monkeypatch):
   conn = _patch_connect(monkeypatch, fetchone_results=[
     {"id": "source-1"},
-    {"clipper_monthly_quota": 5},  # SELECT quota FOR UPDATE
-    {"analyses_succeeded": 0},
+    {"clipper_monthly_quota": 5, "clipper_bonus_credits": 0},  # SELECT quota, bonus FOR UPDATE
+    {"credits_consumed": 0},
   ])
 
   await clipper_store.db_record_success(

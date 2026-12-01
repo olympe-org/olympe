@@ -33,7 +33,7 @@ def api(settings):
 # ── Pur ─────────────────────────────────────────────────────────────────────
 
 def test_the_defaults_match_what_is_really_charged_today():
-  assert credit_costs.defaults() == {"analysis": 1, "render": 0, "subtitles_per_clip": 0, "download": 0}
+  assert credit_costs.defaults() == {"analysis": 2, "render": 0, "subtitles_per_clip": 0, "download": 0}
   assert credit_costs.CHARGED_TODAY == {"analysis": True, "render": False, "subtitles_per_clip": False, "download": False}
 
 
@@ -55,7 +55,7 @@ def test_a_render_quote_adds_the_render_and_the_subtitles_of_each_subtitled_clip
 def test_the_costs_are_returned_per_action_with_whether_they_are_charged(api):
   body = api.get("/clipper/costs").json()
   assert body["unit"] == "credits" and set(body["actions"]) == {"analysis", "render", "subtitles_per_clip", "download"}
-  assert body["actions"]["analysis"] == {"credits": 1, "label": "Analyse IA d'une vidéo", "per": "analysis", "charged": True}
+  assert body["actions"]["analysis"] == {"credits": 2, "label": "Analyse IA d'une vidéo", "per": "minute", "charged": True}
   assert body["actions"]["render"]["credits"] == 0 and body["actions"]["render"]["charged"] is False
   assert "render_quote" not in body
 
@@ -83,29 +83,30 @@ def test_the_costs_never_expose_dollars_or_tokens(api):
 
 
 async def test_the_cost_shown_in_the_config_and_in_confirmations_is_the_same_one(settings):
-  """`credits_per_analysis` (config) and the project confirmations' cost both go through `cost_of`."""
+  """`credits_per_minute` (config) and the project confirmations' cost both go through `cost_of`."""
   settings["credit_cost_analysis"] = 4
   assert await credit_costs.cost_of("analysis") == 4
   import inspect
   from app.projects import service
   from app.routers import montage
-  assert "credit_costs.cost_of" in inspect.getsource(service.source_update_impacts)
+  from app.projects import sources
+  assert "credit_costs.cost_of" in inspect.getsource(sources._reanalysis_credits)
   assert "credit_costs.cost_of" in inspect.getsource(montage.get_montage_config)
 
 
 # ── Admin settings and consumption ───────────────────────────────────────────
 
-def test_the_cost_settings_exist_but_are_read_only_until_consumption_reads_them():
+def test_the_cost_settings_exist_but_are_read_only():
   for action in credit_costs.ACTIONS:
     validator, fallback, active = admin_router._REGISTRY[credit_costs.setting_key(action)]
-    assert active is False                                                       # not wired: a PUT is refused
+    assert active is False                                                       # read-only: a PUT is refused
     validator(0)
     with pytest.raises(ValueError):
       validator(-1)
 
 
-def test_the_consumption_rule_is_untouched():
-  """Nothing in credit consumption reads the costs: 1 per successful analysis, as before."""
+def test_the_debit_never_recomputes_the_price():
+  """The store debits the price fixed at launch (stored on the source): it never reads the cost settings."""
   with open(clipper_store.__file__, encoding="utf-8") as f:
     source = f.read()
   assert "credit_costs" not in source and "credit_cost_" not in source

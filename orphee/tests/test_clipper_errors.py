@@ -24,8 +24,8 @@ def test_source_private_is_permanent_retry_is_pointless():
   assert error_kind_for_code("SOURCE_PRIVATE") == "permanent"
 
 
-def test_quota_exceeded_is_permanent():
-  assert error_kind_for_code("QUOTA_EXCEEDED") == "permanent"
+def test_a_range_past_the_limit_is_permanent():
+  assert error_kind_for_code("VIDEO_TOO_LONG") == "permanent"
 
 
 def test_ai_unavailable_is_transient():

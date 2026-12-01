@@ -90,9 +90,9 @@ _REGISTRY: dict[str, tuple[Any, Any, bool]] = {
   # YouTube search (youtube_search.py): cache lifetime, and real searches per hour and user.
   "youtube_search_cache_ttl_hours":     (_positive_number, YOUTUBE_SEARCH_CACHE_TTL_HOURS, True),
   "youtube_search_user_limit_per_hour": (_non_negative_number, YOUTUBE_SEARCH_USER_LIMIT_PER_HOUR, True),
-  # Credit costs (credit_costs.py), read by `GET /clipper/costs`. NOT wired: consumption does not read them
-  # (1 credit per successful analysis, everything else free) and the grid is not decided yet, so they are
-  # read-only while they have no effect, to never show a cost that would not be debited.
+  # Credit costs (credit_costs.py), read by `GET /clipper/costs` and by the debit: `credit_cost_analysis` is
+  # per MINUTE analysed. Read-only for now (the grid is set by environment, not live), so that the cost
+  # announced to a user never differs from the one debited.
   **{credit_costs.setting_key(action): (_non_negative_number, default, False) for action, default in credit_costs.defaults().items()},
   "clipper_default_monthly_quota":      (_non_negative_number, 0, True),
   # Storage: retention, disk thresholds, quotas and estimates (storage/settings.py, docs/storage.md).

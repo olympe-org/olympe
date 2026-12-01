@@ -4,6 +4,8 @@ from typing import Optional
 from fastapi import APIRouter, Query
 
 from .. import credit_costs
+from ..config import CLIPPER_MAX_ANALYSIS_SECONDS
+from ..http_errors import api_error
 
 router = APIRouter()
 
@@ -19,3 +21,16 @@ async def get_costs(
   With `clips` (and `subtitled_clips`), `render_quote` prices one specific render. Read from the admin
   settings: the front never hard-codes a cost."""
   return await credit_costs.table_view(clips, subtitled_clips)
+
+
+@router.get("/costs/analysis")
+async def get_analysis_cost(
+  seconds: float = Query(..., gt=0, description="Duration to analyse: the passage asked, else the whole video"),
+):
+  """PUBLIC. The price of analysing `seconds` of video, BEFORE launching: `{seconds, minutes, credits_per_minute,
+  credits}`. It is the very function that fixes the price at launch and sets the debit, so the cost shown is the
+  cost charged. `400 VIDEO_TOO_LONG` past the longest analysis (`max_seconds`)."""
+  if seconds > CLIPPER_MAX_ANALYSIS_SECONDS:
+    raise api_error(400, "VIDEO_TOO_LONG", f"Une analyse dure {CLIPPER_MAX_ANALYSIS_SECONDS // 60} minutes au plus.",
+                    max_seconds=CLIPPER_MAX_ANALYSIS_SECONDS)
+  return await credit_costs.analysis_quote(seconds)

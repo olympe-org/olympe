@@ -24,7 +24,7 @@ rien n'est appliqué tout seul. Cette requête ne modifie rien :
 docker exec -i olympe-athena sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < orphee/docs/etat_migrations.sql
 ```
 
-`origin/main` s'arrête à la migration 78 : une base issue de cette version a besoin des migrations **79 à 95**.
+`origin/main` s'arrête à la migration 78 : une base issue de cette version a besoin des migrations **79 à 97**.
 
 ## 3. Appliquer, dans l'ordre, **avant** de démarrer le nouveau code
 
@@ -54,14 +54,16 @@ docker exec -i olympe-athena sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" 
 | 93 | dimensions des téléchargements | ces dimensions |
 | 94 | durée comptée de chaque téléchargement (limite de 3 h) | ces durées |
 | 95 | revenu non saisi = `NULL` (le `0` par défaut devient `NULL`, une seule fois) | rien : `NULL` redevient `0` |
+| 96 | crédits à la minute : prix gardé par analyse, crédits débités par période | ces deux informations (les soldes ne bougent pas) |
+| 97 | **données, une seule fois** : crédits des comptes existants × 60 (une analyse valait 1 crédit, elle en vaut 60) | divise par 60 (exact tant qu'aucune analyse n'a été débitée au nouveau prix) |
 
 Les retours arrière se lancent à la main, **du plus grand numéro au plus petit**. La 88 peut être appliquée plus tard,
-ou pas du tout. Les migrations 85, 86, 87, 89 et **94** sont indispensables à la connexion, à la Bibliothèque et aux
+ou pas du tout. Les migrations 85, 86, 87, 89, **94** et **96** sont indispensables à la connexion, à la Bibliothèque et aux
 téléchargements ; les autres le sont à leur fonction.
 
 **Vérifié** sur une base PostgreSQL 16 jetable, presque vide : 79 à 93 s'appliquent et se rejouent sans changer la
 structure, et les retours arrière de 93 à 79 rendent exactement celle de la migration 78. **Pas essayé sur de vraies
-données.** Pour 94 et 95 : application, rejeu et retour arrière vérifiés de la même façon, un `0` saisi après coup reste.
+données.** Pour 94 à 97 : application, rejeu et retour arrière vérifiés de la même façon, un `0` saisi après coup reste.
 
 > **Mails : attendre le front.** « Gérer mes mails » mène à `/me?tab=preferences`, que le front ouvre aujourd'hui sur
 > l'onglet Général. Ne pas mettre en ligne les mails qui portent ce lien avant sa correction.

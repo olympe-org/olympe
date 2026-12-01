@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
-from .. import clipper_store, downloads, task_cancel, task_queue
+from .. import clipper_store, credit_costs, downloads, task_cancel, task_queue
 from ..auth import require_auth
 from ..clipper_task_handler import (
   EXTRACT_TRANSCRIBE_TASK_TYPE as CLIPPER_EXTRACT_TRANSCRIBE_TASK_TYPE,
@@ -131,11 +131,19 @@ async def get_credits(user: dict = Depends(require_auth)):
     "bonus":               credits["bonus"],
     "remaining":           credits["remaining"],
     "analyses_this_period": credits["analyses_succeeded"],
+    "credits_used_this_period": credits["credits_consumed"],
     "clips_generated":     credits["clips_generated"],
     "minutes_analyzed":    credits["minutes_analyzed"],
     "period_start":        credits["period_start"].isoformat(),
     "period_end":          credits["period_end"].isoformat(),
   }
+
+
+def _insufficient_credits(cost: int, balance: int) -> HTTPException:
+  return api_error(
+    402, "INSUFFICIENT_CREDITS",
+    f"Cette analyse coûte {cost} crédits et il t'en reste {balance}.",
+    action="Choisis une plage plus courte, ou ajoute des crédits.", cost=cost, balance=balance)
 
 
 @router.post("/sources", status_code=201)
@@ -167,9 +175,12 @@ async def create_source(
     _raise(e)
     return  # pragma: no cover
 
+  # Cheap refusal first, before reading the link: not even one minute can be paid. The exact check follows
+  # the range, which sets the price.
   credits = await clipper_store.db_get_quota_and_remaining(user_id)
-  if credits["remaining"] <= 0:
-    _raise(ClipperError("QUOTA_EXCEEDED", "Plus de crédits d'analyse IA disponibles pour ce compte (quota + bonus épuisés)."))
+  per_minute = await credit_costs.cost_of("analysis")
+  if credits["remaining"] < per_minute:
+    raise _insufficient_credits(per_minute, credits["remaining"])
 
   try:
     info = await yt_dlp.get_source_info(url, apply_proxy=platform in YTDLP_PROXY_PLATFORMS)
@@ -189,6 +200,11 @@ async def create_source(
     _raise(e)
     return  # pragma: no cover
 
+  # The price of THIS analysis, fixed now and debited as is when it succeeds (never recomputed later).
+  cost = credit_costs.analysis_credits(end_s - start_s, per_minute)
+  if credits["remaining"] < cost:
+    raise _insufficient_credits(cost, credits["remaining"])
+
   audio_language_used, audio_language_fallback = resolve_audio_language(
     body.audio_language, info["audio_tracks"],
   )
@@ -200,7 +216,7 @@ async def create_source(
     title=info["title"], duration_seconds=info["duration"], thumbnail_url=info["thumbnail"],
     channel_id=info["channel_id"], channel_name=info["channel_name"],
     requested_start_seconds=start_s, requested_end_seconds=end_s,
-    transcribe=body.transcribe, project_id=str(project["id"]) if project else None,
+    transcribe=body.transcribe, project_id=str(project["id"]) if project else None, analysis_credits=cost,
   )
   if project:
     await projects.attach_analysis(project, {**source, "id": source["source_id"], "channel_name": info["channel_name"], "thumbnail_url": info["thumbnail"]}, start_s, end_s)

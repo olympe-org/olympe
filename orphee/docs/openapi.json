@@ -3899,6 +3899,70 @@
         }
       }
     },
+    "/clipper/costs/analysis": {
+      "get": {
+        "tags": [
+          "clipper"
+        ],
+        "summary": "Get Analysis Cost",
+        "description": "PUBLIC. The price of analysing `seconds` of video, BEFORE launching: `{seconds, minutes, credits_per_minute,\ncredits}`. It is the very function that fixes the price at launch and sets the debit, so the cost shown is the\ncost charged. `400 VIDEO_TOO_LONG` past the longest analysis (`max_seconds`).",
+        "operationId": "get_analysis_cost_clipper_costs_analysis_get",
+        "parameters": [
+          {
+            "name": "seconds",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "Duration to analyse: the passage asked, else the whole video",
+              "title": "Seconds"
+            },
+            "description": "Duration to analyse: the passage asked, else the whole video"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/offers": {
+      "get": {
+        "tags": [
+          "offers"
+        ],
+        "summary": "Get Offers",
+        "description": "PUBLIC. The offers (Gratuit, Créateur, Pro), the top-up and the annual discount, in euro cents.\n`credits_period`: `once` (given at sign-up) or `monthly` (reset every month, no carry-over). Top-up credits\nnever expire. `analysis.credits_per_minute` is the rate of the analysis (2 per minute, rounded up).\nInformation only: no account is switched to an offer by this route.",
+        "operationId": "get_offers_offers_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/montage/config": {
       "get": {
         "tags": [

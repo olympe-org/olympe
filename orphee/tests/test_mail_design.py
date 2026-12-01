@@ -263,3 +263,10 @@ def test_the_logo_is_public_and_nothing_else_is_served():
   assert answer.content.startswith(b"\x89PNG") and design.logo_url().endswith("/mail-assets/logo.png")
   for other in ("layout.html", "../config.py", "%2e%2e%2fconfig.py"):
     assert client.get(f"/mail-assets/{other}").status_code == 404
+
+
+def test_the_eviction_notice_says_when_pinned_videos_went_too():
+  plain, pinned = email.eviction_mail(3), email.eviction_mail(3, pinned=2)
+  assert "Tes vidéos épinglées n'ont pas été touchées" in _seen(plain)
+  assert "dont 2 épinglées" in _seen(pinned) and "n'ont pas été touchées" not in _seen(pinned)
+  assert "dont 1 épinglée." in _seen(email.eviction_mail(2, pinned=1))

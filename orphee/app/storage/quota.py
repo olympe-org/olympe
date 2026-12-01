@@ -2,9 +2,11 @@
 
 Quota: 2 GB by default, set globally (`storage_user_quota_gb`) or per user. It NEVER blocks a
 render: when a batch ends over quota, the files of the OLDEST videos are removed (metadata and
-scene kept, regeneration offered) until back under it. Never a video younger than 24 h, being
+scene kept, regeneration offered) until back under it, PINNED VIDEOS INCLUDED (decision of 01/12: a
+pin protects from the retention period, not from the quota). Never a video younger than 24 h, being
 downloaded, or from the batch that just ended; if that is not enough the excess is tolerated. One
-summary e-mail per eviction.
+summary e-mail per eviction. `evict_for_user` is the rule to call wherever an account goes over its
+space (a downgrade to the free offer, an offer's limit).
 
 Limit: renders per day (Paris time), off by default (0 = unlimited), global with per user
 overrides, to react to abuse. A batch is accepted or refused as a WHOLE."""
@@ -55,6 +57,7 @@ class EvictionResult:
   freed_bytes: int
   over_quota_bytes: int      # excess left, and tolerated, after eviction
   mail_sent: bool = False
+  pinned: int = 0            # how many of the evicted videos were pinned
 
 
 async def evict_for_user(user: dict, protected_render_ids: list[str], policy: Optional[Policy] = None) -> EvictionResult:
@@ -69,12 +72,13 @@ async def evict_for_user(user: dict, protected_render_ids: list[str], policy: Op
 
   protected = {str(i) for i in protected_render_ids}
   evicted: list[str] = []
+  evicted_pinned = 0
   freed = 0
-  # Oldest first; the search already excludes videos younger than `eviction_min_age_hours` and those
-  # being read.
+  # Oldest first, pinned or not; the search already excludes videos younger than `eviction_min_age_hours`
+  # and those being read.
   protected_hours = max(policy.eviction_min_age_hours, QUOTA_PROTECTION_FLOOR_HOURS)
-  candidates = [("render", r) for r in await retention.find_expired_renders(0, user_id=user_id, only_before_age_hours=protected_hours)]
-  candidates += [("job", r) for r in await retention.find_expired_jobs(None, user_id=user_id, only_before_age_hours=protected_hours)]
+  candidates = [("render", r) for r in await retention.find_expired_renders(0, user_id=user_id, only_before_age_hours=protected_hours, include_pinned=True)]
+  candidates += [("job", r) for r in await retention.find_expired_jobs(None, user_id=user_id, only_before_age_hours=protected_hours, include_pinned=True)]
   candidates.sort(key=lambda c: c[1]["finished_at"])        # renders and plain downloads, oldest first
   for kind, row in candidates:
     if freed >= over:
@@ -85,15 +89,16 @@ async def evict_for_user(user: dict, protected_render_ids: list[str], policy: Op
     result = await purge([row], "quota", "evicted")
     if result.items:
       evicted.append(str(row["id"]))
+      evicted_pinned += bool(row.get("pinned"))
       freed += int(row.get("file_size_bytes") or result.freed_bytes or 0)
   mail_sent = False
   if evicted:
     try:
-      await email.send_render_eviction_notice(user_id, len(evicted))
+      await email.send_render_eviction_notice(user_id, len(evicted), pinned=evicted_pinned)
       mail_sent = True
     except Exception as e:  # the e-mail never undoes the eviction
       print(f"[storage] mail d'éviction non envoyé à {user_id} : {e}")
-  return EvictionResult(evicted, freed, max(over - freed, 0), mail_sent)
+  return EvictionResult(evicted, freed, max(over - freed, 0), mail_sent, evicted_pinned)
 
 
 async def get_user(user_id: str) -> Optional[dict]:

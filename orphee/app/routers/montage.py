@@ -129,7 +129,7 @@ async def get_montage_config(user: dict = Depends(require_auth)):
         "max_scene_bytes": config.PROJECT_SCENE_MAX_BYTES,
       },
     },
-    "analysis": {"credits_per_analysis": await credit_costs.cost_of("analysis"), "max_range_seconds": config.CLIPPER_MAX_ANALYSIS_SECONDS},
+    "analysis": {"credits_per_minute": await credit_costs.cost_of("analysis"), "max_range_seconds": config.CLIPPER_MAX_ANALYSIS_SECONDS},
     "videos": {
       "retention_days": policy.render_ttl_days,              # clips and montages
       "download_retention_days": policy.downloads.ttl_days,  # downloads

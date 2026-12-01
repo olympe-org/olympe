@@ -71,7 +71,7 @@ def analysis(monkeypatch):
   monkeypatch.setattr(projects_service, "attach_analysis", attach)
   monkeypatch.setattr(budget, "assert_launch_allowed", _async(None))
   patch_package(monkeypatch, clipper_store, "db_get_active_source_for_user", _async(None))
-  patch_package(monkeypatch, clipper_store, "db_get_quota_and_remaining", _async({"remaining": 5}))
+  patch_package(monkeypatch, clipper_store, "db_get_quota_and_remaining", _async({"remaining": 200}))
   patch_package(monkeypatch, clipper_store, "db_record_launch", launch)
   patch_package(monkeypatch, clipper_store, "create_source", create_source)
   patch_package(monkeypatch, clipper_store, "update_source", _async(None))
@@ -87,6 +87,7 @@ def test_an_analysis_launched_from_a_project_is_attached_to_it(analysis):
   assert state["created"][0]["project_id"] == PROJECT
   assert state["attached"] == [(PROJECT, "src-1", "https://img.example/t.jpg", 10.0, 200.0)]
   assert len(state["enqueued"]) == 1
+  assert state["created"][0]["analysis_credits"] == 8                       # 190 s = 4 minutes, 2 credits each
 
 
 def test_an_analysis_without_a_project_behaves_as_before(analysis):

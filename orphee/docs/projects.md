@@ -135,9 +135,9 @@ d'abord ce qui le serait, affiche le texte renvoyé, puis confirme :
 
 // changer la plage d'une source déjà analysée
 { "dry_run": true, "requires_confirmation": true,
-  "impacts": [ { "code": "analysis_outdated", "credits": 1, "message": "Changer la plage d'analyse demande une nouvelle analyse (1 crédit)." } ],
+  "impacts": [ { "code": "analysis_outdated", "credits": 68, "message": "Changer la plage d'analyse demande une nouvelle analyse (68 crédits)." } ],
   "kept":    [ { "code": "analysis_history", "message": "Les moments de l'ancienne analyse restent dans l'historique." } ],
-  "confirmation_message": "Changer la plage d'analyse demande une nouvelle analyse (1 crédit). Les moments de l'ancienne analyse restent dans l'historique. Continuer ?" }
+  "confirmation_message": "Changer la plage d'analyse demande une nouvelle analyse (68 crédits). Les moments de l'ancienne analyse restent dans l'historique. Continuer ?" }
 ```
 
 Codes d'`impacts` : `selections_discarded` (`count`), `analysis_detached`, `analysis_outdated`
@@ -196,7 +196,7 @@ dans une seule liste.
 |---|---|
 | `GET /videos` | Filtres : `kind`, `origin` (`clip`, `montage`, `download`), `shared`, `status` (`ready`, `expired`, `evicted`, `deleted`), `pinned`, `project_id`, `q`, `created_after/before`. Toujours MES vidéos, admin compris (`user_id` : `400`). Tri `sort` : `created_at` (défaut), `finished_at`, `title`, `duration`, `size`, `expires_at` ; `order` `asc`/`desc` ; `limit` 1–100, `offset`. Réponse : `{total, counts, items, media_expires_at}` (voir ci-dessous). |
 | `GET /videos/{id}` | Un élément ; pour un rendu, `render` = rendu complet (scène, avertissements) pour « Modifier » / « Régénérer ». |
-| `PUT /videos/{id}/pin` · `DELETE …/pin` | Épingle / désépingle. Une vidéo épinglée **n'expire jamais et n'est jamais évincée** (elle compte dans le quota). Idempotent. Réponse : `{pinned, pinned_count, pinned_max}`. |
+| `PUT /videos/{id}/pin` · `DELETE …/pin` | Épingle / désépingle. Une vidéo épinglée **n'expire jamais**, mais le quota la compte **et peut l'évincer**, comme une autre (la plus ancienne d'abord). Idempotent. Réponse : `{pinned, pinned_count, pinned_max}`. |
 | `POST /videos/{id}/play-url` | URL signée de lecture (`<video src>`, `Range` accepté ; `&download=1` pour télécharger), liée à l'utilisateur et à la vidéo. |
 | `POST /videos/{id}/regenerate` | Relance une vidéo dont le fichier n'est plus là (`201`) ; `409` si le fichier existe encore, si une régénération est en cours ou si elle est déjà faite (voir « Régénération »). |
 | `DELETE /videos/{id}/file` | Supprime le **fichier** (libère de l'espace) ; la vidéo reste dans la liste (`deleted`) et peut être régénérée. |
@@ -316,7 +316,7 @@ n'écrit aucun coût en dur. Les utilisateurs ne voient que des crédits (jamais
 // GET /clipper/costs?clips=4&subtitled_clips=2
 { "unit": "credits",
   "actions": {
-    "analysis":           { "credits": 1, "label": "Analyse IA d'une vidéo",      "per": "analysis",       "charged": true  },
+    "analysis":           { "credits": 2, "label": "Analyse IA d'une vidéo",      "per": "minute",         "charged": true  },
     "render":             { "credits": 0, "label": "Rendu d'une vidéo",           "per": "render",         "charged": false },
     "subtitles_per_clip": { "credits": 0, "label": "Sous-titres d'un clip",       "per": "subtitled_clip", "charged": false },
     "download":           { "credits": 0, "label": "Téléchargement d'une vidéo",  "per": "download",       "charged": false } },
@@ -325,17 +325,34 @@ n'écrit aucun coût en dur. Les utilisateurs ne voient que des crédits (jamais
                                    { "action": "subtitles_per_clip", "quantity": 2, "credits": 0 } ] } }
 ```
 
-- `charged` : l'action débite-t-elle des crédits **aujourd'hui** ? Seule l'analyse IA en débite (1 par
-  analyse réussie : quota de période d'abord, bonus ensuite) ; rendus, sous-titres et téléchargements sont
-  gratuits (ils ont des limites, pas de coût). La règle de consommation n'a pas changé : la grille définitive
-  n'est pas décidée.
+- `charged` : l'action débite-t-elle des crédits ? Seule l'analyse IA en débite ; rendus, sous-titres et
+  téléchargements sont gratuits (ils ont des limites, pas de coût). Voir « Analyse : crédits à la minute » plus bas.
 - `render_quote` (avec `clips`, et `subtitled_clips` ≤ `clips`) chiffre un rendu précis ; il vaut
   `render + subtitles_per_clip × subtitled_clips`.
 - Les valeurs viennent des réglages admin `credit_cost_analysis`, `credit_cost_render`,
   `credit_cost_subtitles_per_clip`, `credit_cost_download`. Ils sont **en lecture seule** (`active: false` dans
-  `GET /admin/settings`) tant que la consommation ne les lit pas : on n'affiche jamais un coût différent de celui
-  qui est débité. Le même coût sert à `GET /montage/config` (`analysis.credits_per_analysis`) et aux confirmations
-  de projet.
+  `GET /admin/settings`) : le tarif se règle par l'environnement, pour ne jamais afficher un coût différent de celui
+  qui est débité. `credit_cost_analysis` est un prix **par minute** (défaut 2, `CLIPPER_ANALYSIS_CREDITS_PER_MINUTE`).
+  Le même tarif sert à `GET /montage/config` (`analysis.credits_per_minute`) et aux confirmations de projet.
+
+### Analyse : crédits à la minute
+
+- **Règle** : 2 crédits par minute de vidéo analysée, **arrondie à la minute supérieure** (34 min 01 s = 35 min =
+  70 crédits). La durée comptée est celle de la plage demandée (`end - start`), sinon celle de la vidéo ; 1 h au plus
+  (`CLIPPER_MAX_ANALYSIS_SECONDS`), soit 120 crédits au maximum.
+- **Annoncer avant de lancer** : `GET /clipper/costs/analysis?seconds=2040` (public) →
+  `{seconds, minutes, credits_per_minute, credits}` (`{2040, 34, 2, 68}`). C'est la fonction même qui fixe le prix
+  au lancement : le coût affiché est le coût débité. Au-delà d'1 h : `400 VIDEO_TOO_LONG` (`max_seconds`).
+- **Au lancement** (`POST /clipper/sources`) : le prix de CETTE analyse est calculé et gardé sur la source
+  (`orphee_clipper_sources.analysis_credits`) ; solde insuffisant (quota du mois + bonus) :
+  `402 INSUFFICIENT_CREDITS {cost, balance}`, sans rien écrire.
+- **Débit** : seulement si l'analyse réussit **et** propose des moments (sans moment, ou en échec : rien). Le prix gardé
+  est débité tel quel, **quota du mois d'abord, puis bonus** (une analyse peut prendre aux deux), une seule fois par
+  source même si la tâche repart. Une source plus ancienne que la migration 96 vaut 1 crédit.
+- **Aucun compte n'a été converti** : `clipper_monthly_quota` et `clipper_bonus_credits` gardent leurs nombres, qui
+  comptent désormais des crédits (avant : des analyses, à 1 crédit chacune).
+- `GET /clipper/credits` : `quota`, `bonus`, `remaining` en crédits ; `credits_used_this_period` en plus.
+- Les confirmations de projet (`analysis_outdated.credits`) chiffrent la nouvelle analyse sur la plage voulue.
 
 ## Textes de publication
 

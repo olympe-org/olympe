@@ -120,6 +120,18 @@ async def _prepare_update(project_id: str, source: dict, data: dict) -> tuple[di
   return fields, replaced, range_changed
 
 
+async def _reanalysis_credits(source: dict, fields: Optional[dict] = None, replaced: bool = False) -> Optional[int]:
+  """What analysing the source again would cost, with the changes in `fields` applied; None when the range
+  or the duration is not known yet (a replaced video has neither until it is read)."""
+  if replaced:
+    return None
+  merged = {**{k: source[k] for k in ("analysis_start_seconds", "analysis_end_seconds", "duration_seconds")},
+            **(fields or {})}
+  seconds = credit_costs.analysis_seconds(
+    merged["analysis_start_seconds"], merged["analysis_end_seconds"], merged["duration_seconds"])
+  return credit_costs.analysis_credits(seconds, await credit_costs.cost_of("analysis")) if seconds else None
+
+
 def _has_montage_style(project: dict, selections: dict) -> bool:
   return bool((project.get("states") or {}).get("montage") or project.get("scene") is not None or selections["with_scene"])
 
@@ -128,14 +140,14 @@ async def source_update_impacts(project: dict, source: dict, data: dict) -> dict
   """What `update_source(data)` would make the user lose (see impacts.py); writes nothing.
 
   Validates `data` exactly like the update does, so it raises the same 422s."""
-  _, replaced, range_changed = await _prepare_update(str(project["id"]), source, data)
+  fields, replaced, range_changed = await _prepare_update(str(project["id"]), source, data)
   if not (replaced or range_changed):
     return impacts.build(impacts.RANGE, 0, False, None, False)
 
   selections = await store.count_source_selections(str(source["id"]))
   return impacts.build(
     impacts.REPLACE if replaced else impacts.RANGE, selections["total"], source["analysis_source_id"] is not None,
-    await credit_costs.cost_of("analysis"), _has_montage_style(project, selections))
+    await _reanalysis_credits(source, fields, replaced), _has_montage_style(project, selections))
 
 
 async def update_source(project: dict, source: dict, data: dict) -> tuple[dict, bool]:
@@ -175,7 +187,7 @@ async def source_remove_impacts(project: dict, source: dict) -> dict:
   selections = await store.count_source_selections(str(source["id"]))
   return impacts.build(
     impacts.REMOVE, selections["total"], source["analysis_source_id"] is not None,
-    await credit_costs.cost_of("analysis"), _has_montage_style(project, selections))
+    await _reanalysis_credits(source), _has_montage_style(project, selections))
 
 
 async def remove_source(project: dict, source: dict) -> dict:

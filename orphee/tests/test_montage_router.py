@@ -64,7 +64,7 @@ def test_config_carries_what_the_front_validates_upstream(client):
   assert body["projects"]["types"] == ["download", "montage", "clips_ai"]
   assert body["projects"]["steps"] == ["source", "selection", "montage", "launch", "done"]
   assert body["projects"]["limits"]["max_sources"] == 20 and body["projects"]["limits"]["max_selections"] == 100
-  assert body["analysis"]["credits_per_analysis"] == 1
+  assert body["analysis"]["credits_per_minute"] == 2
   assert body["videos"]["share"] == {"durations": ["24h", "48h", "7d", "until_file_expires"], "default": "48h",
                                      "url_pattern": "https://vexia.studio/v/{token}"}
   assert body["user"]["pinned_count"] == 3 and body["user"]["pinned_max"] == 10

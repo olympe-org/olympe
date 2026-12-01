@@ -278,13 +278,18 @@ async def test_no_number_of_downloads_ever_removes_a_file(db_user):
   assert not hasattr(job_store, "db_cleanup_max_jobs") and not hasattr(retention, "list_available_jobs")
 
 
-async def test_the_quota_eviction_skips_pinned_videos_and_tolerates_the_overshoot(db_user):
+async def test_the_quota_eviction_takes_the_oldest_pinned_or_not_and_tolerates_the_overshoot(db_user):
   from app.storage import quota
   pinned = await _render(db_user, pinned=True, finished=_ago(60), size=900)
   plain = await _render(db_user, finished=_ago(50), size=900)
-  result = await quota.evict_for_user({**db_user, "storage_quota_bytes": 500}, [])           # 1800 bytes for a quota of 500
-  assert result.evicted == [plain] and result.over_quota_bytes == 400                      # only the unpinned one goes; the rest is tolerated
-  assert (await db_execute("SELECT file_state FROM orphee_montage_renders WHERE id = %s", (pinned,)))[0]["file_state"] == "available"
+  recent = await _render(db_user, finished=_ago(hours=1), size=900)                                  # under 24 h: never removed
+  first = await quota.evict_for_user({**db_user, "storage_quota_bytes": 1800}, [])             # 2700 bytes for a quota of 1800
+  assert first.evicted == [pinned] and first.pinned == 1 and first.over_quota_bytes == 0       # the oldest goes, pin or not
+  second = await quota.evict_for_user({**db_user, "storage_quota_bytes": 500}, [])             # 1800 left for a quota of 500
+  assert second.evicted == [plain] and second.pinned == 0 and second.over_quota_bytes == 400   # the recent one is tolerated
+  states = {str(r["id"]): r["file_state"] for r in await db_execute(
+    "SELECT id, file_state FROM orphee_montage_renders WHERE id = ANY(%s::uuid[])", ([pinned, plain, recent],))}
+  assert (states[pinned], states[plain], states[recent]) == ("evicted", "evicted", "available")
 
 
 # ── Signed playback, regeneration, deleting the file ─────────────────────────

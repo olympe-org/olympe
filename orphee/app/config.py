@@ -305,7 +305,7 @@ def _env(name: str, default, cast=int):
   return cast(os.getenv(name) or default)
 
 
-# Pinned videos never expire and are never evicted, but still count toward the quota.
+# Pinned videos never expire, but still count toward the quota, which may evict them (oldest first).
 # Maximum per user; 0 disables pinning. The admin can change it.
 STORAGE_MAX_PINNED_VIDEOS = _env("STORAGE_MAX_PINNED_VIDEOS", 10)
 
@@ -400,4 +400,4 @@ YOUTUBE_SEARCH_COOLDOWN_SECONDS = _env("YOUTUBE_SEARCH_COOLDOWN_SECONDS", 30, fl
 YOUTUBE_SEARCH_TIMEOUT_SECONDS = _env("YOUTUBE_SEARCH_TIMEOUT_SECONDS", 30, float)  # longest a yt-dlp call may take
 
 # Credits: what the front shows as the cost of an AI analysis (consumption is 1 per successful analysis, see clipper_store).
-CLIPPER_ANALYSIS_CREDIT_COST = _env("CLIPPER_ANALYSIS_CREDIT_COST", 1)
+CLIPPER_ANALYSIS_CREDITS_PER_MINUTE = _env("CLIPPER_ANALYSIS_CREDITS_PER_MINUTE", 2)   # per minute analysed, rounded up

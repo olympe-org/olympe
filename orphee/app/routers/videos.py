@@ -130,7 +130,7 @@ def _pin_state(video_id: str, pinned: bool, count: int, maximum: int) -> dict:
 
 @router.put("/{video_id}/pin")
 async def pin_video(video_id: str, user: dict = Depends(require_auth)):
-  """Pin: the video never expires and is never evicted (it still counts toward the quota).
+  """Pin: the video never expires (it still counts toward the quota, which may evict it like any other, oldest first).
   Idempotent. `409 PIN_LIMIT_REACHED` beyond the maximum the admin set."""
   policy = await load_policy()
   row = await _load(video_id, user, policy)

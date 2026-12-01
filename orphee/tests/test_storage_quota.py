@@ -73,7 +73,7 @@ async def _state(render_id):
 @pytest.fixture
 def mails(monkeypatch):
   sent = []
-  patch_package(monkeypatch, email, "send_render_eviction_notice", lambda uid, n: sent.append((uid, n)) or _async(None)())
+  patch_package(monkeypatch, email, "send_render_eviction_notice", lambda uid, n, pinned=0: sent.append((uid, n)) or _async(None)())
   return sent
 
 

@@ -113,7 +113,7 @@ async def test_an_admin_setting_below_24_hours_does_not_shorten_the_protection(a
   assert (await quota.evict_after_batch(user, [])).evicted == [] and all(_files(user, ids))
 
 
-async def test_after_24_hours_the_quota_removes_the_oldest_unpinned_files_only(api, db_user, downloads_run):
+async def test_after_24_hours_the_quota_removes_the_oldest_files_pinned_ones_included(api, db_user, downloads_run):
   user = str(db_user["id"])
   ids = await _send(api, 4)
   pinned, old, older_recent, recent = ids
@@ -123,13 +123,16 @@ async def test_after_24_hours_the_quota_removes_the_oldest_unpinned_files_only(a
   await _age(older_recent, 26)
   await _quota(user, 2 * FILE_BYTES)
   result = await quota.evict_after_batch(user, [])
-  assert result.evicted == [old, older_recent] and result.over_quota_bytes == 0
-  assert _files(user, ids) == [True, False, False, True]
+  assert result.evicted == [pinned, old] and result.over_quota_bytes == 0     # the oldest, pin or not
+  assert result.pinned == 1
+  assert _files(user, ids) == [False, False, True, True]
   states = await _states(user)
   assert len(states) == 4 and states[old] == ("done", "evicted")        # the rows stay
-  await _quota(user, 1)                                                  # nothing can bring it under now
-  assert (await quota.evict_after_batch(user, [])).evicted == []         # pinned and recent stay
-  assert _files(user, ids) == [True, False, False, True]
+  assert states[pinned] == ("done", "evicted")
+  await _quota(user, 1)                                                  # still over: the older one goes too
+  second = await quota.evict_after_batch(user, [])
+  assert second.evicted == [older_recent] and second.pinned == 0
+  assert _files(user, ids) == [False, False, False, True]                # under 24 h: tolerated
 
 
 async def test_the_retention_duration_still_applies_and_spares_pins(api, db_user, downloads_run):

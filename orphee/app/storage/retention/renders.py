@@ -10,11 +10,11 @@ async def find_expired_renders(ttl_days: float, user_id: Optional[str] = None, o
   """Renders whose file is still there and older than `ttl_days` (0 = no age condition), never newer than
   `only_before_age_hours`, never being read by the user right now. Closest to expiry first.
 
-  A PINNED video never expires and is never evicted: it is excluded, unless `include_pinned` (an explicit
-  admin purge of an account)."""
+  A PINNED video never expires and is spared by the disk pressure: it is excluded, unless `include_pinned` (an
+  explicit admin purge of an account, and the per-account quota, which evicts the oldest pinned or not)."""
   return await fetch_all(
     """
-    SELECT id, user_id, finished_at, file_size_bytes, title
+    SELECT id, user_id, finished_at, file_size_bytes, title, pinned_at IS NOT NULL AS pinned
     FROM orphee_montage_renders r
     WHERE r.status = 'done' AND r.file_state = 'available'
       AND (%(pinned)s OR r.pinned_at IS NULL)

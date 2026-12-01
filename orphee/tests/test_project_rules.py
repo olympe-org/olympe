@@ -156,7 +156,7 @@ async def test_a_harmless_change_needs_no_confirmation(api):
 
 
 async def test_changing_the_range_of_an_analysed_source_shows_the_cost_and_keeps_the_passages(api, db_user, monkeypatch):
-  monkeypatch.setattr(config, "CLIPPER_ANALYSIS_CREDIT_COST", 2)
+  monkeypatch.setattr(config, "CLIPPER_ANALYSIS_CREDITS_PER_MINUTE", 2)
   project = _create(api)
   pid, sid = project["id"], project["sources"][0]["id"]
   _selection(api, pid, sid)
@@ -167,9 +167,9 @@ async def test_changing_the_range_of_an_analysed_source_shows_the_cost_and_keeps
   new_range = {"analysis_range": {"start": 100, "end": 300}}
 
   refused = api.patch(f"/projects/{pid}/sources/{sid}", json=new_range).json()["detail"]
-  assert refused["message"] == ("Changer la plage d'analyse demande une nouvelle analyse (2 crédits). "
+  assert refused["message"] == ("Changer la plage d'analyse demande une nouvelle analyse (8 crédits). "
                                 "Les moments de l'ancienne analyse restent dans l'historique. Continuer ?")
-  assert refused["impacts"][0]["credits"] == 2
+  assert refused["impacts"][0]["credits"] == 8                                                 # 200 s = 4 minutes
   applied = api.patch(f"/projects/{pid}/sources/{sid}?confirm=true", json=new_range).json()
   assert applied["analysis"]["stale"] is True
   assert len(api.get(f"/projects/{pid}").json()["selections"]) == 1                                    # the passages stay

@@ -29,7 +29,7 @@ def client():
 def _mock_remaining(monkeypatch, remaining: int):
   async def fake_remaining(user_id):
     return {
-      "quota": 2, "bonus": 0, "analyses_succeeded": 2, "clips_generated": 0,
+      "quota": 2, "bonus": 0, "analyses_succeeded": 2, "credits_consumed": 2, "clips_generated": 0,
       "minutes_analyzed": 0.0, "remaining": remaining,
       "period_start": date(2026, 11, 1), "period_end": date(2026, 12, 1),
     }
@@ -60,8 +60,8 @@ def test_quota_exhausted_blocks_launch_via_real_endpoint(client, monkeypatch):
 
   resp = client.post("/clipper/sources", json={"url": "https://www.youtube.com/watch?v=abc"})
 
-  assert resp.status_code == 429
-  assert resp.json()["detail"]["code"] == "QUOTA_EXCEEDED"
+  assert resp.status_code == 402
+  assert resp.json()["detail"]["code"] == "INSUFFICIENT_CREDITS"
   assert calls == {"get_source_info": False, "record_launch": False, "create_source": False}
 
 
@@ -76,8 +76,8 @@ def test_quota_exhausted_blocks_even_with_start_end_given(client, monkeypatch):
     json={"url": "https://www.youtube.com/watch?v=abc", "start": 10.0, "end": 90.0},
   )
 
-  assert resp.status_code == 429
-  assert resp.json()["detail"]["code"] == "QUOTA_EXCEEDED"
+  assert resp.status_code == 402
+  assert resp.json()["detail"]["code"] == "INSUFFICIENT_CREDITS"
 
 
 def test_quota_available_lets_the_request_proceed_past_the_gate(client, monkeypatch):

@@ -27,7 +27,7 @@ async def find_expired_jobs(rule: Optional[DownloadRetention], user_id: Optional
   pressure, account purge)."""
   return await fetch_all(
     f"""
-    SELECT id, user_id, finished_at, file_size_bytes, title
+    SELECT id, user_id, finished_at, file_size_bytes, title, pinned_at IS NOT NULL AS pinned
     FROM orphee_jobs j
     WHERE j.status = 'done' AND j.file_state = 'available' AND j.finished_at IS NOT NULL
       AND (%(pinned)s OR j.pinned_at IS NULL)

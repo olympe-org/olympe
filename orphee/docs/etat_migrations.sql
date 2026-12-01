@@ -12,5 +12,7 @@ SELECT v.n AS migration, CASE WHEN v.present THEN 'en place' ELSE 'MANQUE' END A
  (92, to_regclass('orphee_deleted_accounts') IS NOT NULL),
  (93, EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orphee_jobs' AND column_name='width')),
  (94, EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orphee_jobs' AND column_name='dl_counted_seconds')),
- (95, EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orphee_metrics' AND column_name='money_earned' AND is_nullable='YES'))
+ (95, EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orphee_metrics' AND column_name='money_earned' AND is_nullable='YES')),
+ (96, EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orphee_clipper_usage' AND column_name='credits_consumed')),
+ (97, EXISTS (SELECT 1 FROM orphee_admin_settings WHERE setting_key='migration_97_credits_x60'))
 ) AS v(n, present) ORDER BY 1;

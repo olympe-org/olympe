@@ -55,7 +55,7 @@ _KNOWN_PATTERNS: list[tuple[str, str, str]] = [
 # request will fail until the user changes something).
 _PERMANENT_CODES = {
   "SOURCE_PRIVATE", "SOURCE_UNSUPPORTED", "SOURCE_UNAVAILABLE", "RANGE_REQUIRED", "VIDEO_TOO_LONG",
-  "RANGE_UNSUPPORTED_PLATFORM", "QUOTA_EXCEEDED",
+  "RANGE_UNSUPPORTED_PLATFORM",
   # Retrying at once is pointless while the billing breaker or a budget cap is active: it takes an
   # admin action or the next day or month.
   "PROVIDER_BILLING_EXHAUSTED", "BUDGET_CAP_REACHED",

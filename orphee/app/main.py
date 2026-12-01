@@ -15,7 +15,7 @@ log_setup.install("api")  # before any print(), see log_setup.py
 from . import clipper_store, job_store, llm_mode, service_status
 from .config import DATABASE_URL
 from .routers import (
-  account, admin, admin_clipper, admin_settings, admin_storage, admin_user_content, auth, clipper, credit_costs, mail_assets, montage, montage_renders, projects, publication, shared, status,
+  account, admin, admin_clipper, admin_settings, admin_storage, admin_user_content, auth, clipper, credit_costs, mail_assets, montage, montage_renders, offers, projects, publication, shared, status,
   tracking, user_settings, video, videos, youtube,
 )
 from .task_events import bus as task_event_bus
@@ -98,6 +98,7 @@ app.include_router(youtube.router, prefix="/youtube", tags=["youtube"])
 app.include_router(clipper.router, prefix="/clipper", tags=["clipper"])
 app.include_router(publication.router, prefix="/clipper", tags=["clipper"])
 app.include_router(credit_costs.router, prefix="/clipper", tags=["clipper"])
+app.include_router(offers.router, tags=["offers"])
 app.include_router(montage.router, prefix="/montage", tags=["montage"])
 app.include_router(montage_renders.router, prefix="/montage", tags=["montage"])
 app.include_router(tracking.router, prefix="/tracking", tags=["tracking"])

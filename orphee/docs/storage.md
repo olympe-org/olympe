@@ -167,7 +167,10 @@ prend l'audio local, puis le proxy local, puis **télécharge le seul segment au
 - À la **clôture d'un lot** de rendus : si l'utilisateur dépasse son quota, ses rendus les **plus anciens** perdent leur
   fichier (`file_status = evicted`, « retirée du serveur ») jusqu'à repasser sous le quota. Jamais un rendu de moins de
   24 h, jamais un rendu lu à l'instant, jamais un rendu du lot qui vient de se terminer ; si ça ne suffit pas le
-  dépassement est toléré. **Un seul mail** récapitulatif en français par éviction.
+  dépassement est toléré. **Les vidéos épinglées ne sont pas épargnées** (décision du 01/12) : une épingle protège du délai
+  de conservation et de la pression disque, pas du quota ; l'éviction suit l'ancienneté seule. **Un seul mail** récapitulatif
+  en français par éviction, qui dit combien d'épinglées sont parties. La même règle servira au retour à l'offre Gratuit
+  (`quota.evict_for_user`).
 - **Limite quotidienne** : `render_daily_limit` (**0 = illimité, défaut**), globale + surcharge par utilisateur
   (0 pour débloquer un compte). Au-delà : `429 RENDER_LIMIT_REACHED` avec `limit`, `used`, `requested`, `resets_at`
   (minuit, heure de Paris). Un lot est accepté ou refusé **en entier**. Rendu seul, lot, relance (`/retry`) et
@@ -236,7 +239,7 @@ celui des rendus.
 | Mail « bientôt retirée » | oui, 2 jours avant | **non** (le préavis partirait dès la fin du téléchargement) |
 | Quota 2 Go | compté, éviction des plus anciens | compté, **évincé avec les rendus**, du plus ancien au plus récent |
 | Protections | < 24 h, lu < 15 min, lot qui vient de finir | idem (le téléchargement qui vient de finir est protégé) |
-| Épinglé | jamais retiré | jamais retiré |
+| Épinglé | jamais retiré à l'échéance ni par la pression disque, **mais évincé par le quota** | idem |
 | Pression disque 75 % / purges admin | oui | oui (`expired-renders` applique à chacun sa durée) |
 | État du fichier | `file_state` available/expired/evicted/deleted | idem, la ligne n'est **jamais** supprimée |
 | Régénération | `POST /montage/videos/{id}/regenerate` | `POST /jobs/{id}/regenerate` (URL + extrait conservés : `source_url`, `dl_start_time`, `dl_duration`) |

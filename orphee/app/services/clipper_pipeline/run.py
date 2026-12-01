@@ -106,6 +106,12 @@ async def prepare_retry(
   }
 
 
+def _analysis_price(source_id: str) -> int:
+  """The price fixed when the analysis was launched (stored on the source, in memory as in the database),
+  never recomputed. A source without one (before migration 96) was debited 1 credit."""
+  return (clipper_store.get_source(source_id) or {}).get("analysis_credits") or 1
+
+
 async def run_analysis(
   source_id: str, user_id: str, url: str, platform: str,
   requested_start: float, requested_end: float,
@@ -399,7 +405,7 @@ async def run_analysis(
       if not already_analyzed:
         await clipper_store.db_record_success(
           user_id, source_id, video_minutes, gemini_input_tokens, gemini_output_tokens, gemini_thinking_tokens,
-          cost_estimate, len(contents),
+          cost_estimate, len(contents), credits=_analysis_price(source_id),
         )
 
       # include_all with a local filter: retrying verify alone must also recheck moments rejected before.
