@@ -1,9 +1,11 @@
 # Mise en service d'Orphée
 
-> **Sécurité.** La version actuellement sur `origin/main` donne le texte d'un « lien » tel quel à `yt-dlp`, y compris
-> sur `GET /jobs/preview`, public : un visiteur peut y glisser une option de la commande ou faire appeler une adresse
-> du serveur (confirmé en local). Le code actuel corrige ces deux points (voir [securite.md](securite.md)). Tant qu'un
-> serveur n'a pas ce code, il reste exposé. De même, sans lui, un admin garde l'accès aux données des autres comptes.
+> **Sécurité.** Le code de `origin/main` donne le texte d'un « lien » tel quel à `yt-dlp`, sans contrôle ni `--`, y
+> compris sur `GET /jobs/preview`, public : un visiteur peut y glisser une option de la commande ou faire appeler une
+> adresse du serveur. (Relu dans `origin/main` ; les deux effets ont été reproduits en local sur une version plus
+> récente qui avait le même défaut. La production n'a pas été examinée.) Le code actuel les corrige (voir
+> [securite.md](securite.md)). `origin/main` laisse aussi le jeton d'un admin ouvrir les fichiers des autres comptes.
+> Un serveur qui exécute ce code reste exposé.
 
 Les commandes se lancent depuis le dossier `olympe`.
 
