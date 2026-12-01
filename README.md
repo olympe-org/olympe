@@ -133,9 +133,18 @@ docker compose logs -f sisyphe
 ```
 
 The script copies `tests/`, `pytest.ini`, `docs/`, `requirements.txt` and `requirements-dev.txt` into the container
-(`/app`), installs the dev dependencies only if pytest is missing, then runs `python -m pytest` with your arguments
-(`-q` by default). The app code is **not** copied: it must already be in the image, so rebuild after changing `app/`.
-Paths passed to pytest are relative to `/app` inside the container (e.g. `tests/test_tracking.py`).
+(`/app`) and the migrations into `/athena`, installs the dev dependencies only if pytest is missing, then runs
+`python -m pytest` with your arguments (`-q` by default). The app code is **not** copied: it must already be in the
+image, so rebuild after changing `app/`. Paths passed to pytest are relative to `/app` inside the container (e.g.
+`tests/test_tracking.py`).
+
+The suite **wipes whole tables** (AI costs, spending caps, tasks, exports…). It therefore never runs on the
+application's database: the script drops and rebuilds `<database>_test` from `athena/initdb`, empties the paid and
+mail API keys, and pytest refuses to start on a database not named `test` or `…_test`. This needs a database role
+allowed to create databases. Do not run the tests by hand with the application's `DATABASE_URL`.
+
+The results do not depend on your `.env`: `tests/conftest.py` removes every variable the application reads (except
+`DATABASE_URL` and `MONTAGE_FONTS_DIR`) and sets the few values the tests expect.
 
 **Backup the DB**
 

@@ -1,12 +1,39 @@
 import os
+import re
+from pathlib import Path
 
-# app.config raises a RuntimeError when these variables are missing: dummy values let the application
-# code be imported under pytest, without a real DB or API.
+# The suite does not depend on the machine's .env (the container inherits it): every variable the
+# application reads is removed, so its code defaults apply, then the few values below are set. This runs
+# BEFORE the first import of `app`, which reads its configuration once.
+_KEPT = {"DATABASE_URL", "MONTAGE_FONTS_DIR"}   # where this machine's test database and fonts are
+_TEST_ENV = {
+  "JWT_SECRET": "test-secret",
+  "LLM_MODE": "real",   # the code paths of production; with no key, nothing paid can be called
+  "APP_URL": "https://vexia.studio",
+  "API_URL": "https://orphee.olympe.center",
+  "YTDLP_PROXY_PLATFORMS": "youtube",
+}
+_READ = re.compile(r'''(?:getenv|_env|_paid_key)\(\s*["']([A-Z][A-Z0-9_]*)["']''')
+for _source in (Path(__file__).resolve().parents[1] / "app").rglob("*.py"):
+  for _name in _READ.findall(_source.read_text(encoding="utf-8")):
+    if _name not in _KEPT:
+      os.environ.pop(_name, None)
+os.environ.update(_TEST_ENV)
+# app.config raises a RuntimeError without it: a dummy value lets the code be imported without a database.
 os.environ.setdefault("DATABASE_URL", "postgres://test:test@localhost/test")
-os.environ.setdefault("JWT_SECRET", "test-secret")
 
 import pytest  # noqa: E402
 from patching import patch_package
+
+
+def pytest_sessionstart(session):
+  """The suite wipes whole tables: it only starts on a database named `test` or `…_test`."""
+  from urllib.parse import urlsplit
+  name = urlsplit(os.environ["DATABASE_URL"]).path.lstrip("/")
+  if name != "test" and not name.endswith("_test"):
+    pytest.exit(f"Refus : DATABASE_URL désigne la base « {name} ». La suite efface des tables entières "
+                "(coûts IA, plafonds, tâches…). Lance ./orphee/scripts/run_tests.sh, ou utilise une base "
+                "dont le nom finit par _test.", returncode=4)
 
 
 @pytest.fixture(autouse=True)
