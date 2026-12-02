@@ -1,6 +1,7 @@
 """Per user storage quota (eviction, never blocking) and daily render limit.
 
-Quota: 2 GB by default, set globally (`storage_user_quota_gb`) or per user. It NEVER blocks a
+Quota: 2 GB by default, set globally (`storage_user_quota_gb`), by the account's offer, or per user (the
+account's own adjustment wins over its offer). It NEVER blocks a
 render: when a batch ends over quota, the files of the OLDEST videos are removed (metadata and
 scene kept, regeneration offered) until back under it, PINNED VIDEOS INCLUDED (decision of 01/12: a
 pin protects from the retention period, not from the quota). Never a video younger than 24 h, being
@@ -15,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+from .. import offers
 from ..pg import fetch_one
 from ..services import email
 from ..services.clipper_errors import ClipperError
@@ -31,9 +33,12 @@ RENDER_LIMIT_REACHED = "RENDER_LIMIT_REACHED"
 # ── Quota ────────────────────────────────────────────────────────────────────
 
 def effective_quota_bytes(user: dict, policy: Policy) -> int:
-  """0 = no quota. The user's override wins over the global value."""
+  """0 = no quota. The account's own adjustment wins, then its offer, then the global value."""
   override = user.get("storage_quota_bytes")
-  return int(override) if override is not None else policy.user_quota_bytes
+  if override is not None:
+    return int(override)
+  plan = offers.plan(user.get("offer") or "")
+  return plan["storage_bytes"] if plan else policy.user_quota_bytes
 
 
 async def used_bytes(user_id: str) -> int:
@@ -147,9 +152,12 @@ def day_bounds(now: Optional[datetime] = None) -> tuple[datetime, datetime]:
 
 
 def effective_daily_limit(user: dict, policy: Policy) -> int:
-  """0 = unlimited. The user's override, even 0, wins over the global value."""
+  """0 = unlimited. The account's own adjustment (even 0) wins, then its offer, then the global value."""
   override = user.get("render_daily_limit")
-  return int(override) if override is not None else policy.render_daily_limit
+  if override is not None:
+    return int(override)
+  plan = offers.plan(user.get("offer") or "")
+  return (plan["renders_per_day"] or 0) if plan else policy.render_daily_limit
 
 
 async def renders_today(user_id: str, now: Optional[datetime] = None) -> int:

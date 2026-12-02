@@ -24,7 +24,7 @@ rien n'est appliqué tout seul. Cette requête ne modifie rien :
 docker exec -i olympe-athena sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < orphee/docs/etat_migrations.sql
 ```
 
-`origin/main` s'arrête à la migration 78 : une base issue de cette version a besoin des migrations **79 à 97**.
+`origin/main` s'arrête à la migration 78 : une base issue de cette version a besoin des migrations **79 à 98**.
 
 ## 3. Appliquer, dans l'ordre, **avant** de démarrer le nouveau code
 
@@ -55,15 +55,16 @@ docker exec -i olympe-athena sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" 
 | 94 | durée comptée de chaque téléchargement (limite de 3 h) | ces durées |
 | 95 | revenu non saisi = `NULL` (le `0` par défaut devient `NULL`, une seule fois) | rien : `NULL` redevient `0` |
 | 96 | crédits à la minute : prix gardé par analyse, crédits débités par période | ces deux informations (les soldes ne bougent pas) |
-| 97 | **données, une seule fois** : crédits des comptes existants × 60 (une analyse valait 1 crédit, elle en vaut 60) | divise par 60 (exact tant qu'aucune analyse n'a été débitée au nouveau prix) |
+| 97 | **données, une seule fois, facultative si les comptes sont supprimés avant l'ouverture** : crédits des comptes existants × 60 (une analyse valait 1 crédit, elle en vaut 60) | divise par 60 (exact tant qu'aucune analyse n'a été débitée au nouveau prix) |
+| 98 | offre d'un compte, crédits gratuits donnés une fois, état de dépassement de stockage | ces informations (les limites et crédits restent) |
 
 Les retours arrière se lancent à la main, **du plus grand numéro au plus petit**. La 88 peut être appliquée plus tard,
-ou pas du tout. Les migrations 85, 86, 87, 89, **94** et **96** sont indispensables à la connexion, à la Bibliothèque et aux
+ou pas du tout. Les migrations 85, 86, 87, 89, **94**, **96** et **98** sont indispensables à la connexion, à la Bibliothèque et aux
 téléchargements ; les autres le sont à leur fonction.
 
 **Vérifié** sur une base PostgreSQL 16 jetable, presque vide : 79 à 93 s'appliquent et se rejouent sans changer la
 structure, et les retours arrière de 93 à 79 rendent exactement celle de la migration 78. **Pas essayé sur de vraies
-données.** Pour 94 à 97 : application, rejeu et retour arrière vérifiés de la même façon, un `0` saisi après coup reste.
+données.** Pour 94 à 98 : application, rejeu et retour arrière vérifiés de la même façon, un `0` saisi après coup reste.
 
 > **Mails : attendre le front.** « Gérer mes mails » mène à `/me?tab=preferences`, que le front ouvre aujourd'hui sur
 > l'onglet Général. Ne pas mettre en ligne les mails qui portent ce lien avant sa correction.
@@ -73,6 +74,10 @@ données.** Pour 94 à 97 : application, rejeu et retour arrière vérifiés de 
 - Toutes les variables ajoutées sont **facultatives** : voir `.env.example`, qui donne les défauts.
 - Une valeur déjà présente dans un `.env` ou dans un réglage admin l'emporte sur un nouveau défaut. À vérifier :
   `MONTAGE_MAX_CLIPS` (désormais 10, avant 20) et `STORAGE_RENDER_EXPIRY_NOTICE_DAYS` (2, avant 3).
+- Plafonds d'IA : `BUDGET_DAILY_CAP_USD=10` et `BUDGET_MONTHLY_CAP_USD=50` du `.env` sont lus **au démarrage** d'Orphée
+  (`app/config.py`) : à prendre en compte à la prochaine recréation de `orphee` et `orphee-worker`. Un réglage admin déjà
+  enregistré en base l'emporte sur le `.env`.
+- `STORAGE_OVERAGE_GRACE_DAYS` (7) : délai entre l'avertissement de dépassement du stockage et la suppression ([offres.md](offres.md)).
 - Mails : `RESEND_FROM` (`Vexia <notifications@vexia.studio>`, adresse qui n'est pas une boîte) et `RESEND_REPLY_TO`
   (`contact@vexia.studio`, où arrivent les réponses). Une valeur déjà présente dans le `.env` l'emporte. Les variables
   `RESEND_TEMPLATE_*` éventuelles du `.env` ne sont lues par aucun code.

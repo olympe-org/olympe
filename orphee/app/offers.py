@@ -1,7 +1,8 @@
 """The offers and what they include, published by `GET /offers` so that the front hard-codes nothing.
 
-The catalogue lives in code. The 01/12 decision: prices, credits, storage and renders per day. NOT applied to
-accounts yet: nothing subscribes, pays or switches an account to an offer (payment is not built). Money is
+The catalogue lives in code. The 01/12 decision: prices, credits, storage and renders per day. An administrator
+attaches an account to an offer (`PUT /admin/users/{id}/offer`, app/account_offer.py); nothing subscribes
+or pays yet (payment is not built). Money is
 in euro CENTS, storage in GB, credits in credits (credit_costs.py)."""
 from typing import Optional
 
@@ -37,6 +38,17 @@ def _offer(plan_id: str, name: str, monthly: int, credits: int, storage_gb: int,
     "storage_gb": storage_gb,
     "renders_per_day": renders,
   }
+
+
+def plan(plan_id: str) -> Optional[dict]:
+  """What an offer gives an account, in the units the account columns use; None for an unknown offer.
+  `monthly_credits` is 0 for the free offer: its credits are given once (`once_credits`)."""
+  for pid, _name, monthly, credits, storage_gb, renders in _PLANS:
+    if pid == plan_id:
+      paid = monthly > 0
+      return {"id": pid, "storage_bytes": storage_gb * 1024 ** 3, "renders_per_day": renders,   # None = unlimited
+              "monthly_credits": credits if paid else 0, "once_credits": 0 if paid else credits}
+  return None
 
 
 def catalogue() -> dict:

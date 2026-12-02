@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from .. import admin_settings
 from ..api_models import ApiModel
 from ..http_errors import api_error
-from ..storage import quota, reservations, retention, stats
+from ..storage import overage, quota, reservations, retention, stats
 from ..storage.settings import GB, load_policy
 from .admin import require_admin
 
@@ -198,6 +198,7 @@ async def set_user_limits(user_id: str, body: UserLimitsRequest, admin: dict = D
   )
   if row is None:
     raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
+  over = await overage.check_user(user_id)          # a reduced quota: warning, then removal (docs/offres.md)
   await admin_settings.write_audit(
     f"storage_user_limits:{user_id}", body.model_dump(exclude_none=True), str(admin["id"]),
   )
@@ -205,4 +206,5 @@ async def set_user_limits(user_id: str, body: UserLimitsRequest, admin: dict = D
     "user_id": user_id, "username": row.get("username"),
     "storage_quota_bytes": row.get("storage_quota_bytes"), "storage_quota_gb": (row["storage_quota_bytes"] / GB) if row.get("storage_quota_bytes") is not None else None,
     "render_daily_limit": row.get("render_daily_limit"),
+    "over_quota": over,
   }

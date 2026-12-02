@@ -29,7 +29,7 @@ from ..montage.views import FILE_AVAILABLE, batch_view, render_view, scene_view,
 from ..montage_task_handler import RELATED_ENTITY_TYPE
 from ..projects.launch import launch_project
 from ..services.clipper_errors import ClipperError
-from ..storage import quota, retention
+from ..storage import overage, quota, retention
 from ..storage.settings import load_policy
 from ..videos import regeneration, store as videos_store
 from ..videos.constants import (
@@ -324,6 +324,8 @@ async def get_my_storage(user: dict = Depends(require_auth)):
     "daily_render_limit": quota.effective_daily_limit(user, policy) or None,
     "renders_today": await quota.renders_today(str(user["id"])),
     "pinned_count": await videos_store.count_pinned(str(user["id"])), "pinned_max": policy.max_pinned_videos,
+    # Over the quota with a delay running: the date from which the oldest videos (pinned included) are removed.
+    "over_quota_since": user.get("storage_over_since"), "eviction_at": overage.eviction_at(user),
   }
 
 

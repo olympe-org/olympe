@@ -32,7 +32,7 @@ from ..montage.validation import parse_scene
 from ..projects import constants as project_constants
 from ..http_errors import http_error
 from ..services.clipper_errors import ClipperError
-from ..storage import quota
+from ..storage import overage, quota
 from ..storage.settings import load_policy
 from ..videos import store as videos_store
 from ..videos.constants import DEFAULT_SHARE_DURATION, SHARE_DURATIONS
@@ -140,6 +140,7 @@ async def get_montage_config(user: dict = Depends(require_auth)):
     "user": {
       "storage_used_bytes": await quota.used_bytes(user_id),
       "storage_quota_bytes": quota_bytes or None,
+      "over_quota_since": user.get("storage_over_since"), "eviction_at": overage.eviction_at(user),
       "pinned_count": await videos_store.count_pinned(user_id),
       "pinned_max": policy.max_pinned_videos,
       "daily_render_limit": quota.effective_daily_limit(user, policy) or None,

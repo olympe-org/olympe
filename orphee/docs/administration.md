@@ -72,6 +72,11 @@ de limite de rendus (`applied: 0`, `configured` donne celle qui s'appliquerait) 
 `GET /admin/metrics` : `money_earned` vaut `null` tant qu'aucun montant n'a été saisi (migration 95) ;
 `PATCH /admin/metrics` l'enregistre.
 
+## Offre d'un compte
+
+`GET /admin/users/{id}/offer` → `{offer}` ; `PUT /admin/users/{id}/offer` `{offer: free|creator|pro}` → `204` (`422`, `404 USER_NOT_FOUND`).
+Détails, crédits et règle de stockage : [offres.md](offres.md).
+
 ## Demandes d'accès
 
 `GET /admin/access-requests` → `{total, items}`.

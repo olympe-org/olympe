@@ -1517,6 +1517,103 @@
         }
       }
     },
+    "/admin/users/{user_id}/offer": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Offer",
+        "description": "The offer of the account: `free` when it was never attached to one (its limits are then the global ones).",
+        "operationId": "get_offer_admin_users__user_id__offer_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Set Offer",
+        "description": "Attaches the account to an offer: monthly credits written, storage quota and renders per day taken from the\noffer (the account's own adjustments keep priority). The free offer's 60 credits are given once. If the account\nthen exceeds its storage, it is warned and its oldest videos go after STORAGE_OVERAGE_GRACE_DAYS\n(docs/offres.md). Journaled. `404 USER_NOT_FOUND`, `422` for an unknown offer.",
+        "operationId": "set_offer_admin_users__user_id__offer_put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OfferBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/users/{user_id}/videos": {
       "get": {
         "tags": [
@@ -9905,6 +10002,44 @@
         "additionalProperties": false,
         "type": "object",
         "title": "NotificationsPatch"
+      },
+      "OfferBody": {
+        "properties": {
+          "offer": {
+            "type": "string",
+            "enum": [
+              "free",
+              "creator",
+              "pro"
+            ],
+            "title": "Offer"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "offer"
+        ],
+        "title": "OfferBody"
+      },
+      "OfferOut": {
+        "properties": {
+          "offer": {
+            "type": "string",
+            "enum": [
+              "free",
+              "creator",
+              "pro"
+            ],
+            "title": "Offer"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "offer"
+        ],
+        "title": "OfferOut"
       },
       "PasswordBody": {
         "properties": {

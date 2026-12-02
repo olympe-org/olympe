@@ -14,12 +14,13 @@ import uuid
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
-from .. import admin_access, config, media_tokens, montage_store, task_queue, tracking_feed
+from .. import account_offer, admin_access, config, media_tokens, montage_store, task_queue, tracking_feed
 from ..api_models import ApiModel
 from ..http_errors import api_error
 from ..montage.views import render_view
+from ..storage import overage
 from ..storage.settings import Policy, load_policy
 from ..videos import store
 from ..videos.constants import KIND_DOWNLOAD, VIDEO_NOT_FOUND, VIDEO_NOT_READY
@@ -48,6 +49,33 @@ class AdminVideos(ApiModel):
 class PlayUrl(ApiModel):
   url: str
   expires_at: datetime
+
+
+class OfferBody(ApiModel):
+  offer: Literal["free", "creator", "pro"]
+
+
+class OfferOut(ApiModel):
+  offer: Literal["free", "creator", "pro"]
+
+
+@router.get("/offer", response_model=OfferOut)
+async def get_offer(user_id: str, admin: dict = Depends(require_admin)):
+  """The offer of the account: `free` when it was never attached to one (its limits are then the global ones)."""
+  return {"offer": account_offer.current(await _target(user_id))}
+
+
+@router.put("/offer", status_code=204)
+async def set_offer(user_id: str, body: OfferBody, admin: dict = Depends(require_admin)):
+  """Attaches the account to an offer: monthly credits written, storage quota and renders per day taken from the
+  offer (the account's own adjustments keep priority). The free offer's 60 credits are given once. If the account
+  then exceeds its storage, it is warned and its oldest videos go after STORAGE_OVERAGE_GRACE_DAYS
+  (docs/offres.md). Journaled. `404 USER_NOT_FOUND`, `422` for an unknown offer."""
+  target = await _target(user_id)
+  await admin_access.record(admin, target, f"offer.set:{body.offer}")
+  await account_offer.apply(str(target["id"]), body.offer, str(admin["id"]))
+  await overage.check_user(str(target["id"]))
+  return Response(status_code=204)
 
 
 def _not_found(code: str = "USER_NOT_FOUND", message: str = "Compte introuvable."):

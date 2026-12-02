@@ -37,6 +37,27 @@ def expiry_notice_mail(renders: list[dict], notice_days: float) -> design.Mail:
   )
 
 
+def overage_mail(over_bytes: int, quota_bytes: int, eviction_at) -> design.Mail:
+  """The space is over the quota (offer lowered, or quota reduced): the oldest videos go on `eviction_at`."""
+  date = formats.day(eviction_at)
+  return design.render(
+    subject="📦 Ton espace dépasse ton quota : des vidéos seront retirées",
+    preheader=f"Libère {formats.size(over_bytes)} d'ici le {date}, ou les plus anciennes seront retirées.",
+    color=design.AMBER, status="Quota dépassé", title="Ton espace est {mark}", highlight="plein",
+    blocks=[
+      design.paragraph(design.phrase(
+        "Tes vidéos prennent {over} de plus que ton quota de {quota}. Le {date}, on retirera du serveur les plus "
+        "anciennes, y compris les épinglées, jusqu'à repasser sous le quota.",
+        over=design.strong(formats.size(over_bytes)), quota=design.strong(formats.size(quota_bytes)),
+        date=design.strong(date))),
+      design.paragraph("Pour éviter ça : télécharge ou supprime des vidéos avant cette date."),
+      design.note("Une vidéo retirée reste dans ta Bibliothèque avec ses réglages : tu pourras la régénérer.", gap=14),
+      design.button("Ouvrir ma Bibliothèque", deeplinks.my_videos_url()),
+    ],
+    reason=design.EVICTION,
+  )
+
+
 def eviction_mail(count: int, pinned: int = 0) -> design.Mail:
   """Neutral wording: the files may be renders or downloads. "Régénérer" is the app's button. `pinned`: how
   many of them were pinned (the quota removes the oldest, pinned or not)."""
@@ -78,3 +99,12 @@ async def send_render_eviction_notice(user_id: str, count: int, pinned: int = 0)
   if not email_addr:
     return
   await deliver([email_addr], *eviction_mail(count, pinned))
+
+
+async def send_storage_overage_notice(user_id: str, over_bytes: int, quota_bytes: int, eviction_at) -> None:
+  if not RESEND_API_KEY or over_bytes <= 0:
+    return
+  email_addr = await _get_user_email(user_id)
+  if not email_addr:
+    return
+  await deliver([email_addr], *overage_mail(over_bytes, quota_bytes, eviction_at))

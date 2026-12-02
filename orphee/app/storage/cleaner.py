@@ -16,7 +16,7 @@ import psycopg
 from ..config import DATABASE_URL, STORAGE_CLEANER_INTERVAL_SECONDS
 from .. import trace_retention
 from ..services import email
-from . import fsops, reservations, retention
+from . import fsops, overage, reservations, retention
 from .settings import Policy, load_policy
 
 # arbitrary but fixed: the same lock for every worker
@@ -122,6 +122,13 @@ async def run_cleanup() -> CleanupReport:
       print("[traces] purge : " + ", ".join(f"{n} {k}" for k, n in removed.items() if n))
   except Exception as e:  # noqa: BLE001
     print(f"[storage] traces anciennes non purgées : {e}")
+
+  try:
+    removed_over = await overage.enforce_due()   # accounts over their quota whose delay is over
+    if removed_over:
+      print(f"[storage] dépassement de quota : {removed_over} ancienne(s) vidéo(s) retirée(s)")
+  except Exception as e:  # noqa: BLE001
+    print(f"[storage] dépassements de quota non traités : {e}")
 
   try:
     await deletion.remove_leftover_folders()      # download folders of erased accounts still on disk

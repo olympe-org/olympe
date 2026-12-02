@@ -282,6 +282,10 @@ STORAGE_ORPHAN_GRACE_HOURS          = float(os.getenv("STORAGE_ORPHAN_GRACE_HOUR
 # access requests that never became an account): deleted after this many days (6 months). 0 = keep.
 TRACE_RETENTION_DAYS = int(os.getenv("TRACE_RETENTION_DAYS", "183"))
 
+# An account over its storage quota (offer lowered, quota reduced by hand) is warned, then its oldest videos
+# (pinned included) are removed after this many days. 0 = removed at once, without notice.
+STORAGE_OVERAGE_GRACE_DAYS = int(os.getenv("STORAGE_OVERAGE_GRACE_DAYS", "7"))
+
 # Periodic cleaner (a single one active, through an advisory lock).
 STORAGE_CLEANER_INTERVAL_SECONDS    = float(os.getenv("STORAGE_CLEANER_INTERVAL_SECONDS", "900"))
 
