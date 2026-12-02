@@ -1,6 +1,7 @@
 """Database of the account: sessions, single-use links, access requests, rate limits, exports."""
 import hashlib
 import secrets
+import uuid
 from typing import Optional
 
 from .. import config, pg
@@ -73,6 +74,16 @@ async def list_access_requests(limit: int, offset: int) -> tuple[list[dict], int
     "SELECT id, email, link, requested_at FROM orphee_access_requests ORDER BY requested_at DESC, id LIMIT %s OFFSET %s",
     (limit, offset))
   return rows, (await pg.fetch_one("SELECT count(*)::int AS n FROM orphee_access_requests"))["n"]
+
+
+async def delete_access_request(request_id: str) -> bool:
+  """Removes one request (admin). False when it does not exist; an id that is not a UUID does not exist."""
+  try:
+    uuid.UUID(str(request_id))
+  except ValueError:
+    return False
+  row = await pg.fetch_one("DELETE FROM orphee_access_requests WHERE id = %s RETURNING id", (request_id,))
+  return row is not None
 
 
 # ── Sessions ─────────────────────────────────────────────────────────────────

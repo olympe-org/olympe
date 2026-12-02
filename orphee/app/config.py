@@ -137,10 +137,12 @@ WORKER_REAPER_INTERVAL_SECONDS = int(os.getenv("WORKER_REAPER_INTERVAL_SECONDS",
 WORKER_SHUTDOWN_GRACE_SECONDS = int(os.getenv("WORKER_SHUTDOWN_GRACE_SECONDS", "150"))
 
 # `docker logs` is lost when a container is recreated, so app/log_setup.py also writes to the shared
-# storage volume. Size is bounded (current file plus N backups).
+# storage volume. They hold visitors' IP addresses (uvicorn access lines): the file is closed every day and
+# the backups older than APP_LOG_RETENTION_DAYS (about 30 days) are deleted. Size is also bounded.
 APP_LOG_DIR          = os.getenv("APP_LOG_DIR", os.path.join(STORAGE_BASE, "logs"))
 APP_LOG_MAX_BYTES     = int(os.getenv("APP_LOG_MAX_BYTES", str(10 * 1024 * 1024)))  # 10 MiB per file
-APP_LOG_BACKUP_COUNT = int(os.getenv("APP_LOG_BACKUP_COUNT", "5"))  # + 5 backups: 60 MiB at most per role
+APP_LOG_BACKUP_COUNT = int(os.getenv("APP_LOG_BACKUP_COUNT", "40"))  # at most 40 backups (>= 30 days of daily files)
+APP_LOG_RETENTION_DAYS = int(os.getenv("APP_LOG_RETENTION_DAYS", "30"))  # 0 = no age limit
 
 # A hung Gemini or Whisper call cannot be interrupted (asyncio.to_thread cannot kill a thread), so
 # an explicit timeout is the only safety net. Kept well above a normal slice call (about a minute).
@@ -259,7 +261,9 @@ MONTAGE_RENDERS_PAUSED_RETRY_SECONDS = float(os.getenv("MONTAGE_RENDERS_PAUSED_R
 
 
 # ── Storage: retention, space reservation, quotas ───────────────────────────
-# Database rows are never deleted; files are caches that expire (docs/storage.md). These values are
+# Files are caches that expire (docs/storage.md). Database rows about an account (projects, analyses,
+# settings, credits, shares) are kept until the account is deleted; only technical TRACES age out, see
+# TRACE_RETENTION_DAYS and docs/conservation.md. These values are
 # FALLBACKS: an admin overrides them without redeploying (keys "storage_*", app/storage/settings.py).
 
 # Retention periods, in hours or days.
@@ -270,6 +274,10 @@ STORAGE_DOWNLOAD_TTL_DAYS           = float(os.getenv("STORAGE_DOWNLOAD_TTL_DAYS
 MEDIA_URL_TTL_HOURS                 = float(os.getenv("MEDIA_URL_TTL_HOURS", "6"))               # lifetime of a signed playback URL
 STORAGE_RENDER_EXPIRY_NOTICE_DAYS   = float(os.getenv("STORAGE_RENDER_EXPIRY_NOTICE_DAYS", "2")) # e-mail sent before expiry
 STORAGE_ORPHAN_GRACE_HOURS          = float(os.getenv("STORAGE_ORPHAN_GRACE_HOURS", "24"))       # orphan files and folders
+
+# Security and technical traces (admin journals, export events, e-mail links, closed sessions, search log,
+# access requests that never became an account): deleted after this many days (6 months). 0 = keep.
+TRACE_RETENTION_DAYS = int(os.getenv("TRACE_RETENTION_DAYS", "183"))
 
 # Periodic cleaner (a single one active, through an advisory lock).
 STORAGE_CLEANER_INTERVAL_SECONDS    = float(os.getenv("STORAGE_CLEANER_INTERVAL_SECONDS", "900"))

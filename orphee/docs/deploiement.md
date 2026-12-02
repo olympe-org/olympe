@@ -92,6 +92,14 @@ docker compose up -d --build orphee orphee-worker
 Livrer le front **en même temps** : plusieurs réponses de l'API ont changé (accès admin, Bibliothèque, téléchargements,
 compte). Voir [openapi.json](openapi.json) et les documents de référence.
 
+## 5 bis. Sauvegardes et journaux
+
+- `docker-compose.yml` ajoute un bloc `logging` (10 Mo × 5) à chaque service et monte `./backups` dans Sisyphe.
+  Sisyphe contient maintenant `backup.sh` : **reconstruire son image** pour que la sauvegarde quotidienne existe :
+  `docker compose up -d --build sisyphe`. Les autres services prennent le bloc `logging` à leur prochaine recréation.
+- Les sauvegardes sont sur le même disque que la base : voir [conservation.md](conservation.md).
+- Essai à la main : `docker exec olympe-sisyphe /backup.sh`, puis `ls -l backups/`.
+
 ## 6. Après le démarrage
 
 - **Conservation des téléchargements (48 h).** Au premier passage, le code enregistre la date de mise en service : les

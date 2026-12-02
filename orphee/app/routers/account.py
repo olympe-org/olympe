@@ -85,6 +85,15 @@ async def list_access_requests(limit: int = Query(50, ge=1, le=200), offset: int
   return {"total": total, "items": [{**r, "id": str(r["id"])} for r in rows]}
 
 
+@public.delete("/admin/access-requests/{request_id}", status_code=204, tags=["admin"])
+async def delete_access_request(request_id: str, _: dict = Depends(require_admin)):
+  """Deletes one access request, at any time (accepted or not). `404 ACCESS_REQUEST_NOT_FOUND`.
+  The account created from it, if any, is not touched."""
+  if not await store.delete_access_request(request_id):
+    raise api_error(404, "ACCESS_REQUEST_NOT_FOUND", "Cette demande n'existe pas (ou plus).")
+  return Response(status_code=204)
+
+
 async def _send_reset_links(email: str) -> None:
   for user in await store.users_by_email(email):
     if await store.hit_rate_limit(f"reset-account:{user['id']}", config.PASSWORD_RESET_LIMIT_PER_HOUR):

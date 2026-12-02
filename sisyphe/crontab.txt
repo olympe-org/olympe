@@ -1,2 +1,2 @@
 0 0 * * * root /usr/bin/bash /run-script.sh >> /var/log/cron.log 2>&1
-
+30 3 * * * root /usr/bin/bash /backup.sh >> /var/log/cron.log 2>&1

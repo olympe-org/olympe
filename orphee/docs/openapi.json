@@ -6468,7 +6468,7 @@
           "videos"
         ],
         "summary": "Pin Video",
-        "description": "Pin: the video never expires and is never evicted (it still counts toward the quota).\nIdempotent. `409 PIN_LIMIT_REACHED` beyond the maximum the admin set.",
+        "description": "Pin: the video never expires (it still counts toward the quota, which may evict it like any other, oldest first).\nIdempotent. `409 PIN_LIMIT_REACHED` beyond the maximum the admin set.",
         "operationId": "pin_video_videos__video_id__pin_put",
         "security": [
           {
@@ -7786,6 +7786,48 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/access-requests/{request_id}": {
+      "delete": {
+        "tags": [
+          "account",
+          "admin"
+        ],
+        "summary": "Delete Access Request",
+        "description": "Deletes one access request, at any time (accepted or not). `404 ACCESS_REQUEST_NOT_FOUND`.\nThe account created from it, if any, is not touched.",
+        "operationId": "delete_access_request_admin_access_requests__request_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",

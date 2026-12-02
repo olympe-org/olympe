@@ -1,8 +1,9 @@
 # Stockage des fichiers — inventaire, arborescence, rétention
 
 > Principe directeur : **les données sont éternelles, les fichiers sont jetables.**
-> En base, rien n'est jamais supprimé (analyses Gemini, moments, timecodes, URL, transcriptions,
-> traductions, scènes, métadonnées des rendus). Les fichiers vidéo sont des **caches** qui expirent ;
+> En base, rien de ce qui appartient à un compte n'est supprimé avant le compte (analyses Gemini, moments, timecodes, URL,
+> transcriptions, traductions, scènes, métadonnées des rendus). Seules des **traces** techniques vieillissent, au bout de
+> 6 mois : voir [conservation.md](conservation.md). Les fichiers vidéo sont des **caches** qui expirent ;
 > tout fichier supprimé peut être recréé (retéléchargement, nouveau rendu depuis la scène sauvegardée).
 > Supprimer un fichier **marque la ligne** (date + raison), il ne supprime jamais la ligne.
 

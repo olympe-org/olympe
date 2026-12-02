@@ -14,6 +14,7 @@ from typing import Optional
 import psycopg
 
 from ..config import DATABASE_URL, STORAGE_CLEANER_INTERVAL_SECONDS
+from .. import trace_retention
 from ..services import email
 from . import fsops, reservations, retention
 from .settings import Policy, load_policy
@@ -114,6 +115,13 @@ async def run_cleanup() -> CleanupReport:
     await account_store.purge_old_rate_events()   # callers who never came back
   except Exception as e:  # noqa: BLE001
     print(f"[storage] anciens compteurs non purgés : {e}")
+
+  try:
+    removed = await trace_retention.purge_traces()  # journals older than TRACE_RETENTION_DAYS (6 months)
+    if any(removed.values()):
+      print("[traces] purge : " + ", ".join(f"{n} {k}" for k, n in removed.items() if n))
+  except Exception as e:  # noqa: BLE001
+    print(f"[storage] traces anciennes non purgées : {e}")
 
   try:
     await deletion.remove_leftover_folders()      # download folders of erased accounts still on disk

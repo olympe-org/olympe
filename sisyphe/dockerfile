@@ -14,5 +14,9 @@ RUN chmod 0644 /etc/cron.d/trigger-heracles && crontab /etc/cron.d/trigger-herac
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
+# Daily database dump (see backup.sh)
+COPY backup.sh /backup.sh
+RUN chmod +x /backup.sh
+
 # On container start, run the entrypoint
 ENTRYPOINT ["bash", "/entrypoint.sh"]

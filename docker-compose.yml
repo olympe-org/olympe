@@ -1,7 +1,16 @@
 # version: "3.8"
 
+# Safety net so container logs never fill the disk: 5 files of 10 MB per service. It does NOT guarantee
+# 30 days of logs (a busy service rotates faster, a quiet one keeps more).
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   caddy: # -> Reverse proxy with automatic HTTPS
+    logging: *default-logging
     image: caddy:2
     container_name: reverse-proxy
     ports:
@@ -12,6 +21,7 @@ services:
     restart: unless-stopped
 
   artemis: # -> Scaper
+    logging: *default-logging
     build: ./artemis
     container_name: olympe-artemis
     volumes:
@@ -19,6 +29,7 @@ services:
       - ./artemis/collections:/app/collections # to write/read JSON locally
 
   athena: # -> Postgres DB
+    logging: *default-logging
     image: postgres:16-alpine
     container_name: olympe-athena
     env_file: .env
@@ -39,6 +50,7 @@ services:
       retries: 10
 
   owl: # -> ingest into DB
+    logging: *default-logging
     build: ./owl
     container_name: olympe-owl
     depends_on:
@@ -54,6 +66,7 @@ services:
     restart: unless-stopped
 
   heracles: # -> scripts manager
+    logging: *default-logging
     build: ./heracles
     container_name: olympe-heracles
     depends_on:
@@ -67,6 +80,7 @@ services:
     restart: unless-stopped
 
   hermes: # -> API
+    logging: *default-logging
     build: ./hermes
     container_name: olympe-hermes
     depends_on:
@@ -83,6 +97,7 @@ services:
     restart: unless-stopped
 
   privoxy: # -> HTTP -> SOCKS5 bridge, so that ffmpeg uses the residential proxy (Raspberry Pi)
+    logging: *default-logging
     build: ./privoxy
     container_name: olympe-privoxy
     environment:
@@ -90,6 +105,7 @@ services:
     restart: unless-stopped
 
   orphee: # -> Orphée: video creation API
+    logging: *default-logging
     build: ./orphee
     container_name: olympe-orphee
     depends_on:
@@ -139,6 +155,7 @@ services:
     restart: unless-stopped
 
   orphee-worker: # -> Queue worker: same image as orphee, another entry point (ROLE=worker)
+    logging: *default-logging
     build: ./orphee
     container_name: olympe-orphee-worker
     depends_on:
@@ -173,12 +190,14 @@ services:
     restart: unless-stopped
 
   sisyphe:
+    logging: *default-logging
     build: ./sisyphe
     container_name: olympe-sisyphe
     depends_on:
       - heracles
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock # allows sisyphe to run docker exec
+      - ./backups:/backups # daily database dumps, kept 30 days (same disk as the database)
 
 volumes:
   artemis-code:

@@ -117,6 +117,7 @@ Même forme `{code, message, action?}`. Aucun n'a d'`error_kind` : refus immédi
 | `DOWNLOAD_TOTAL_DURATION_REACHED` | 409 | Tes téléchargements en cours ou en attente totalisent X : avec celui-ci (Y), ils dépasseraient 3:00:00. | `POST /jobs/download` et régénération. Corps : `limit_seconds`, `active_seconds`, `requested_seconds` |
 | `DOWNLOAD_LIMIT_REACHED` | 409 | Tu as déjà N téléchargements en cours ou en attente (maximum M). | `POST /jobs/download` |
 | `ACCESS_ALREADY_REQUESTED` | 409 | Une demande existe déjà pour cette adresse. | Demande d'accès |
+| `ACCESS_REQUEST_NOT_FOUND` | 404 | Cette demande n'existe pas (ou plus). | `DELETE /admin/access-requests/{id}` |
 | `ACCESS_EMAIL_INVALID` / `EMAIL_INVALID` | 422 | Cette adresse mail n'est pas valide. | Demande d'accès / mot de passe oublié, nouvelle adresse |
 | `RATE_LIMITED` | 429 | Trop de tentatives (ou de demandes). Réessaie dans une heure. | Routes publiques, nouvelle adresse |
 | `LOGIN_TEMPORARILY_BLOCKED` | 429 | Trop de mots de passe incorrects. Réessaie dans N min. | `POST /auth/login` : 5 échecs sur un compte depuis une adresse (`retry_after_seconds`) |

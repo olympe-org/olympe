@@ -62,3 +62,56 @@ def test_tee_delegates_unknown_attributes_to_original_stream(tmp_path):
   tee = log_setup._Tee(original, sink)
 
   assert tee.isatty() == original.isatty()
+
+
+# ── Age: the lines hold IP addresses, so nothing outlives the announced period ──
+
+def _age(path, days):
+  import os, time
+  old = time.time() - days * 86400
+  os.utime(path, (old, old))
+
+
+def test_the_file_is_closed_at_each_change_of_day(tmp_path):
+  from datetime import date, timedelta
+  import os
+  path = str(tmp_path / "test.log")
+  day = {"now": date(2026, 1, 1)}
+  sink = log_setup._RotatingFileSink(path, 10_000, 5, max_age_days=30, today=lambda: day["now"])
+  sink.write("lundi\n")
+  day["now"] += timedelta(days=1)
+  sink.write("mardi\n")
+  sink.flush()
+  assert open(f"{path}.1").read() == "lundi\n"
+  assert open(path).read() == "mardi\n"
+
+
+def test_backups_older_than_the_retention_are_deleted(tmp_path):
+  import os
+  path = str(tmp_path / "test.log")
+  for i, days in ((1, 5), (2, 29), (3, 31), (4, 90)):
+    open(f"{path}.{i}", "w").write("x")
+    _age(f"{path}.{i}", days)
+  log_setup._RotatingFileSink(path, 10_000, 40, max_age_days=30)      # purge at startup
+  assert [os.path.exists(f"{path}.{i}") for i in (1, 2, 3, 4)] == [True, True, False, False]
+
+
+def test_an_old_file_left_by_a_previous_run_is_closed_at_startup(tmp_path):
+  import os
+  path = str(tmp_path / "test.log")
+  open(path, "w").write("hier\n")
+  _age(path, 3)
+  sink = log_setup._RotatingFileSink(path, 10_000, 40, max_age_days=30)
+  sink.write("aujourd'hui\n")
+  sink.flush()
+  assert open(f"{path}.1").read() == "hier\n"
+  assert open(path).read() == "aujourd'hui\n"
+
+
+def test_without_an_age_limit_nothing_changes(tmp_path):
+  import os
+  path = str(tmp_path / "test.log")
+  open(f"{path}.1", "w").write("x")
+  _age(f"{path}.1", 400)
+  log_setup._RotatingFileSink(path, 10_000, 5)
+  assert os.path.exists(f"{path}.1")

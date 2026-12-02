@@ -76,6 +76,10 @@ de limite de rendus (`applied: 0`, `configured` donne celle qui s'appliquerait) 
 
 `GET /admin/access-requests` → `{total, items}`.
 
+`DELETE /admin/access-requests/{id}` → `204` : supprime une demande, à tout moment (le compte éventuel reste).
+`404 ACCESS_REQUEST_NOT_FOUND`. Les demandes de plus de 6 mois sans compte sont aussi supprimées toutes seules
+([conservation.md](conservation.md)).
+
 ## État du service
 
 - `GET /status` (public, cache de 30 s). États : `operational`, `degraded`, `down`, `unknown`. Services : `api`,
