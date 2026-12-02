@@ -73,6 +73,9 @@ données.** Pour 94 à 97 : application, rejeu et retour arrière vérifiés de 
 - Toutes les variables ajoutées sont **facultatives** : voir `.env.example`, qui donne les défauts.
 - Une valeur déjà présente dans un `.env` ou dans un réglage admin l'emporte sur un nouveau défaut. À vérifier :
   `MONTAGE_MAX_CLIPS` (désormais 10, avant 20) et `STORAGE_RENDER_EXPIRY_NOTICE_DAYS` (2, avant 3).
+- Mails : `RESEND_FROM` (`Vexia <notifications@vexia.studio>`, adresse qui n'est pas une boîte) et `RESEND_REPLY_TO`
+  (`contact@vexia.studio`, où arrivent les réponses). Une valeur déjà présente dans le `.env` l'emporte. Les variables
+  `RESEND_TEMPLATE_*` éventuelles du `.env` ne sont lues par aucun code.
 - `LLM_MODE` : `real` en production ; `fake` pour tester sans appel payant.
 - Le port 8001 n'est publié que sur `127.0.0.1` : le public passe par Caddy.
 - `API_URL` doit être l'adresse **publique en https** de l'API : les messageries y chargent le logo des mails

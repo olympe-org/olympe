@@ -124,7 +124,8 @@ services:
       YTDLP_PROXY: ${YTDLP_PROXY:-}
       FFMPEG_HTTP_PROXY: http://privoxy:8118
       RESEND_API_KEY: ${RESEND_API_KEY:-}
-      RESEND_FROM: ${RESEND_FROM:-notifications@vexia.studio}
+      RESEND_FROM: ${RESEND_FROM:-Vexia <notifications@vexia.studio>}
+      RESEND_REPLY_TO: ${RESEND_REPLY_TO:-contact@vexia.studio}
       APP_URL: ${APP_URL:-https://vexia.studio}
       API_URL: ${API_URL:-https://orphee.olympe.center}
       LLM_MODE: ${LLM_MODE:-real}   # fake: no paid call (see orphee/app/llm_mode.py)
@@ -172,7 +173,8 @@ services:
       YTDLP_PROXY: ${YTDLP_PROXY:-}
       FFMPEG_HTTP_PROXY: http://privoxy:8118
       RESEND_API_KEY: ${RESEND_API_KEY:-}
-      RESEND_FROM: ${RESEND_FROM:-notifications@vexia.studio}
+      RESEND_FROM: ${RESEND_FROM:-Vexia <notifications@vexia.studio>}
+      RESEND_REPLY_TO: ${RESEND_REPLY_TO:-contact@vexia.studio}
       APP_URL: ${APP_URL:-https://vexia.studio}
       API_URL: ${API_URL:-https://orphee.olympe.center}
       LLM_MODE: ${LLM_MODE:-real}   # fake: no paid call (see orphee/app/llm_mode.py)

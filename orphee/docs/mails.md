@@ -18,7 +18,10 @@ Chaque mail a une fonction `*_mail(...)` qui le construit sans rien envoyer (uti
 
 ## Règles communes
 
-- **Expéditeur :** `notifications@vexia.studio` (réglable). Envoi en HTML par Resend ; le back ne fournit pas de version texte,
+- **Expéditeur :** `Vexia <notifications@vexia.studio>` (`RESEND_FROM`, au format `Nom <adresse>` pour afficher « Vexia »).
+  Cette adresse n'est **pas une boîte** : chaque mail porte `reply_to` = `contact@vexia.studio` (`RESEND_REPLY_TO`), où
+  arrivent les réponses. Le code n'utilise **aucun modèle Resend** (le HTML est construit ici et envoyé tel quel) : il n'y
+  a donc pas d'adresse de réponse propre à un modèle qui passerait avant la nôtre. Envoi en HTML par Resend ; le back ne fournit pas de version texte,
   [Resend en génère une à partir du HTML](https://resend.com/docs/api-reference/emails/send-email).
 - **Design :** **sombre uniquement**, quel que soit le thème de la personne (le mail se déclare `color-scheme: dark`) ;
   mise en page en tableaux, 600 px, 100 % sur téléphone.

@@ -5,13 +5,14 @@ import psycopg
 import resend
 from psycopg.rows import dict_row
 from ... import user_settings
-from ...config import DATABASE_URL, RESEND_API_KEY, RESEND_FROM
+from ...config import DATABASE_URL, RESEND_API_KEY, RESEND_FROM, RESEND_REPLY_TO
 
 
 async def deliver(to: list[str], subject: str, body_html: str) -> None:
   """The only call to the mail provider. Callers check RESEND_API_KEY first (empty = nothing is sent)."""
   resend.api_key = RESEND_API_KEY
-  message = {"from": RESEND_FROM, "to": to, "subject": subject, "html": body_html}
+  # `reply_to`: the sender address is not a mailbox, so replies must go somewhere else.
+  message = {"from": RESEND_FROM, "to": to, "subject": subject, "html": body_html, "reply_to": RESEND_REPLY_TO}
   await asyncio.to_thread(resend.Emails.send, message)
 
 

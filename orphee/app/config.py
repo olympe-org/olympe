@@ -28,7 +28,10 @@ def _paid_key(name: str) -> str:
 
 
 RESEND_API_KEY = _paid_key("RESEND_API_KEY")
-RESEND_FROM    = os.getenv("RESEND_FROM", "notifications@vexia.studio")
+# Sender: "Name <address>" shows the name. notifications@ is not a mailbox: replies go to RESEND_REPLY_TO.
+# `or`: an empty value (as in .env.example) falls back to the default instead of sending nothing.
+RESEND_FROM    = os.getenv("RESEND_FROM") or "Vexia <notifications@vexia.studio>"
+RESEND_REPLY_TO = os.getenv("RESEND_REPLY_TO") or "contact@vexia.studio"
 # Base URL of the FRONT: deep links in emails and notifications, and the share link `{APP_URL}/v/{token}`.
 APP_URL        = os.getenv("APP_URL", "https://vexia.studio")
 API_URL        = os.getenv("API_URL", "https://orphee.olympe.center")
