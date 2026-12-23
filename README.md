@@ -11,7 +11,7 @@ It is composed of small services wired together with `docker compose`.
 > - Cron: **Sisyphus**
 > - API: **Hermes**
 > - Database: **Athena** (Postgres)
-> - Reverse proxy & TLS: **Caddy**, outside this repo (`~/edge` on the server; `cerberus/Caddyfile` is a reference copy)
+> - Reverse proxy & TLS: **Cerberus** (Caddy), outside this repo: it runs from `~/edge` on the server, and `cerberus/Caddyfile` is a reference copy of the Olympe domains
 > - Front‑end (separate repo): **Elysium** — https://spotify-billions.club
 
 ## 🧩 Services at a glance
@@ -36,8 +36,11 @@ It is composed of small services wired together with `docker compose`.
   Exposes data from the DB and/or JSON files. Env: `DATABASE_URL`, `CORS_ORIGINS`, `TRACKS_PATH`, `ARTISTS_PATH`.
 
 - **sisyphus** — _Scheduler (cron/automation)_  
-  Periodically triggers scripts (often via `docker exec` on Heracles).  
+  Periodically triggers scripts (often via `docker exec` on Heracles) and dumps the database every night at 03:30 into `./backups` (kept 30 days, see `sisyphus/backup.sh`).  
   Needs access to Docker socket: `/var/run/docker.sock`.
+
+- **cerberus** — _Reverse proxy reference (not a service of this stack)_  
+  `cerberus/Caddyfile` lists the Olympe domains (Hermes API, redirections). The live proxy is a separate Caddy in `~/edge`, shared with other projects on the same server.
 
 ---
 
@@ -62,7 +65,7 @@ CORS_ORIGINS=
 
 ### 3) Reverse proxy
 
-Not started by this repo: `cerberus/Caddyfile` only documents the domains.
+Not started by this repo: Cerberus runs separately (`~/edge`). `cerberus/Caddyfile` only documents the Olympe domains; copy its blocks into the proxy you use.
 
 ### 4) Launch
 
@@ -85,7 +88,8 @@ docker compose logs -f <service name>
 - **Postgres data:** `./athena/pgdata`
 - **Postgres init scripts:** `./athena/initdb` (executed on first start)
 - **Shared Artemis code:** named volume `artemis-code`
-- **Caddy:** configuration under `./cerberus/Caddyfile`
+- **Database dumps:** `./backups` (nightly, 30 days, on the same disk as the database: they do not protect against the loss of the server)
+- **Cerberus:** reference Caddyfile under `./cerberus/Caddyfile`
 
 ---
 
@@ -116,8 +120,7 @@ docker compose exec sisyphus crontab -l
 docker compose logs -f sisyphus
 ```
 
-
-**Backup the DB**
+**Backup the DB by hand** (Sisyphus already makes a nightly dump in `./backups`)
 
 ```bash
 docker compose exec athena pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" > backup.sql
@@ -132,6 +135,7 @@ docker compose exec athena pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" > backup.s
 - Ingestion to DB — **Owl**: Athena’s owl, symbol of insight → ferries data into Athena
 - Script runner — **Heracles**: hero of the Twelve Labors → executes heavy tasks
 - Cron — **Sisyphus**: condemned to repeat the same act endlessly → recurring scheduling
+- Reverse proxy — **Cerberus**: three-headed hound guarding the gates → guards every entrance (HTTPS, routing)
 - API — **Hermes**: messenger of the gods, deity of travel and exchange → delivers data to the outside world
 - Website — **Elysium**: realm of heroes / virtuous souls → the showcase for the “best” data
 
