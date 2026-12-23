@@ -1,5 +1,5 @@
 #!/bin/bash
-echo ">>> [entrypoint] Sisyphe starting..."
+echo ">>> [entrypoint] Sisyphus starting..."
 
 # Create the script that cron will call
 cat <<'EOF' > /run-script.sh

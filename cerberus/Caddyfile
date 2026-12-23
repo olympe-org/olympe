@@ -1,9 +1,9 @@
-# Copie de référence des domaines d'olympe. Le reverse proxy en service est celui de ~/edge (sites/olympe.caddy sur le
-# serveur) : il n'est plus lancé depuis ce dépôt.
+# Reference copy of olympe's domains. The reverse proxy in service is the one in ~/edge (sites/olympe.caddy on the
+# server): it is no longer started from this repository.
 
 # Serve HTTPS for the API domain and proxy to the FastAPI service in Docker
 
-# Hermes - API de récupération des données Spotify billions club
+# Hermes - API serving the Spotify Billions Club data
 
 hermes.olympe.center {
 encode zstd gzip # Enable compression

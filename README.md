@@ -8,10 +8,10 @@ It is composed of small services wired together with `docker compose`.
 > - Scraper (separate repo): **Artemis**
 > - Ingestion to DB: **Owl**
 > - Script runner: **Heracles**
-> - Cron: **Sisyphe**
+> - Cron: **Sisyphus**
 > - API: **Hermes**
 > - Database: **Athena** (Postgres)
-> - Reverse proxy & TLS: **Caddy**, outside this repo (`~/edge` on the server; `infra/Caddyfile` is a reference copy)
+> - Reverse proxy & TLS: **Caddy**, outside this repo (`~/edge` on the server; `cerberus/Caddyfile` is a reference copy)
 > - Front‑end (separate repo): **Elysium** — https://spotify-billions.club
 
 ## 🧩 Services at a glance
@@ -35,7 +35,7 @@ It is composed of small services wired together with `docker compose`.
 - **hermes** — _API backend_  
   Exposes data from the DB and/or JSON files. Env: `DATABASE_URL`, `CORS_ORIGINS`, `TRACKS_PATH`, `ARTISTS_PATH`.
 
-- **sisyphe** — _Scheduler (cron/automation)_  
+- **sisyphus** — _Scheduler (cron/automation)_  
   Periodically triggers scripts (often via `docker exec` on Heracles).  
   Needs access to Docker socket: `/var/run/docker.sock`.
 
@@ -62,7 +62,7 @@ CORS_ORIGINS=
 
 ### 3) Reverse proxy
 
-Not started by this repo: `infra/Caddyfile` only documents the domains.
+Not started by this repo: `cerberus/Caddyfile` only documents the domains.
 
 ### 4) Launch
 
@@ -85,7 +85,7 @@ docker compose logs -f <service name>
 - **Postgres data:** `./athena/pgdata`
 - **Postgres init scripts:** `./athena/initdb` (executed on first start)
 - **Shared Artemis code:** named volume `artemis-code`
-- **Caddy:** configuration under `./infra/Caddyfile`
+- **Caddy:** configuration under `./cerberus/Caddyfile`
 
 ---
 
@@ -109,11 +109,11 @@ docker compose exec owl bash -lc 'python -u /app/ingest.py'
 docker compose exec heracles python3 /app/run_billion_club.py
 ```
 
-**Inspect Sisyphe cron**
+**Inspect Sisyphus cron**
 
 ```bash
-docker compose exec sisyphe crontab -l
-docker compose logs -f sisyphe
+docker compose exec sisyphus crontab -l
+docker compose logs -f sisyphus
 ```
 
 
@@ -131,7 +131,7 @@ docker compose exec athena pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" > backup.s
 - Database — **Athena**: goddess of wisdom and strategic warfare → centralized knowledge base
 - Ingestion to DB — **Owl**: Athena’s owl, symbol of insight → ferries data into Athena
 - Script runner — **Heracles**: hero of the Twelve Labors → executes heavy tasks
-- Cron — **Sisyphe**: condemned to repeat the same act endlessly → recurring scheduling
+- Cron — **Sisyphus**: condemned to repeat the same act endlessly → recurring scheduling
 - API — **Hermes**: messenger of the gods, deity of travel and exchange → delivers data to the outside world
 - Website — **Elysium**: realm of heroes / virtuous souls → the showcase for the “best” data
 

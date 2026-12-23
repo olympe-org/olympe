@@ -13,5 +13,5 @@ __pycache__/
 .pytest_cache/
 montage_log.txt
 
-# Daily database dumps written by Sisyphe (contain personal data)
+# Daily database dumps written by Sisyphus (contain personal data)
 /backups

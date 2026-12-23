@@ -85,14 +85,14 @@ services:
     #   - "8000:8000" # Swagger: http://localhost:8000/docs // only for local
     restart: unless-stopped
 
-  sisyphe:
+  sisyphus:
     logging: *default-logging
-    build: ./sisyphe
-    container_name: olympe-sisyphe
+    build: ./sisyphus
+    container_name: olympe-sisyphus
     depends_on:
       - heracles
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock # allows sisyphe to run docker exec
+      - /var/run/docker.sock:/var/run/docker.sock # allows sisyphus to run docker exec
       - ./backups:/backups # daily database dumps, kept 30 days (same disk as the database)
 
 volumes:
