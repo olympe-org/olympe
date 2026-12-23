@@ -1,1 +1,0 @@
-ALTER TABLE orphee_jobs DROP COLUMN IF EXISTS width, DROP COLUMN IF EXISTS height;

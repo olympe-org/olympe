@@ -1,3 +1,6 @@
+# Copie de référence des domaines d'olympe. Le reverse proxy en service est celui de ~/edge (sites/olympe.caddy sur le
+# serveur) : il n'est plus lancé depuis ce dépôt.
+
 # Serve HTTPS for the API domain and proxy to the FastAPI service in Docker
 
 # Hermes - API de récupération des données Spotify billions club
@@ -5,20 +8,6 @@
 hermes.olympe.center {
 encode zstd gzip # Enable compression
 reverse_proxy olympe-hermes:8000 # Forward to the 'hermes' container's port 8000
-}
-
-# Orphée — API de génération de vidéos musicales
-
-orphee.olympe.center {
-# Pas de compression sur :
-# - les vidéos (téléchargement simple et fichier d'un rendu) : le MP4 est déjà
-#   compressé (aucun gain), et compression + Range HTTP sont incompatibles
-#   (casse la lecture et le seek dans le lecteur vidéo) ;
-# - les flux SSE de suivi : la compression met les événements en tampon et les
-#   retarde.
-@compressible not path /jobs/*/download /montage/videos/*/file /tracking/*/stream
-encode @compressible zstd gzip
-reverse_proxy olympe-orphee:8000 # Forward to the 'orphee' container's port 8000
 }
 
 # Redirections
@@ -33,14 +22,6 @@ redir https://spotify-billions.club/ permanent
 
 elysium-code.olympe.center {
 redir https://github.com/olympe-org/elysium permanent
-}
-
-hephaistos.olympe.center {
-redir https://vexia.studio/ permanent
-}
-
-hephaistos-code.olympe.center {
-redir https://github.com/olympe-org/hephaistos permanent
 }
 
 ambrosia.olympe.center {

@@ -1,1 +1,0 @@
-DROP TABLE IF EXISTS orphee_stats_archive, orphee_clipper_verify_archive, orphee_clipper_usage_archive, orphee_deleted_accounts;

@@ -9,17 +9,6 @@ x-logging: &default-logging
     max-file: "5"
 
 services:
-  caddy: # -> Reverse proxy with automatic HTTPS
-    logging: *default-logging
-    image: caddy:2
-    container_name: reverse-proxy
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
-    restart: unless-stopped
-
   artemis: # -> Scaper
     logging: *default-logging
     build: ./artemis
@@ -96,101 +85,6 @@ services:
     #   - "8000:8000" # Swagger: http://localhost:8000/docs // only for local
     restart: unless-stopped
 
-  privoxy: # -> HTTP -> SOCKS5 bridge, so that ffmpeg uses the residential proxy (Raspberry Pi)
-    logging: *default-logging
-    build: ./privoxy
-    container_name: olympe-privoxy
-    environment:
-      YTDLP_PROXY: ${YTDLP_PROXY:-}
-    restart: unless-stopped
-
-  orphee: # -> Orphée: video creation API
-    logging: *default-logging
-    build: ./orphee
-    container_name: olympe-orphee
-    depends_on:
-      athena:
-        condition: service_healthy
-      privoxy:
-        condition: service_started
-    env_file: .env
-    environment:
-      DATABASE_URL: ${DATABASE_URL}
-      JWT_SECRET: ${JWT_SECRET}
-      JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-72}
-      CORS_ORIGINS: ${CORS_ORIGINS}
-      STORAGE_BASE: /storage
-      STORAGE_ROOT: /storage/jobs
-      YTDLP_PROXY: ${YTDLP_PROXY:-}
-      FFMPEG_HTTP_PROXY: http://privoxy:8118
-      RESEND_API_KEY: ${RESEND_API_KEY:-}
-      RESEND_FROM: ${RESEND_FROM:-Vexia <notifications@vexia.studio>}
-      RESEND_REPLY_TO: ${RESEND_REPLY_TO:-contact@vexia.studio}
-      APP_URL: ${APP_URL:-https://vexia.studio}
-      API_URL: ${API_URL:-https://orphee.olympe.center}
-      LLM_MODE: ${LLM_MODE:-real}   # fake: no paid call (see orphee/app/llm_mode.py)
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      TRANSCRIBE_MODEL: ${TRANSCRIBE_MODEL:-whisper-1}
-      GEMINI_MODEL: ${GEMINI_MODEL:-}
-      CLIPPER_MAX_ANALYSIS_SECONDS: ${CLIPPER_MAX_ANALYSIS_SECONDS:-3600}
-      CLIPPER_TRANSCRIBE_DEFAULT: ${CLIPPER_TRANSCRIBE_DEFAULT:-true}
-      CLIPPER_PROXY_FFMPEG_THREADS: ${CLIPPER_PROXY_FFMPEG_THREADS:-2}
-      # "-" and not ":-": an empty value in .env (proxy disabled on purpose in development) must stay
-      # empty instead of falling back to the default.
-      YTDLP_PROXY_PLATFORMS: ${YTDLP_PROXY_PLATFORMS-youtube,instagram,tiktok}
-      GEMINI_INPUT_PRICE_PER_M_PROMO: ${GEMINI_INPUT_PRICE_PER_M_PROMO:-0.75}
-      GEMINI_OUTPUT_PRICE_PER_M_PROMO: ${GEMINI_OUTPUT_PRICE_PER_M_PROMO:-3.75}
-      GEMINI_INPUT_PRICE_PER_M_STANDARD: ${GEMINI_INPUT_PRICE_PER_M_STANDARD:-1.50}
-      GEMINI_OUTPUT_PRICE_PER_M_STANDARD: ${GEMINI_OUTPUT_PRICE_PER_M_STANDARD:-7.50}
-      GEMINI_PROMO_END_DATE: ${GEMINI_PROMO_END_DATE:-2026-12-31}
-      WHISPER_PRICE_PER_MINUTE: ${WHISPER_PRICE_PER_MINUTE:-0.006}
-
-    volumes:
-      - orphee-storage:/storage
-      - ./orphee/yt-dlp-cache:/root/.cache/yt-dlp
-    ports:
-      # 127.0.0.1: this machine only. The public goes through Caddy; reached directly, the back would believe any
-      # X-Forwarded-For and every per-address limit could be bypassed. Swagger: http://localhost:8001/docs
-      - "127.0.0.1:8001:8000"
-    restart: unless-stopped
-
-  orphee-worker: # -> Queue worker: same image as orphee, another entry point (ROLE=worker)
-    logging: *default-logging
-    build: ./orphee
-    container_name: olympe-orphee-worker
-    depends_on:
-      athena:
-        condition: service_healthy
-      privoxy:
-        condition: service_started
-    env_file: .env
-    environment:
-      ROLE: worker
-      DATABASE_URL: ${DATABASE_URL}
-      STORAGE_BASE: /storage
-      STORAGE_ROOT: /storage/jobs
-      YTDLP_PROXY: ${YTDLP_PROXY:-}
-      FFMPEG_HTTP_PROXY: http://privoxy:8118
-      RESEND_API_KEY: ${RESEND_API_KEY:-}
-      RESEND_FROM: ${RESEND_FROM:-Vexia <notifications@vexia.studio>}
-      RESEND_REPLY_TO: ${RESEND_REPLY_TO:-contact@vexia.studio}
-      APP_URL: ${APP_URL:-https://vexia.studio}
-      API_URL: ${API_URL:-https://orphee.olympe.center}
-      LLM_MODE: ${LLM_MODE:-real}   # fake: no paid call (see orphee/app/llm_mode.py)
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      # WORKER_QUEUES is a list, so rendering can get its own worker service by configuration only.
-      WORKER_QUEUES: ${WORKER_QUEUES:-clipper,video}
-      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
-    volumes:
-      - orphee-storage:/storage
-      - ./orphee/yt-dlp-cache:/root/.cache/yt-dlp
-    # Must stay ABOVE WORKER_SHUTDOWN_GRACE_SECONDS, or Docker sends SIGKILL before the worker can
-    # release its lease.
-    stop_grace_period: 180s
-    restart: unless-stopped
-
   sisyphe:
     logging: *default-logging
     build: ./sisyphe
@@ -203,6 +97,3 @@ services:
 
 volumes:
   artemis-code:
-  caddy_data:
-  caddy_config:
-  orphee-storage:
